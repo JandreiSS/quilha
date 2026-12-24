@@ -2,7 +2,7 @@
 //! counterpart, including the alignment.
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat3, Mat4, Vec3, Vec4};
+use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 
 use crate::clusters::{Clusters, GRID};
 use crate::environment::irradiance;
@@ -67,6 +67,10 @@ pub(crate) struct Globals {
     previous_sky: Mat4,
     jitter: Vec4,
     temporal: Vec4,
+    view: Mat4,
+    screen: Vec4,
+    lens: Vec4,
+    depth_range: Vec4,
 }
 
 impl Globals {
@@ -79,6 +83,8 @@ impl Globals {
         local_shadows: &[ShadowView],
     ) -> Self {
         let forward = scene.camera.forward();
+        let screen = Vec2::new(viewpoint.size.0 as f32, viewpoint.size.1 as f32);
+        let [lens, depth_range] = scene.camera.lens(screen.x / screen.y);
         Self {
             view_projection: viewpoint.view_projection,
             sky_directions: viewpoint.sky.inverse(),
@@ -117,6 +123,10 @@ impl Globals {
             previous_sky: viewpoint.sky,
             jitter: Vec4::ZERO,
             temporal: Vec4::W * scene.effects.bloom.clamp(0.0, 1.0),
+            view: scene.camera.view(),
+            screen: Vec4::from((screen, screen.recip())),
+            lens,
+            depth_range,
         }
     }
 
@@ -126,7 +136,8 @@ impl Globals {
         Self {
             view_projection: Mat4::from_translation(jitter) * self.view_projection,
             sky_directions: self.sky_directions * Mat4::from_translation(-jitter),
-            jitter: jitter.extend(0.0),
+            // Small numbers keep the noise exact.
+            jitter: jitter.extend(0.0) + Vec4::Z * (moment.count % 64) as f32,
             previous_view_projection: moment.previous.view_projection,
             previous_sky: moment.previous.sky,
             temporal: Vec4::new(

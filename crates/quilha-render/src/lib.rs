@@ -12,6 +12,7 @@ mod handle;
 mod light;
 mod material;
 mod mesh;
+mod occlusion;
 mod offscreen;
 mod pipelines;
 mod profiler;

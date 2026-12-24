@@ -2072,3 +2072,129 @@ fn bloom_spreads_the_same_to_every_side() {
         assert_eq!(plain.get_pixel(size * 5 / 8, size / 2)[0], 0);
     }
 }
+
+fn with_occlusion(scene: &Scene) -> Scene {
+    Scene {
+        effects: Effects {
+            ambient_occlusion: true,
+            ..Effects::NONE
+        },
+        ..scene.clone()
+    }
+}
+
+const BOTH_PROJECTIONS: [Projection; 2] = [
+    Projection::Perspective,
+    Projection::Orthographic {
+        height: 1.8,
+        far: 100.0,
+    },
+];
+
+/// A floor and a wall behind it, which meet at the origin, in an even light.
+fn corner(projection: Projection) -> Scene {
+    let mut scene = evenly_lit(1.0);
+    scene.camera = Camera {
+        position: Vec3::new(0.0, 0.7, 1.4),
+        projection,
+        ..Default::default()
+    }
+    .look_at(Vec3::ZERO);
+    scene.objects = vec![
+        gray_shape(
+            Shape::Cube,
+            block(Vec3::new(20.0, 1.0, 20.0), Vec3::new(0.0, -0.5, 0.0)),
+        ),
+        gray_shape(
+            Shape::Cube,
+            block(Vec3::new(20.0, 20.0, 1.0), Vec3::new(0.0, 0.0, -0.5)),
+        ),
+    ];
+    scene
+}
+
+#[test]
+fn open_surfaces_receive_all_the_light() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    for projection in BOTH_PROJECTIONS {
+        // From above to almost along the floor.
+        for height in [8.0, 2.0, 0.3] {
+            let mut scene = corner(projection);
+            scene.objects.truncate(1);
+            scene.camera.position.y = height;
+            scene.camera = scene.camera.look_at(Vec3::ZERO);
+            let plain = studio.draw_sized(&scene, 128);
+            let occluded = studio.draw_sized(&with_occlusion(&scene), 128);
+            for ((x, y, a), b) in plain.enumerate_pixels().zip(occluded.pixels()) {
+                assert!(
+                    a[0].abs_diff(b[0]) <= 2,
+                    "{projection:?} {height}: {x} {y} {a:?} {b:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn corners_receive_less_light_from_around_but_not_from_the_sun() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    for projection in BOTH_PROJECTIONS {
+        let scene = corner(projection);
+        let plain = studio.draw_sized(&scene, 128);
+        let occluded = studio.draw_sized(&with_occlusion(&scene), 128);
+        // How much darker it gets each time farther from the corner, which is
+        // in the middle.
+        let lost = |y: u32| {
+            let [a, b] = [&plain, &occluded].map(|image| image.get_pixel(64, y)[0]);
+            i32::from(a) - i32::from(b)
+        };
+        for away in [[62, 59, 30], [65, 67, 100]] {
+            let [near, middle, far] = away.map(lost);
+            assert!(near > 8, "{projection:?}: {near}");
+            assert!(near > middle && middle > far, "{near} {middle} {far}");
+            assert!(far.abs() <= 2, "{projection:?}: {far}");
+        }
+
+        let sunny = Scene {
+            sun: Sun {
+                direction: Vec3::new(-0.5, -1.0, -1.0),
+                color: Vec3::ONE,
+                shadow_distance: 0.0,
+            },
+            sky: Sky {
+                zenith: Vec3::ZERO,
+                horizon: Vec3::ZERO,
+                ground: Vec3::ZERO,
+            },
+            ..scene
+        };
+        assert!(studio.draw(&sunny) == studio.draw(&with_occlusion(&sunny)));
+    }
+}
+
+#[test]
+fn things_do_not_darken_what_is_far_behind_them() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    for projection in BOTH_PROJECTIONS {
+        let mut scene = evenly_lit(1.0);
+        scene.camera.projection = projection;
+        scene.objects = vec![
+            gray_shape(
+                Shape::Cube,
+                block(Vec3::new(50.0, 50.0, 1.0), Vec3::new(0.0, 0.0, -1.5)),
+            ),
+            gray_shape(Shape::Cube, Mat4::from_scale(Vec3::splat(0.8))),
+        ];
+        let plain = studio.draw_sized(&scene, 128);
+        let occluded = studio.draw_sized(&with_occlusion(&scene), 128);
+        for (a, b) in plain.iter().zip(occluded.iter()) {
+            assert!(a.abs_diff(*b) <= 2, "{projection:?}: {a} {b}");
+        }
+    }
+}

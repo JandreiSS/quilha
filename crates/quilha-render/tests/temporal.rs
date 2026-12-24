@@ -153,6 +153,36 @@ fn frames_that_stand_still_become_the_still_picture() {
     }
 }
 
+/// Each frame has another noise, which must not show.
+#[test]
+fn occlusion_stands_still() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    for projection in PROJECTIONS {
+        let mut scene = scene(projection, tiles(projection, Vec3::ZERO));
+        // Right behind the tiles, for them to darken.
+        let depth = scene.objects[0].transform.w_axis.z - 0.65;
+        scene.objects.push(Object {
+            shape: Shape::Cube,
+            transform: Mat4::from_translation(Vec3::Z * depth)
+                * Mat4::from_scale(Vec3::new(50.0, 50.0, 1.0)),
+            ..Default::default()
+        });
+        let without = studio.still(&scene);
+        scene.effects.ambient_occlusion = true;
+        let still = studio.still(&scene);
+        let effect = difference(&without, &still);
+        assert!(effect > 1.0, "{projection:?}: {effect}");
+        let before = studio.film(40, |_| scene.clone());
+        let after = studio.frame(&scene);
+        let change = difference(&before, &after);
+        assert!(change < 0.3, "{projection:?}: {change}");
+        let error = difference(&after, &still);
+        assert!(error < 0.6, "{projection:?}: {error}");
+    }
+}
+
 /// Up and right by itself, so that a sign changed in one axis shows. A wrong
 /// motion reads the history of another tile.
 #[test]

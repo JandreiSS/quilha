@@ -31,12 +31,20 @@ struct Globals {
     // Directions to clip space.
     previous_sky: mat4x4f,
     // xy: how far this frame is moved in clip space, less than a pixel. The
-    // matrices of the camera include it.
+    // matrices of the camera include it. z: place in the sequence of noises
     jitter: vec4f,
     // x: exposure / the one of the history, y: pictures in the history,
     // z: 1 while joining the pictures of a still one, w: part of the light
     // that bloom spreads
     temporal: vec4f,
+    // The next four are read through `view.wgsl`. World to right, up and back.
+    view: mat4x4f,
+    // xy: pixels, zw: 1 / pixels
+    screen: vec4f,
+    // xy: half of what fits in the picture, at 1 m or, if z is 0, anywhere
+    lens: vec4f,
+    // Meters ahead of the camera: (x + y * depth) / (z + w * depth)
+    depth_range: vec4f,
 }
 
 struct Instance {

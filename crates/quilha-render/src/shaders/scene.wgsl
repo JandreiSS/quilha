@@ -6,6 +6,9 @@
 @group(0) @binding(5) var brdf_table: texture_2d<f32>;
 @group(0) @binding(6) var table_sampler: sampler;
 
+// What `occlusion.wgsl` found, or a single white texel.
+@group(2) @binding(0) var occlusion: texture_2d<f32>;
+
 struct Varyings {
     // Both passes must find exactly the same depth.
     @builtin(position) @invariant position: vec4f,
@@ -115,6 +118,27 @@ fn seen_roughness(own: f32, normal: vec3f) -> f32 {
     return sqrt(min(sqrt(pow(roughness, 4.0) + turn), 1.0));
 }
 
+// Part of the light from around that reaches a pixel.
+fn open_part(position: vec2f) -> f32 {
+    let last = textureDimensions(occlusion) - 1;
+    return textureLoad(occlusion, min(vec2u(position), last), 0).r;
+}
+
+// Close surfaces also bounce light, the more the brighter they are. This takes
+// them for the same color as this one. From Jimenez et al. 2016.
+fn bounced_part(open: f32, color: vec3f) -> vec3f {
+    let a = 2.0404 * color - 0.3324;
+    let b = 4.7951 * color - 0.6417;
+    let c = 2.7552 * color + 0.6903;
+    return max(vec3f(open), ((open * a - b) * open + c) * open);
+}
+
+// Of a reflection, which comes from fewer directions the smoother the surface.
+// From Lagarde and de Rousiers 2014.
+fn reflected_part(open: f32, n_v: f32, roughness: f32) -> f32 {
+    return saturate(pow(n_v + open, exp2(-16.0 * roughness - 1.0)) - 1.0 + open);
+}
+
 @fragment
 fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     let instance = instances[in.instance];
@@ -154,7 +178,10 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     let diffuse = color * (1.0 - metallic) * max(1.0 - specular, vec3f(0.0));
 
     let mirrored = reflect(-to_camera, normal);
-    var lit = emissive + diffuse * sky_irradiance(normal) + specular * sky_light(mirrored, roughness);
+    let open = open_part(in.position.xy);
+    var lit = emissive
+        + diffuse * sky_irradiance(normal) * bounced_part(open, color)
+        + specular * sky_light(mirrored, roughness) * reflected_part(open, n_v, roughness);
 
     let mesh_normal = normalize(in.normal);
     let own_normal = select(-mesh_normal, mesh_normal, front);

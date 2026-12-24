@@ -1,6 +1,6 @@
 use glam::camera::rh::proj::directx::{orthographic, perspective_infinite_reverse};
 use glam::camera::rh::view::look_to_mat4;
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 
 use crate::{LightHandle, MaterialHandle, MeshHandle};
 
@@ -165,8 +165,6 @@ impl Camera {
     /// Reversed depth (1 near, 0 far) keeps the precision of the infinite
     /// perspective uniform over long distances. wgpu shares DirectX's clip space.
     pub(crate) fn view_projection(&self, aspect: f32) -> Mat4 {
-        let up = self.right().cross(self.forward());
-        let view = look_to_mat4(self.position, self.forward(), up);
         let projection = match self.projection {
             Projection::Perspective => perspective_infinite_reverse(self.fov_y, aspect, self.near),
             Projection::Orthographic { height, far } => {
@@ -176,7 +174,33 @@ impl Camera {
                 orthographic(-x, x, -y, y, far, self.near)
             }
         };
-        projection * view
+        projection * self.view()
+    }
+
+    /// From the world to the right, up and back of the camera.
+    pub(crate) fn view(&self) -> Mat4 {
+        let up = self.right().cross(self.forward());
+        look_to_mat4(self.position, self.forward(), up)
+    }
+
+    /// `lens` and `depth_range` of `common.wgsl`.
+    pub(crate) fn lens(&self, aspect: f32) -> [Vec4; 2] {
+        match self.projection {
+            Projection::Perspective => {
+                let y = (self.fov_y * 0.5).tan();
+                [
+                    Vec4::new(y * aspect, y, 1.0, 0.0),
+                    Vec4::new(self.near, 0.0, 0.0, 1.0),
+                ]
+            }
+            Projection::Orthographic { height, far } => {
+                let y = height * 0.5;
+                [
+                    Vec4::new(y * aspect, y, 0.0, 0.0),
+                    Vec4::new(far, self.near - far, 1.0, 0.0),
+                ]
+            }
+        }
     }
 }
 

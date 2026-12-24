@@ -14,6 +14,8 @@ pub(crate) const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Fl
 /// Normals packed in two numbers, and the roughness.
 pub(crate) const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub(crate) const MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
+/// Part of the light from around that reaches each pixel.
+pub(crate) const OCCLUSION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 /// Of the triangle. Scenes are smoothed by joining many pictures.
 pub(crate) const SAMPLES: u32 = 4;
 
@@ -25,9 +27,14 @@ pub(crate) struct Layouts {
     /// What a light sees and the instances.
     pub shadow: wgpu::BindGroupLayout,
     pub globals: wgpu::BindGroupLayout,
+    /// What earlier passes found about the light of each pixel.
+    pub found: wgpu::BindGroupLayout,
     empty_pipeline: wgpu::PipelineLayout,
     scene_pipeline: wgpu::PipelineLayout,
+    prepass_pipeline: wgpu::PipelineLayout,
     /// See [`crate::screen::Screen::pass`].
+    occlusion_pipeline: wgpu::PipelineLayout,
+    occlusion_blur_pipeline: wgpu::PipelineLayout,
     temporal_pipeline: wgpu::PipelineLayout,
     bloom_down_pipeline: wgpu::PipelineLayout,
     bloom_up_pipeline: wgpu::PipelineLayout,
@@ -124,6 +131,10 @@ impl Layouts {
             )],
         });
         let material = create_material_layout(device);
+        let found = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("found"),
+            entries: &[fragment(0, texture_binding())],
+        });
         let pipeline_layout = |bind_group_layouts: &[Option<&wgpu::BindGroupLayout>]| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 bind_group_layouts,
@@ -153,8 +164,11 @@ impl Layouts {
         };
         Self {
             empty_pipeline: pipeline_layout(&[]),
-            scene_pipeline: pipeline_layout(&[Some(&scene), Some(&material)]),
+            scene_pipeline: pipeline_layout(&[Some(&scene), Some(&material), Some(&found)]),
+            prepass_pipeline: pipeline_layout(&[Some(&scene), Some(&material)]),
             shadow_pipeline: pipeline_layout(&[Some(&shadow), Some(&material)]),
+            occlusion_pipeline: screen("occlusion", &[depth, color]),
+            occlusion_blur_pipeline: screen("occlusion blur", &[depth, color, color]),
             temporal_pipeline: screen("temporal", &[color, color, depth, color]),
             bloom_down_pipeline: screen("bloom down", &[color]),
             bloom_up_pipeline: screen("bloom up", &[color, color]),
@@ -164,6 +178,7 @@ impl Layouts {
             shadow,
             material,
             globals,
+            found,
         }
     }
 }
@@ -221,6 +236,8 @@ pub(crate) struct Pipelines {
     pub triangle: wgpu::RenderPipeline,
     pub sky: wgpu::RenderPipeline,
     pub sky_prepass: wgpu::RenderPipeline,
+    pub occlusion: wgpu::RenderPipeline,
+    pub occlusion_blur: wgpu::RenderPipeline,
     pub temporal: wgpu::RenderPipeline,
     pub bloom_down: wgpu::RenderPipeline,
     pub bloom_up: wgpu::RenderPipeline,
@@ -246,6 +263,7 @@ impl Pipelines {
         let triangle = sources.triangle().compile(device);
         let scene = sources.scene().compile(device);
         let shadow_map = sources.shadow_map().compile(device);
+        let occlusion = sources.occlusion().compile(device);
         let temporal = sources.temporal().compile(device);
         let bloom = sources.bloom().compile(device);
         let tonemap = sources.tonemap().compile(device);
@@ -257,12 +275,16 @@ impl Pipelines {
         };
         let buffers = [Some(vertex_layout)];
         // Draws surfaces, and what they are like for the effects.
-        let lit = (DepthUse::EQUAL, &[HDR_FORMAT][..]);
-        let prepass = (DepthUse::CLOSEST, &[NORMAL_FORMAT, MOTION_FORMAT][..]);
-        let mesh = |label, entry, (depth, formats), mirrored, double_sided: bool| {
+        let lit = (&layouts.scene_pipeline, DepthUse::EQUAL, &[HDR_FORMAT][..]);
+        let prepass = (
+            &layouts.prepass_pipeline,
+            DepthUse::CLOSEST,
+            &[NORMAL_FORMAT, MOTION_FORMAT][..],
+        );
+        let mesh = |label, entry, (layout, depth, formats), mirrored, double_sided: bool| {
             PipelineSpec {
                 label,
-                layout: &layouts.scene_pipeline,
+                layout,
                 shader: &scene,
                 entries: ("vs_main", Some(entry)),
                 buffers: &buffers,
@@ -331,10 +353,10 @@ impl Pipelines {
             }
             .build(device)
         };
-        let sky = |label, entry, (depth, formats)| {
+        let sky = |label, entry, (layout, depth, formats)| {
             PipelineSpec {
                 label,
-                layout: &layouts.scene_pipeline,
+                layout,
                 shader: &scene,
                 entries: ("vs_sky", Some(entry)),
                 depth: Some(depth),
@@ -352,6 +374,16 @@ impl Pipelines {
             triangle: generated.build(device),
             sky: sky("sky", "fs_sky", lit),
             sky_prepass: sky("sky prepass", "fs_sky_prepass", prepass),
+            occlusion: screen(
+                "occlusion",
+                (&layouts.occlusion_pipeline, &occlusion, "fs_occlusion"),
+                OCCLUSION_FORMAT,
+            ),
+            occlusion_blur: screen(
+                "occlusion blur",
+                (&layouts.occlusion_blur_pipeline, &occlusion, "fs_blur"),
+                OCCLUSION_FORMAT,
+            ),
             temporal: screen(
                 "temporal",
                 (&layouts.temporal_pipeline, &temporal, "fs_main"),

@@ -12,6 +12,7 @@ use crate::graph::{ColorOutput, Graph, GraphError, PassSpec, TexturePool, Textur
 use crate::handle::RendererId;
 use crate::material::Material;
 use crate::mesh::Mesh;
+use crate::occlusion;
 use crate::pipelines::{
     DEPTH_FORMAT, Faces, HDR_FORMAT, Layouts, MOTION_FORMAT, NORMAL_FORMAT, Pipelines, SAMPLES,
 };
@@ -511,6 +512,16 @@ impl Renderer {
                         self.draw_scene(pass, mesh, &pipelines.sky_prepass);
                     },
                 );
+                let screen = Screen {
+                    gpu,
+                    globals: &self.globals_bind_group,
+                    sampler: self.environment.sampler(),
+                };
+                let pipelines = &self.pipelines;
+                let occlusion = scene.effects.ambient_occlusion.then(|| {
+                    occlusion::passes(&mut graph, screen, pipelines, size, [depth, normals])
+                });
+                reads.extend(occlusion);
                 graph.pass(
                     PassSpec {
                         label: "scene",
@@ -518,17 +529,21 @@ impl Renderer {
                         depth: Some(depth),
                         reads,
                     },
-                    |pass, _| {
-                        let pipelines = &self.pipelines;
+                    move |pass, views| {
+                        let occlusion =
+                            occlusion.map_or(&self.textures[WHITE].view, |id| views.get(id));
+                        let found = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("found"),
+                            layout: &self.layouts.found,
+                            entries: &[wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(occlusion),
+                            }],
+                        });
+                        pass.set_bind_group(2, &found, &[]);
                         self.draw_scene(pass, |faces| pipelines.mesh(faces), &pipelines.sky);
                     },
                 );
-                let screen = Screen {
-                    gpu,
-                    globals: &self.globals_bind_group,
-                    sampler: self.environment.sampler(),
-                };
-                let pipelines = &self.pipelines;
                 let [history, joined] = self.temporal.textures();
                 let history = graph.import_filled("history", history);
                 let joined = graph.import("joined", joined);
@@ -925,6 +940,8 @@ mod tests {
                 ("prepass.wgsl", PREPASS),
                 ("scene.wgsl", SCENE),
                 ("screen.wgsl", include_str!("shaders/screen.wgsl")),
+                ("view.wgsl", include_str!("shaders/view.wgsl")),
+                ("occlusion.wgsl", OCCLUSION),
                 ("temporal.wgsl", TEMPORAL),
                 ("bloom.wgsl", BLOOM),
                 ("tonemap.wgsl", TONEMAP),
@@ -954,6 +971,7 @@ mod tests {
     const MATERIAL: &str = include_str!("shaders/material.wgsl");
     const SHADOW_MAP: &str = include_str!("shaders/shadow_map.wgsl");
     const PREPASS: &str = include_str!("shaders/prepass.wgsl");
+    const OCCLUSION: &str = include_str!("shaders/occlusion.wgsl");
     const TEMPORAL: &str = include_str!("shaders/temporal.wgsl");
     const BLOOM: &str = include_str!("shaders/bloom.wgsl");
     const SCENE: &str = include_str!("shaders/scene.wgsl");
@@ -1055,6 +1073,13 @@ mod tests {
                 (
                     "prepass.wgsl",
                     edited(PREPASS, "motion: vec2f,", "motion: vec2u,").into_bytes(),
+                ),
+            ),
+            (
+                "occlusion entry",
+                (
+                    "occlusion.wgsl",
+                    edited(OCCLUSION, "fn fs_blur(", "fn renamed(").into_bytes(),
                 ),
             ),
             (
@@ -1166,11 +1191,12 @@ mod tests {
             renderer.pool.views()
         };
         let first = textures(32, View::Scene(&scene));
-        // Depth, normals, motion, light, and 4 blurs that are not the widest.
-        assert_eq!(first.len(), 8);
+        // Depth, normals, motion, occlusion before and after its blur, light, and
+        // 4 pictures of bloom.
+        assert_eq!(first.len(), 10);
         assert!(textures(32, View::Scene(&scene)) == first);
         for side in 33..40 {
-            assert_eq!(textures(side, View::Scene(&scene)).len(), 8);
+            assert_eq!(textures(side, View::Scene(&scene)).len(), 10);
         }
         assert_eq!(textures(39, View::Triangle).len(), 1);
     }
@@ -1284,6 +1310,8 @@ mod tests {
                 "sun shadows",
                 "local shadows",
                 "prepass",
+                "occlusion",
+                "occlusion blur",
                 "scene",
                 "temporal",
                 "bloom down",

@@ -22,6 +22,8 @@ pub(crate) struct ShaderSources {
     prepass: Cow<'static, str>,
     scene: Cow<'static, str>,
     screen: Cow<'static, str>,
+    view: Cow<'static, str>,
+    occlusion: Cow<'static, str>,
     temporal: Cow<'static, str>,
     bloom: Cow<'static, str>,
     tonemap: Cow<'static, str>,
@@ -41,6 +43,8 @@ impl ShaderSources {
         prepass: Cow::Borrowed(include_str!("shaders/prepass.wgsl")),
         scene: Cow::Borrowed(include_str!("shaders/scene.wgsl")),
         screen: Cow::Borrowed(include_str!("shaders/screen.wgsl")),
+        view: Cow::Borrowed(include_str!("shaders/view.wgsl")),
+        occlusion: Cow::Borrowed(include_str!("shaders/occlusion.wgsl")),
         temporal: Cow::Borrowed(include_str!("shaders/temporal.wgsl")),
         bloom: Cow::Borrowed(include_str!("shaders/bloom.wgsl")),
         tonemap: Cow::Borrowed(include_str!("shaders/tonemap.wgsl")),
@@ -68,6 +72,8 @@ impl ShaderSources {
             prepass: file("prepass.wgsl")?,
             scene: file("scene.wgsl")?,
             screen: file("screen.wgsl")?,
+            view: file("view.wgsl")?,
+            occlusion: file("occlusion.wgsl")?,
             temporal: file("temporal.wgsl")?,
             bloom: file("bloom.wgsl")?,
             tonemap: file("tonemap.wgsl")?,
@@ -118,6 +124,19 @@ impl ShaderSources {
         }
     }
 
+    /// Light from around that reaches each pixel.
+    pub fn occlusion(&self) -> ShaderModule<'_> {
+        ShaderModule {
+            label: "occlusion",
+            files: vec![
+                ("common.wgsl", &self.common),
+                ("screen.wgsl", &self.screen),
+                ("view.wgsl", &self.view),
+                ("occlusion.wgsl", &self.occlusion),
+            ],
+        }
+    }
+
     /// Joins each picture to the ones before it.
     pub fn temporal(&self) -> ShaderModule<'_> {
         ShaderModule {
@@ -163,6 +182,7 @@ impl ShaderSources {
             self.scene(),
             self.shadow_map(),
             self.environment(),
+            self.occlusion(),
             self.temporal(),
             self.bloom(),
             self.tonemap(),
