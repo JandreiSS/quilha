@@ -7,7 +7,7 @@ pub use quilha_engine::assets::AssetError;
 use quilha_engine::assets::{self, Model};
 use quilha_engine::glam::{Mat4, Vec3};
 use quilha_engine::render::{
-    Camera, Gpu, Material, Object, Projection, Renderer, Scene, Shape, View,
+    Camera, Gpu, Material, Object, Projection, Renderer, Scene, Shape, Sun, View,
 };
 use quilha_engine::{App, EngineError, FlyCamera, Input, upload_model};
 
@@ -82,6 +82,11 @@ impl ModelDemo {
             scene: Scene {
                 camera,
                 objects: vec![floor],
+                sun: Sun {
+                    // The model and its shadow, even from some distance.
+                    shadow_distance: radius * 8.0,
+                    ..default.sun
+                },
                 // Files in centimeters would otherwise disappear in the haze.
                 haze_distance: (radius * 20.0).max(default.haze_distance),
                 ..default

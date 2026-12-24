@@ -65,7 +65,7 @@ fn light_from(light: Light, surface: Surface, world: vec3f) -> vec3f {
 
 // `pixel` is the position in the picture.
 fn lamp_light(surface: Surface, world: vec3f, pixel: vec2f) -> vec3f {
-    let depth = max(dot(globals.view_depth.xyz, world) + globals.view_depth.w, 1e-6);
+    let depth = max(view_depth(world), 1e-6);
     let slice = log2(depth) * globals.clusters.z + globals.clusters.w;
     let cell = vec3u(clamp(vec3f(pixel * globals.clusters.xy, slice), vec3f(0.0), vec3f(CLUSTER_GRID - 1u)));
     let cluster = (cell.z * CLUSTER_GRID.y + cell.y) * CLUSTER_GRID.x + cell.x;

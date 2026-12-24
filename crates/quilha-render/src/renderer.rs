@@ -1,8 +1,10 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use glam::Mat4;
 use image::{Rgba, RgbaImage};
 
+use crate::bounds::{Aabb, visible};
 use crate::clusters::{self, CLUSTERS, MAX_LIGHTS, Mask};
 use crate::environment::Environment;
 use crate::graph::{ColorOutput, Graph, GraphError, PassSpec, TextureId, TexturePool, TextureSpec};
@@ -12,6 +14,7 @@ use crate::mesh::Mesh;
 use crate::pipelines::{DEPTH_FORMAT, Faces, HDR_FORMAT, Layouts, Pipelines, SAMPLES};
 use crate::profiler::Profiler;
 use crate::shaders::{ShaderSources, ShaderWatch};
+use crate::shadows::{CASCADES, ShadowMaps, ShadowView, cascades};
 use crate::texture::{MipmapGenerator, Texture};
 use crate::uniforms::{Globals, GpuLight, Instance, is_mirrored};
 use crate::{
@@ -49,6 +52,11 @@ pub struct Renderer {
     globals: wgpu::Buffer,
     environment: Environment,
     lights: LightBuffers,
+    shadow_maps: ShadowMaps,
+    /// A matrix per shadow map, [`SHADOW_VIEW_STRIDE`] bytes apart.
+    shadow_views: wgpu::Buffer,
+    /// What the sun draws in the current frame.
+    cascades: Option<[ShadowView; CASCADES]>,
     instances: InstanceBuffer,
     meshes: Vec<Mesh>,
     textures: Vec<Texture>,
@@ -62,11 +70,16 @@ pub struct Renderer {
     excess_lights_reported: bool,
 }
 
-/// Positions in the renderer's lists.
+/// Uniforms read at an offset must start at a multiple of this.
+const SHADOW_VIEW_STRIDE: usize = 256;
+
+/// The first two are positions in the renderer's lists.
 struct Draw {
     mesh: usize,
     material: usize,
     faces: Faces,
+    transform: Mat4,
+    in_view: bool,
 }
 
 impl Renderer {
@@ -94,10 +107,18 @@ impl Renderer {
         });
         let environment = Environment::new(device, &layouts.environment, &globals);
         let lights = LightBuffers::new(device);
+        let shadow_maps = ShadowMaps::new(device);
+        let shadow_views = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shadow views"),
+            size: (CASCADES * SHADOW_VIEW_STRIDE) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let instances = InstanceBuffer::new(
             device,
-            &layouts.scene,
-            &fixed_inputs(&globals, &environment, &lights),
+            &layouts,
+            &fixed_inputs(&globals, &environment, &lights, &shadow_maps),
+            &shadow_views,
             64,
         );
         let mipmaps = MipmapGenerator::new(device);
@@ -142,6 +163,9 @@ impl Renderer {
             globals,
             environment,
             lights,
+            shadow_maps,
+            shadow_views,
+            cascades: None,
             instances,
             meshes,
             textures,
@@ -339,9 +363,24 @@ impl Renderer {
                 );
             }
             View::Scene(scene) => {
-                let tables = self
+                let mut reads = self
                     .environment
                     .passes(&mut graph, &self.pipelines, &scene.sky);
+                if self.cascades.is_some() {
+                    for (index, layer) in self.shadow_maps.sun_layers.iter().enumerate() {
+                        let map = graph.import("sun shadows", layer);
+                        reads.push(map);
+                        graph.pass(
+                            PassSpec {
+                                label: "sun shadows",
+                                color: None,
+                                depth: Some(map),
+                                reads: Vec::new(),
+                            },
+                            move |pass, _| self.draw_shadows(pass, index),
+                        );
+                    }
+                }
                 let hdr = graph.texture(multisampled("hdr", HDR_FORMAT));
                 let depth = graph.texture(multisampled("depth", DEPTH_FORMAT));
                 graph.pass(
@@ -353,7 +392,7 @@ impl Renderer {
                             clear: wgpu::Color::BLACK,
                         }),
                         depth: Some(depth),
-                        reads: tables,
+                        reads,
                     },
                     |pass, _| self.draw_scene(pass),
                 );
@@ -399,8 +438,8 @@ impl Renderer {
     }
 
     fn upload(&mut self, gpu: &Gpu, scene: &Scene, size: (u32, u32)) {
-        let clusters =
-            clusters::assign(&scene.camera, size.0 as f32 / size.1 as f32, &scene.lights);
+        let aspect = size.0 as f32 / size.1 as f32;
+        let clusters = clusters::assign(&scene.camera, aspect, &scene.lights);
         if clusters.overflow && !self.excess_lights_reported {
             self.excess_lights_reported = true;
             tracing::error!(
@@ -416,10 +455,6 @@ impl Renderer {
         let write = |buffer, data| gpu.queue.write_buffer(buffer, 0, data);
         write(&self.lights.lights, bytemuck::cast_slice(&lights));
         write(&self.lights.masks, bytemuck::cast_slice(&clusters.masks));
-        write(
-            &self.globals,
-            bytemuck::bytes_of(&Globals::new(scene, size, &clusters)),
-        );
         let mut instances = Vec::with_capacity(scene.objects.len() + scene.meshes.len());
         self.draws.clear();
         for object in &scene.objects {
@@ -434,6 +469,8 @@ impl Renderer {
                     mirrored: is_mirrored(object.transform),
                     double_sided: false,
                 },
+                transform: object.transform,
+                in_view: false,
             });
             instances.push(Instance::from_object(object));
         }
@@ -456,11 +493,38 @@ impl Renderer {
             instances.truncate(self.max_instances);
             self.draws.truncate(self.max_instances);
         }
+        let camera = scene.camera.view_projection(aspect);
+        let mut casters = Aabb::EMPTY;
+        for draw in &mut self.draws {
+            let bounds = self.meshes[draw.mesh].bounds;
+            draw.in_view = visible(&(camera * draw.transform), &bounds);
+            let around = bounds.transformed(&draw.transform);
+            if around.is_finite() {
+                casters = casters.join(&around);
+            }
+        }
+        self.cascades = cascades(&scene.camera, aspect, &scene.sun, &casters);
+        for (index, view) in self.cascades.iter().flatten().enumerate() {
+            gpu.queue.write_buffer(
+                &self.shadow_views,
+                (index * SHADOW_VIEW_STRIDE) as u64,
+                bytemuck::bytes_of(&view.view_projection),
+            );
+        }
+        let globals = Globals::new(scene, size, &clusters, self.cascades.as_ref());
+        gpu.queue
+            .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         if instances.len() > self.instances.capacity {
             self.instances = InstanceBuffer::new(
                 &gpu.device,
-                &self.layouts.scene,
-                &fixed_inputs(&self.globals, &self.environment, &self.lights),
+                &self.layouts,
+                &fixed_inputs(
+                    &self.globals,
+                    &self.environment,
+                    &self.lights,
+                    &self.shadow_maps,
+                ),
+                &self.shadow_views,
                 instances.len().next_power_of_two().min(self.max_instances),
             );
         }
@@ -488,12 +552,17 @@ impl Renderer {
                 mirrored: is_mirrored(instance.transform),
                 double_sided: self.materials[material].double_sided,
             },
+            transform: instance.transform,
+            in_view: false,
         })
     }
 
     fn draw_scene(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_bind_group(0, &self.instances.bind_group, &[]);
         for (draw, instance) in self.draws.iter().zip(0..) {
+            if !draw.in_view {
+                continue;
+            }
             let mesh = &self.meshes[draw.mesh];
             pass.set_pipeline(self.pipelines.mesh(draw.faces));
             pass.set_bind_group(1, &self.materials[draw.material].bind_group, &[]);
@@ -505,6 +574,31 @@ impl Renderer {
         // The sky shares the layout, so a material must be set even if unused.
         pass.set_bind_group(1, &self.materials[PLAIN_MATERIAL].bind_group, &[]);
         pass.draw(0..3, 0..1);
+    }
+
+    /// Draws what blocks the light of the shadow map at `index`.
+    fn draw_shadows(&self, pass: &mut wgpu::RenderPass<'_>, index: usize) {
+        let Some(view) = self.cascades.as_ref().and_then(|views| views.get(index)) else {
+            return;
+        };
+        let offset = (index * SHADOW_VIEW_STRIDE) as u32;
+        pass.set_bind_group(0, &self.instances.shadow_bind_group, &[offset]);
+        for (draw, instance) in self.draws.iter().zip(0..) {
+            let mesh = &self.meshes[draw.mesh];
+            if !visible(&(view.view_projection * draw.transform), &mesh.bounds) {
+                continue;
+            }
+            let material = &self.materials[draw.material];
+            pass.set_pipeline(if material.has_holes {
+                &self.pipelines.shadow_cutout
+            } else {
+                &self.pipelines.shadow
+            });
+            pass.set_bind_group(1, &material.bind_group, &[]);
+            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..mesh.index_count, 0, instance..instance + 1);
+        }
     }
 }
 
@@ -544,6 +638,7 @@ fn fixed_inputs<'a>(
     globals: &'a wgpu::Buffer,
     environment: &'a Environment,
     lights: &'a LightBuffers,
+    shadow_maps: &'a ShadowMaps,
 ) -> Vec<wgpu::BindGroupEntry<'a>> {
     let [sky, brdf, sampler] = environment.resources();
     [
@@ -553,6 +648,8 @@ fn fixed_inputs<'a>(
         (4, sky),
         (5, brdf),
         (6, sampler),
+        (7, wgpu::BindingResource::TextureView(&shadow_maps.sun)),
+        (9, wgpu::BindingResource::Sampler(&shadow_maps.sampler)),
     ]
     .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
     .to_vec()
@@ -561,14 +658,16 @@ fn fixed_inputs<'a>(
 struct InstanceBuffer {
     buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    shadow_bind_group: wgpu::BindGroup,
     capacity: usize,
 }
 
 impl InstanceBuffer {
     fn new(
         device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
+        layouts: &Layouts,
         fixed_inputs: &[wgpu::BindGroupEntry<'_>],
+        shadow_views: &wgpu::Buffer,
         capacity: usize,
     ) -> Self {
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -584,12 +683,31 @@ impl InstanceBuffer {
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("scene"),
-            layout,
+            layout: &layouts.scene,
             entries: &entries,
+        });
+        let shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadow map"),
+            layout: &layouts.shadow,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: shadow_views,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(size_of::<Mat4>() as u64),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: buffer.as_entire_binding(),
+                },
+            ],
         });
         Self {
             buffer,
             bind_group,
+            shadow_bind_group,
             capacity,
         }
     }
@@ -639,6 +757,9 @@ mod tests {
                 ("brdf.wgsl", include_str!("shaders/brdf.wgsl")),
                 ("environment.wgsl", ENVIRONMENT),
                 ("lights.wgsl", LIGHTS),
+                ("material.wgsl", MATERIAL),
+                ("shadows.wgsl", include_str!("shaders/shadows.wgsl")),
+                ("shadow_map.wgsl", SHADOW_MAP),
                 ("scene.wgsl", SCENE),
                 ("tonemap.wgsl", TONEMAP),
                 ("triangle.wgsl", include_str!("shaders/triangle.wgsl")),
@@ -664,6 +785,8 @@ mod tests {
     const SKY: &str = include_str!("shaders/sky.wgsl");
     const ENVIRONMENT: &str = include_str!("shaders/environment.wgsl");
     const LIGHTS: &str = include_str!("shaders/lights.wgsl");
+    const MATERIAL: &str = include_str!("shaders/material.wgsl");
+    const SHADOW_MAP: &str = include_str!("shaders/shadow_map.wgsl");
     const SCENE: &str = include_str!("shaders/scene.wgsl");
     const TONEMAP: &str = include_str!("shaders/tonemap.wgsl");
 
@@ -719,6 +842,10 @@ mod tests {
         folder.write("sky.wgsl", sky_of("0.0, 1.0, 0.0"));
         let scene = |from: &str, to: &str| ("scene.wgsl", edited(SCENE, from, to).into_bytes());
         let common = |from: &str, to: &str| ("common.wgsl", edited(COMMON, from, to).into_bytes());
+        let material =
+            |from: &str, to: &str| ("material.wgsl", edited(MATERIAL, from, to).into_bytes());
+        let shadow_map =
+            |from: &str, to: &str| ("shadow_map.wgsl", edited(SHADOW_MAP, from, to).into_bytes());
         let tonemap =
             |from: &str, to: &str| ("tonemap.wgsl", edited(TONEMAP, from, to).into_bytes());
         let mut cut_character = SCENE.as_bytes().to_vec();
@@ -737,7 +864,7 @@ mod tests {
             ("vertex input", scene("@location(2) uv", "@location(5) uv")),
             (
                 "binding",
-                scene("@group(1) @binding(8)", "@group(1) @binding(9)"),
+                material("@group(1) @binding(8)", "@group(1) @binding(9)"),
             ),
             (
                 "larger globals",
@@ -749,7 +876,7 @@ mod tests {
             ),
             (
                 "larger material",
-                scene(
+                material(
                     "    alpha_cutoff: f32,",
                     "    alpha_cutoff: f32, more: vec4f,",
                 ),
@@ -767,6 +894,11 @@ mod tests {
                     "lights.wgsl",
                     edited(LIGHTS, "    range: f32,", "    range: f32, more: vec4f,").into_bytes(),
                 ),
+            ),
+            ("shadow entry", shadow_map("fn fs_cutout(", "fn renamed(")),
+            (
+                "larger light view",
+                shadow_map("light_view: mat4x4f", "light_view: array<mat4x4f, 2>"),
             ),
             ("tonemap syntax", tonemap("fn fs_main(", "fn fs_main((")),
             (
@@ -905,8 +1037,8 @@ mod tests {
             // The number of passes changes from one frame to the next.
             for (view, names) in [
                 (View::Triangle, &["triangle"][..]),
-                (View::Scene(&scene), &["scene", "tonemap"]),
-                (View::Scene(&scene), &["scene", "tonemap"]),
+                (View::Scene(&scene), &["sun shadows", "scene", "tonemap"]),
+                (View::Scene(&scene), &["sun shadows", "scene", "tonemap"]),
                 (View::Triangle, &["triangle"]),
             ] {
                 let frame = target.profile(gpu, &mut renderer, view).unwrap();

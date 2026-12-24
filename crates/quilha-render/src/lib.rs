@@ -1,6 +1,7 @@
 //! Quilha's renderer. It knows about GPUs, meshes and scenes to draw, but not
 //! about windows libraries, input or game logic.
 
+mod bounds;
 mod clusters;
 mod environment;
 mod error;
@@ -15,6 +16,7 @@ mod profiler;
 mod renderer;
 mod scene;
 mod shaders;
+mod shadows;
 mod surface;
 mod texture;
 mod uniforms;

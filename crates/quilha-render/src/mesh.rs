@@ -3,6 +3,7 @@ use std::f32::consts::{PI, TAU};
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
 
+use crate::bounds::Aabb;
 use crate::{Gpu, RenderError};
 
 #[repr(C)]
@@ -122,6 +123,7 @@ pub(crate) struct Mesh {
     pub vertices: wgpu::Buffer,
     pub indices: wgpu::Buffer,
     pub index_count: u32,
+    pub bounds: Aabb,
 }
 
 impl Mesh {
@@ -148,6 +150,7 @@ impl Mesh {
                 wgpu::BufferUsages::INDEX,
             ),
             index_count: data.indices.len() as u32,
+            bounds: Aabb::around(data.vertices.iter().map(|vertex| vertex.position)),
         }
     }
 }

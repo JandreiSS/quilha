@@ -1,3 +1,5 @@
+use glam::Mat4;
+
 use crate::clusters::{CLUSTERS, MAX_LIGHTS, Mask};
 use crate::environment::{BRDF_FORMAT, SKY_FORMAT};
 use crate::material::create_material_layout;
@@ -16,12 +18,15 @@ pub(crate) const SAMPLES: u32 = 4;
 pub(crate) struct Layouts {
     pub scene: wgpu::BindGroupLayout,
     pub material: wgpu::BindGroupLayout,
+    /// What a light sees and the instances.
+    pub shadow: wgpu::BindGroupLayout,
     pub tonemap: wgpu::BindGroupLayout,
     /// Globals only.
     pub environment: wgpu::BindGroupLayout,
     empty_pipeline: wgpu::PipelineLayout,
     scene_pipeline: wgpu::PipelineLayout,
     tonemap_pipeline: wgpu::PipelineLayout,
+    shadow_pipeline: wgpu::PipelineLayout,
     environment_pipeline: wgpu::PipelineLayout,
 }
 
@@ -70,6 +75,39 @@ impl Layouts {
                     6,
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 ),
+                fragment(
+                    7,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                ),
+                fragment(
+                    9,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                ),
+            ],
+        });
+        let shadow = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("shadow map"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        // One view per light, all in the same buffer.
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new(size_of::<Mat4>() as u64),
+                    },
+                    count: None,
+                },
+                entry(
+                    1,
+                    wgpu::BufferBindingType::Storage { read_only: true },
+                    size_of::<Instance>(),
+                ),
             ],
         });
         let environment = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -102,15 +140,32 @@ impl Layouts {
         Self {
             empty_pipeline: pipeline_layout(&[]),
             scene_pipeline: pipeline_layout(&[Some(&scene), Some(&material)]),
+            shadow_pipeline: pipeline_layout(&[Some(&shadow), Some(&material)]),
             tonemap_pipeline: pipeline_layout(&[Some(&tonemap)]),
             environment_pipeline: pipeline_layout(&[Some(&environment)]),
             scene,
+            shadow,
             material,
             tonemap,
             environment,
         }
     }
 }
+
+/// Depth as it is.
+const DEPTH: Option<wgpu::DepthBiasState> = Some(wgpu::DepthBiasState {
+    constant: 0,
+    slope_scale: 0.0,
+    clamp: 0.0,
+});
+
+/// Pushes slopes away from the light by what they change in a texel, so they do
+/// not shade themselves. `NORMAL_OFFSET` in `shadows.wgsl` does the rest.
+const SHADOW_BIAS: wgpu::DepthBiasState = wgpu::DepthBiasState {
+    constant: 0,
+    slope_scale: -1.5,
+    clamp: 0.0,
+};
 
 /// How the triangles of a mesh are shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +183,9 @@ pub(crate) struct Pipelines {
     pub sky_table: wgpu::RenderPipeline,
     /// Indexed by [`Faces`].
     meshes: [wgpu::RenderPipeline; 4],
+    /// For shadow maps, without and with holes.
+    pub shadow: wgpu::RenderPipeline,
+    pub shadow_cutout: wgpu::RenderPipeline,
 }
 
 impl Pipelines {
@@ -140,6 +198,7 @@ impl Pipelines {
     ) -> Self {
         let triangle = sources.triangle().compile(device);
         let scene = sources.scene().compile(device);
+        let shadow_map = sources.shadow_map().compile(device);
         let tonemap = sources.tonemap().compile(device);
         let environment = sources.environment().compile(device);
         let vertex_layout = wgpu::VertexBufferLayout {
@@ -147,13 +206,14 @@ impl Pipelines {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
         };
+        let buffers = [Some(vertex_layout)];
         let mesh = |mirrored, double_sided: bool| {
             PipelineSpec {
                 label: "meshes",
                 layout: &layouts.scene_pipeline,
                 shader: &scene,
-                entries: ("vs_main", "fs_main"),
-                buffers: &[Some(vertex_layout.clone())],
+                entries: ("vs_main", Some("fs_main")),
+                buffers: &buffers,
                 primitive: wgpu::PrimitiveState {
                     front_face: if mirrored {
                         wgpu::FrontFace::Cw
@@ -163,9 +223,9 @@ impl Pipelines {
                     cull_mode: (!double_sided).then_some(wgpu::Face::Back),
                     ..Default::default()
                 },
-                depth: true,
+                depth: DEPTH,
                 samples: SAMPLES,
-                format: HDR_FORMAT,
+                format: Some(HDR_FORMAT),
             }
             .build(device)
         };
@@ -174,26 +234,43 @@ impl Pipelines {
             label: "triangle",
             layout: &layouts.empty_pipeline,
             shader: &triangle,
-            entries: ("vs_main", "fs_main"),
+            entries: ("vs_main", Some("fs_main")),
             buffers: &[],
             primitive: Default::default(),
-            depth: false,
+            depth: None,
             samples: SAMPLES,
-            format,
+            format: Some(format),
         };
         let table = |label, fragment_entry, format| {
             PipelineSpec {
                 label,
                 layout: &layouts.environment_pipeline,
                 shader: &environment,
-                entries: ("vs_main", fragment_entry),
+                entries: ("vs_main", Some(fragment_entry)),
                 samples: 1,
-                format,
+                format: Some(format),
                 ..generated
             }
             .build(device)
         };
+        let shadow = |label, fragment_entry| {
+            PipelineSpec {
+                label,
+                layout: &layouts.shadow_pipeline,
+                shader: &shadow_map,
+                entries: ("vs_main", fragment_entry),
+                buffers: &buffers,
+                // Both sides of the triangles cast shadows.
+                primitive: Default::default(),
+                depth: Some(SHADOW_BIAS),
+                samples: 1,
+                format: None,
+            }
+            .build(device)
+        };
         Self {
+            shadow: shadow("shadows", None),
+            shadow_cutout: shadow("shadows with holes", Some("fs_cutout")),
             brdf_table: table("brdf table", "fs_brdf", BRDF_FORMAT),
             sky_table: table("sky light", "fs_sky_light", SKY_FORMAT),
             triangle: generated.build(device),
@@ -201,9 +278,9 @@ impl Pipelines {
                 label: "sky",
                 layout: &layouts.scene_pipeline,
                 shader: &scene,
-                entries: ("vs_sky", "fs_sky"),
-                depth: true,
-                format: HDR_FORMAT,
+                entries: ("vs_sky", Some("fs_sky")),
+                depth: DEPTH,
+                format: Some(HDR_FORMAT),
                 ..generated
             }
             .build(device),
@@ -235,17 +312,19 @@ struct PipelineSpec<'a> {
     layout: &'a wgpu::PipelineLayout,
     shader: &'a wgpu::ShaderModule,
     /// Names of the vertex and fragment functions.
-    entries: (&'a str, &'a str),
+    entries: (&'a str, Option<&'a str>),
     buffers: &'a [Option<wgpu::VertexBufferLayout<'a>>],
     primitive: wgpu::PrimitiveState,
-    /// Whether the pass has a depth texture.
-    depth: bool,
+    /// How depth is moved, if the pass has a depth texture.
+    depth: Option<wgpu::DepthBiasState>,
     samples: u32,
-    format: wgpu::TextureFormat,
+    /// `None` without a color texture.
+    format: Option<wgpu::TextureFormat>,
 }
 
 impl PipelineSpec<'_> {
     fn build(&self, device: &wgpu::Device) -> wgpu::RenderPipeline {
+        let target = self.format.map(|format| Some(format.into()));
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(self.label),
             layout: Some(self.layout),
@@ -256,22 +335,22 @@ impl PipelineSpec<'_> {
                 buffers: self.buffers,
             },
             primitive: self.primitive,
-            depth_stencil: self.depth.then(|| wgpu::DepthStencilState {
+            depth_stencil: self.depth.map(|bias| wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
                 depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
                 stencil: Default::default(),
-                bias: Default::default(),
+                bias,
             }),
             multisample: wgpu::MultisampleState {
                 count: self.samples,
                 ..Default::default()
             },
-            fragment: Some(wgpu::FragmentState {
+            fragment: self.entries.1.map(|entry| wgpu::FragmentState {
                 module: self.shader,
-                entry_point: Some(self.entries.1),
+                entry_point: Some(entry),
                 compilation_options: Default::default(),
-                targets: &[Some(self.format.into())],
+                targets: target.as_slice(),
             }),
             multiview_mask: None,
             cache: None,

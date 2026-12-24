@@ -16,6 +16,9 @@ pub(crate) struct ShaderSources {
     brdf: Cow<'static, str>,
     environment: Cow<'static, str>,
     lights: Cow<'static, str>,
+    material: Cow<'static, str>,
+    shadows: Cow<'static, str>,
+    shadow_map: Cow<'static, str>,
     scene: Cow<'static, str>,
     tonemap: Cow<'static, str>,
     triangle: Cow<'static, str>,
@@ -28,6 +31,9 @@ impl ShaderSources {
         brdf: Cow::Borrowed(include_str!("shaders/brdf.wgsl")),
         environment: Cow::Borrowed(include_str!("shaders/environment.wgsl")),
         lights: Cow::Borrowed(include_str!("shaders/lights.wgsl")),
+        material: Cow::Borrowed(include_str!("shaders/material.wgsl")),
+        shadows: Cow::Borrowed(include_str!("shaders/shadows.wgsl")),
+        shadow_map: Cow::Borrowed(include_str!("shaders/shadow_map.wgsl")),
         scene: Cow::Borrowed(include_str!("shaders/scene.wgsl")),
         tonemap: Cow::Borrowed(include_str!("shaders/tonemap.wgsl")),
         triangle: Cow::Borrowed(include_str!("shaders/triangle.wgsl")),
@@ -48,6 +54,9 @@ impl ShaderSources {
             brdf: file("brdf.wgsl")?,
             environment: file("environment.wgsl")?,
             lights: file("lights.wgsl")?,
+            material: file("material.wgsl")?,
+            shadows: file("shadows.wgsl")?,
+            shadow_map: file("shadow_map.wgsl")?,
             scene: file("scene.wgsl")?,
             tonemap: file("tonemap.wgsl")?,
             triangle: file("triangle.wgsl")?,
@@ -63,7 +72,21 @@ impl ShaderSources {
                 ("sky.wgsl", &self.sky),
                 ("brdf.wgsl", &self.brdf),
                 ("lights.wgsl", &self.lights),
+                ("shadows.wgsl", &self.shadows),
+                ("material.wgsl", &self.material),
                 ("scene.wgsl", &self.scene),
+            ],
+        }
+    }
+
+    /// Depth of what a light sees.
+    pub fn shadow_map(&self) -> ShaderModule<'_> {
+        ShaderModule {
+            label: "shadow map",
+            files: vec![
+                ("common.wgsl", &self.common),
+                ("material.wgsl", &self.material),
+                ("shadow_map.wgsl", &self.shadow_map),
             ],
         }
     }
@@ -98,7 +121,7 @@ impl ShaderSources {
     /// Helps to find the line of an error, which counts from the start of the
     /// joined text.
     pub fn line_guide(&self) -> String {
-        [self.scene(), self.environment()]
+        [self.scene(), self.shadow_map(), self.environment()]
             .map(|module| module.line_guide())
             .join("\n")
     }

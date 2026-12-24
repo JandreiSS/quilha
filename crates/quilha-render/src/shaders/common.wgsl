@@ -8,6 +8,7 @@ struct Globals {
     camera: vec4f,
     // w: what the exposure multiplies colors by
     to_sun: vec4f,
+    // a: meters from the camera with shadows of the sun
     sun_color: vec4f,
     zenith: vec4f,
     // rgb: color, a: haze distance
@@ -19,6 +20,10 @@ struct Globals {
     view_depth: vec4f,
     // xy: clusters per pixel, zw: scale and offset from log2(depth) to slices
     clusters: vec4f,
+    // Meters per texel in each shadow map of the sun.
+    cascade_texels: vec4f,
+    // From the world to the clip space of each.
+    sun_shadows: array<mat4x4f, 4>,
 }
 
 struct Instance {
@@ -34,6 +39,11 @@ struct Instance {
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
+
+// Meters ahead of the camera.
+fn view_depth(world: vec3f) -> f32 {
+    return dot(globals.view_depth.xyz, world) + globals.view_depth.w;
+}
 
 // Color to store in the HDR texture. Its 16-bit numbers end at 65504: anything
 // above would become infinite and break the tone curve.

@@ -1,29 +1,9 @@
 // Meshes, lit by the sun, the sky and the lamps.
 
-struct Material {
-    base_color: vec4f,
-    emissive: vec3f,
-    metallic: f32,
-    roughness: f32,
-    normal_scale: f32,
-    alpha_cutoff: f32,
-}
-
 // The tables of `environment.wgsl`.
 @group(0) @binding(4) var sky_table: texture_2d<f32>;
 @group(0) @binding(5) var brdf_table: texture_2d<f32>;
 @group(0) @binding(6) var table_sampler: sampler;
-
-@group(1) @binding(0) var<uniform> material: Material;
-@group(1) @binding(1) var base_color_texture: texture_2d<f32>;
-@group(1) @binding(2) var base_color_sampler: sampler;
-// Roughness in green, metallic in blue.
-@group(1) @binding(3) var metallic_roughness_texture: texture_2d<f32>;
-@group(1) @binding(4) var metallic_roughness_sampler: sampler;
-@group(1) @binding(5) var normal_texture: texture_2d<f32>;
-@group(1) @binding(6) var normal_sampler: sampler;
-@group(1) @binding(7) var emissive_texture: texture_2d<f32>;
-@group(1) @binding(8) var emissive_sampler: sampler;
 
 struct Varyings {
     @builtin(position) position: vec4f,
@@ -158,7 +138,11 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     var lit = emissive + diffuse * sky_irradiance(normal) + specular * sky_light(mirrored, roughness);
 
     let point = Surface(normal, to_camera, n_v, alpha, f0, f90, bounces, diffuse);
-    lit += globals.sun_color.rgb * respond(point, globals.to_sun.xyz);
+    let sun = globals.sun_color.rgb * respond(point, globals.to_sun.xyz);
+    if any(sun > vec3f(0.0)) {
+        let own_normal = normalize(in.normal);
+        lit += sun * sun_shadow(in.world, select(-own_normal, own_normal, front));
+    }
     lit += lamp_light(point, in.world, in.position.xy);
 
     let haze = (1.0 - exp(-pow(distance / globals.horizon.a, 2.0))) * globals.camera.w;

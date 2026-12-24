@@ -1320,3 +1320,305 @@ fn many_lamps_add_up() {
     let dark = lamp_picture(&mut studio, PROJECTIONS[0], Vec::new());
     assert_color(&dark, CENTER, [0.0; 3]);
 }
+
+/// Whether a ray from `from` in the direction `along` crosses a box, which may
+/// have shrunk to nothing.
+fn crosses(from: Vec3, along: Vec3, (min, max): (Vec3, Vec3)) -> bool {
+    let (a, b) = ((min - from) / along, (max - from) / along);
+    let (enter, leave) = (a.min(b).max_element(), a.max(b).min_element());
+    max.cmpgt(min).all() && leave > enter.max(0.0)
+}
+
+/// The box a cube becomes, made larger by `margin`.
+fn cube_box(cube: Mat4, margin: f32) -> (Vec3, Vec3) {
+    let center = cube.transform_point3(Vec3::ZERO);
+    let half = (cube.transform_point3(Vec3::splat(0.5)) - center) + margin;
+    (center - half, center + half)
+}
+
+fn block(size: Vec3, center: Vec3) -> Mat4 {
+    Mat4::from_translation(center) * Mat4::from_scale(size)
+}
+
+fn gray_shape(shape: Shape, transform: Mat4) -> Object {
+    Object {
+        shape,
+        transform,
+        material: Material {
+            color: Vec3::splat(0.5),
+            roughness: 1.0,
+            ..Default::default()
+        },
+    }
+}
+
+/// A gray floor, lit by the sun alone.
+fn sunny_floor(to_sun: Vec3, camera: Camera) -> Scene {
+    let mut scene = Scene {
+        camera,
+        haze_distance: f32::INFINITY,
+        ..sunlit(to_sun)
+    };
+    let floor = Mat4::from_scale(Vec3::splat(400.0));
+    scene.objects.push(gray_shape(Shape::Plane, floor));
+    scene
+}
+
+/// The point of the floor in the middle of a pixel, if there is one.
+fn floor_at(camera: &Camera, (x, y): (u32, u32)) -> Option<Vec3> {
+    let part = |pixel: u32| (pixel as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+    let up = camera.right().cross(camera.forward());
+    let side = camera.right() * part(x) - up * part(y);
+    let (from, along) = match camera.projection {
+        Projection::Perspective => (
+            camera.position,
+            camera.forward() + side * (camera.fov_y / 2.0).tan(),
+        ),
+        Projection::Orthographic { height, .. } => {
+            (camera.position + side * height / 2.0, camera.forward())
+        }
+    };
+    let distance = -from.y / along.y;
+    (distance > camera.near).then(|| from + along * distance)
+}
+
+/// Compares the floor with and without shadows. Every pixel must be dark behind
+/// a cube and unchanged elsewhere, except within `margin` meters of an edge.
+/// Returns how many were dark and lit.
+#[track_caller]
+fn assert_cube_shadows(
+    studio: &mut Studio,
+    scene: &Scene,
+    margin: impl Fn(Vec3) -> f32,
+) -> (usize, usize) {
+    let picture = studio.draw(scene);
+    let mut open = scene.clone();
+    open.sun.shadow_distance = 0.0;
+    let open = studio.draw(&open);
+    let cubes: Vec<_> = scene.objects[1..].iter().map(|o| o.transform).collect();
+    let to_sun = -scene.sun.direction.normalize();
+    let (mut dark, mut lit) = (0, 0);
+    for (x, y) in (0..SIZE).flat_map(|x| (0..SIZE).map(move |y| (x, y))) {
+        let Some(point) = floor_at(&scene.camera, (x, y)) else {
+            continue;
+        };
+        let to_eye = match scene.camera.projection {
+            Projection::Perspective => scene.camera.position - point,
+            Projection::Orthographic { .. } => -scene.camera.forward(),
+        };
+        let margin = margin(point);
+        let hit = |along, margin| {
+            cubes
+                .iter()
+                .any(|&cube| crosses(point, along, cube_box(cube, margin)))
+        };
+        if hit(to_eye, margin) {
+            continue;
+        }
+        let (actual, open) = (picture.get_pixel(x, y).0, open.get_pixel(x, y).0);
+        if hit(to_sun, -margin) {
+            dark += 1;
+            assert!(
+                actual[0] <= 2,
+                "({x}, {y}), {point}: {actual:?} in the shadow"
+            );
+        } else if !hit(to_sun, margin) {
+            lit += 1;
+            assert!(
+                actual[0].abs_diff(open[0]) <= 1,
+                "({x}, {y}), {point}: {actual:?} in the sun, not {open:?}"
+            );
+        }
+    }
+    (dark, lit)
+}
+
+#[test]
+fn the_sun_casts_shadows_where_rays_are_blocked() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let above = Camera {
+        position: Vec3::new(0.0, 30.0, 0.0),
+        pitch: -PI / 2.0,
+        projection: Projection::Orthographic {
+            height: 8.0,
+            far: 100.0,
+        },
+        ..Default::default()
+    };
+    let ahead = Camera {
+        position: Vec3::new(2.5, 2.5, 3.5),
+        ..Default::default()
+    }
+    .look_at(Vec3::ZERO);
+    for camera in [above, ahead] {
+        let (mut dark, mut lit) = (0, 0);
+        for to_sun in [
+            Vec3::new(1.0, 1.0, 0.4),
+            Vec3::new(-0.6, 0.45, -0.5),
+            Vec3::new(0.0, 1.0, 0.0),
+        ] {
+            let mut scene = sunny_floor(to_sun, camera);
+            for (size, center) in [
+                (Vec3::new(1.0, 1.0, 1.0), Vec3::new(0.0, 0.5, 0.0)),
+                // Floats: its shadow is away from it.
+                (Vec3::new(1.5, 0.2, 1.0), Vec3::new(1.5, 1.5, -1.0)),
+            ] {
+                let place = block(size, center);
+                scene.objects.push(gray_shape(Shape::Cube, place));
+            }
+            let (more_dark, more_lit) = assert_cube_shadows(&mut studio, &scene, |_| 0.15);
+            (dark, lit) = (dark + more_dark, lit + more_lit);
+        }
+        assert!(dark > 80 && lit > 5000, "{dark} {lit}");
+    }
+}
+
+/// A wall along the view crosses every cascade.
+#[test]
+fn shadows_continue_from_one_cascade_to_the_next() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let camera = Camera {
+        position: Vec3::new(0.0, 2.5, 0.0),
+        pitch: -0.45,
+        ..Default::default()
+    };
+    let mut scene = sunny_floor(Vec3::new(1.0, 0.8, 0.0), camera);
+    scene.sun.shadow_distance = 100.0;
+    let wall = block(Vec3::new(0.5, 1.0, 100.0), Vec3::new(1.0, 0.5, -45.0));
+    scene.objects.push(gray_shape(Shape::Cube, wall));
+    let margin = |point: Vec3| 0.05 + 0.04 * point.distance(camera.position);
+    let (dark, lit) = assert_cube_shadows(&mut studio, &scene, margin);
+    assert!(dark > 200 && lit > 500, "{dark} {lit}");
+
+    // And fade before they end.
+    scene.sun.shadow_distance = 5.0;
+    let picture = studio.draw(&scene);
+    scene.sun.shadow_distance = 0.0;
+    let open = studio.draw(&scene);
+    let (mut far, mut fading) = (0, 0);
+    for (x, y) in (0..SIZE).flat_map(|x| (0..SIZE).map(move |y| (x, y))) {
+        let Some(point) = floor_at(&camera, (x, y)) else {
+            continue;
+        };
+        let (actual, open) = (picture.get_pixel(x, y).0[0], open.get_pixel(x, y).0[0]);
+        let depth = (point - camera.position).dot(camera.forward());
+        let to_sun = -scene.sun.direction;
+        if depth > 5.05 {
+            far += 1;
+            assert_eq!(actual, open);
+        } else if (4.65..4.85).contains(&depth)
+            && crosses(point, to_sun, cube_box(wall, -0.05))
+            && !crosses(point, camera.position - point, cube_box(wall, 0.05))
+        {
+            fading += 1;
+            assert!(actual > 20 && actual < open - 10, "{actual} {open}");
+        }
+    }
+    assert!(far > 200 && fading > 0, "{far} {fading}");
+}
+
+#[test]
+fn things_behind_the_camera_cast_shadows_in_view() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let camera = Camera {
+        position: Vec3::new(0.0, 1.5, 0.0),
+        pitch: -0.5,
+        ..Default::default()
+    };
+    let mut scene = sunny_floor(Vec3::new(0.0, 1.0, 1.5), camera);
+    // Reaches far above and behind everything in the picture.
+    let tower = block(Vec3::new(1.2, 60.0, 1.0), Vec3::new(0.0, 30.0, 8.0));
+    scene.objects.push(gray_shape(Shape::Cube, tower));
+    let (dark, lit) = assert_cube_shadows(&mut studio, &scene, |_| 0.15);
+    assert!(dark > 100 && lit > 500, "{dark} {lit}");
+}
+
+#[test]
+fn surfaces_do_not_shade_themselves() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let camera = Camera {
+        position: Vec3::new(0.0, 1.2, 0.0),
+        pitch: -0.35,
+        ..Default::default()
+    };
+    for angle in [2.0_f32, 10.0, 27.0, 60.0, 90.0] {
+        let (sin, cos) = angle.to_radians().sin_cos();
+        for turn in [0.0_f32, 0.6, 2.5] {
+            let to_sun = Vec3::new(cos * turn.cos(), sin, cos * turn.sin());
+            let mut floor = sunny_floor(to_sun, camera);
+            floor.sun.color *= 1.0 / sin.max(0.1);
+            // The whole ball is in view, up to where its light ends.
+            let mut ball = sunny_floor(to_sun, camera);
+            ball.camera = Camera {
+                position: Vec3::new(1.0, 1.5, 2.0),
+                ..camera
+            }
+            .look_at(Vec3::ZERO);
+            ball.camera.fov_y = 0.4;
+            ball.objects = vec![gray_shape(Shape::Sphere, Mat4::IDENTITY)];
+            for (mut scene, tolerance) in [(floor, 0), (ball, 3)] {
+                let shaded = studio.draw_sized(&scene, 256);
+                scene.sun.shadow_distance = 0.0;
+                let open = studio.draw_sized(&scene, 256);
+                for (x, y, pixel) in shaded.enumerate_pixels() {
+                    let open = open.get_pixel(x, y);
+                    assert!(
+                        pixel.0[0].abs_diff(open.0[0]) <= tolerance,
+                        "{angle} degrees, ({x}, {y}): {pixel:?}, not {open:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cut_out_parts_let_the_sun_through() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    // The left half is cut out. Seen from above, the sheet is off to the side.
+    let image = RgbaImage::from_fn(8, 8, |x, _| {
+        Rgba([255, 255, 255, if x < 4 { 0 } else { 255 }])
+    });
+    let base_color_texture = studio.color_texture(&image, Filter::Nearest);
+    let mesh = studio.quad();
+    let camera = Camera {
+        position: Vec3::new(0.0, 30.0, 0.0),
+        pitch: -PI / 2.0,
+        projection: Projection::Orthographic {
+            height: 4.0,
+            far: 100.0,
+        },
+        ..Default::default()
+    };
+    for (alpha_cutoff, left) in [(Some(0.5), true), (None, false)] {
+        let material = studio.material(MaterialData {
+            base_color_texture,
+            alpha_cutoff,
+            // Shadows do not depend on the side that is seen.
+            ..Default::default()
+        });
+        for turn in [-PI / 2.0, PI / 2.0] {
+            let mut scene = sunny_floor(Vec3::new(1.0, 1.0, 0.0), camera);
+            let sheet = Mat4::from_translation(Vec3::new(3.0, 3.0, 0.0))
+                * Mat4::from_rotation_x(turn)
+                * Mat4::from_scale(Vec3::splat(2.0));
+            scene.meshes.push(instance(mesh, material, sheet));
+            let picture = studio.draw(&scene);
+            // 16 pixels per meter; the shadow is 2 m wide around the center.
+            let is_lit = |x| picture.get_pixel(x, SIZE / 2).0[0] > 100;
+            assert_eq!(is_lit(SIZE / 2 - 8), left, "{alpha_cutoff:?}");
+            assert!(!is_lit(SIZE / 2 + 8), "{alpha_cutoff:?}");
+            assert!(is_lit(3) && is_lit(SIZE - 4));
+        }
+    }
+}

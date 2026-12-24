@@ -134,8 +134,8 @@ pub struct Sun {
     /// Direction the light travels.
     pub direction: Vec3,
     pub color: Vec3,
-    /// Meters from the camera that will have shadows; 0 turns them off. No
-    /// effect yet: nothing casts shadows.
+    /// Meters from the camera with shadows; 0 turns them off. The shorter, the
+    /// sharper they are.
     pub shadow_distance: f32,
 }
 
@@ -149,6 +149,13 @@ impl Default for Sun {
     }
 }
 
+impl Sun {
+    /// Straight up if there is no direction.
+    pub(crate) fn to_sun(self) -> Vec3 {
+        (-self.direction).normalize_or(Vec3::Y)
+    }
+}
+
 /// A lamp: light that comes from a point and fades with the square of the
 /// distance.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -159,7 +166,7 @@ pub struct Light {
     /// Meters at which the light has faded to nothing.
     pub range: f32,
     pub kind: LightKind,
-    /// No effect yet: nothing casts shadows.
+    /// No effect yet: only the sun casts shadows.
     pub shadows: bool,
 }
 

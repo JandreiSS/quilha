@@ -6,6 +6,7 @@ use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 
 use crate::clusters::{Clusters, GRID};
 use crate::environment::irradiance;
+use crate::shadows::{CASCADES, ShadowView};
 use crate::{Camera, Light, LightKind, Object, Projection, Scene};
 
 /// Turns normals so that they stay perpendicular under non-uniform scale. The
@@ -58,10 +59,17 @@ pub(crate) struct Globals {
     irradiance: [Vec4; 3],
     view_depth: Vec4,
     clusters: Vec4,
+    cascade_texels: Vec4,
+    sun_shadows: [Mat4; CASCADES],
 }
 
 impl Globals {
-    pub fn new(scene: &Scene, size: (u32, u32), clusters: &Clusters) -> Self {
+    pub fn new(
+        scene: &Scene,
+        size: (u32, u32),
+        clusters: &Clusters,
+        cascades: Option<&[ShadowView; CASCADES]>,
+    ) -> Self {
         let size = Vec2::new(size.0 as f32, size.1 as f32);
         let aspect = size.x / size.y;
         // Leaving the position out keeps the sky steady far from the origin. An
@@ -82,10 +90,11 @@ impl Globals {
                 Projection::Perspective => scene.camera.position.extend(1.0),
                 Projection::Orthographic { .. } => (-scene.camera.forward()).extend(0.0),
             },
-            to_sun: (-scene.sun.direction)
-                .normalize_or(Vec3::Y)
-                .extend(exposure),
-            sun_color: scene.sun.color.extend(0.0),
+            to_sun: scene.sun.to_sun().extend(exposure),
+            sun_color: scene
+                .sun
+                .color
+                .extend(cascades.map_or(0.0, |_| scene.sun.shadow_distance)),
             zenith: scene.sky.zenith.extend(0.0),
             horizon: scene.sky.horizon.extend(scene.haze_distance.max(1e-3)),
             ground: scene.sky.ground.extend(0.0),
@@ -97,6 +106,12 @@ impl Globals {
                 clusters.depth_scale,
                 clusters.depth_offset,
             ),
+            cascade_texels: cascades.map_or(Vec4::ZERO, |views| {
+                Vec4::from_array(views.map(|view| view.texel))
+            }),
+            sun_shadows: cascades.map_or([Mat4::ZERO; CASCADES], |views| {
+                views.map(|view| view.view_projection)
+            }),
         }
     }
 }

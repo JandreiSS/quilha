@@ -79,7 +79,7 @@ impl MaterialData {
     }
 }
 
-/// Matches `Material` in `scene.wgsl`.
+/// Matches `Material` in `material.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct MaterialUniform {
@@ -95,6 +95,8 @@ struct MaterialUniform {
 pub(crate) struct Material {
     pub bind_group: wgpu::BindGroup,
     pub double_sided: bool,
+    /// Some parts are not drawn.
+    pub has_holes: bool,
 }
 
 impl Material {
@@ -145,6 +147,7 @@ impl Material {
                 entries: &entries,
             }),
             double_sided: data.double_sided,
+            has_holes: data.alpha_cutoff.is_some(),
         }
     }
 }
