@@ -117,6 +117,9 @@ pub(crate) fn import(bytes: &[u8], base: Option<&Path>) -> Result<Model, Fail> {
             tracing::warn!("this model has {what}, which are not supported yet and are ignored");
         }
     }
+    if model.instances.is_empty() {
+        tracing::warn!("the scene of this model has no meshes, so nothing will be drawn");
+    }
     if materials.blend {
         tracing::warn!("alphaMode BLEND is not supported yet; those materials are drawn opaque");
     }
