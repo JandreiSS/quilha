@@ -2,15 +2,21 @@
 //! driving it, in a window ([`run`]) or headless to an image ([`capture`]).
 //! [`profile`](fn@profile) measures how long the headless frames take.
 
+mod animation;
 mod app;
+mod audio;
 mod bake;
 mod camera;
 mod capture;
+mod character;
 mod error;
+mod game;
 mod input;
 mod model;
+mod physics;
 mod profile;
 pub mod scene;
+mod script;
 mod window;
 
 pub use app::App;

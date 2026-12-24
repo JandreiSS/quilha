@@ -16,6 +16,7 @@ mod material;
 mod mesh;
 mod occlusion;
 mod offscreen;
+mod overlay;
 mod pipelines;
 mod profiler;
 mod reflections;

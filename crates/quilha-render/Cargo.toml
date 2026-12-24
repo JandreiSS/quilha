@@ -9,7 +9,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+ab_glyph.workspace = true
 bytemuck.workspace = true
+epaint_default_fonts.workspace = true
 glam.workspace = true
 image.workspace = true
 pollster.workspace = true

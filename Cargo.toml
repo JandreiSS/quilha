@@ -16,7 +16,9 @@ quilha-assets = { path = "crates/quilha-assets" }
 quilha-engine = { path = "crates/quilha-engine" }
 demo-basic = { path = "demos/basic" }
 demo-model = { path = "demos/model" }
+demo-workshop = { path = "demos/workshop" }
 
+ab_glyph = "0.2.33"
 base64 = "0.22"
 bevy_ecs = { version = "0.20", default-features = false, features = ["std"] }
 bevy_reflect = { version = "0.20", default-features = false, features = ["std", "reflect_documentation"] }
@@ -25,10 +27,14 @@ serde = { version = "1", features = ["derive"] }
 bytemuck = { version = "1", features = ["derive"] }
 clap = { version = "4", features = ["derive"] }
 glam = { version = "0.34", features = ["bytemuck"] }
+# Only for its embedded copy of Ubuntu Light, see crates/quilha-render/licenses.
+epaint_default_fonts = "=0.36.2"
 gltf = { version = "1.4", default-features = false, features = ["extras", "names", "utils"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
+kira = { version = "0.12.6", default-features = false, features = ["cpal"] }
 percent-encoding = "2"
 pollster = "0.4"
+rapier3d = "0.36.1"
 serde_json = "1"
 thiserror = "2"
 tracing = "0.1"
