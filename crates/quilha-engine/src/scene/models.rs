@@ -14,7 +14,7 @@ use crate::{EngineError, upload_model};
 pub type Models = HashMap<String, Vec<MeshInstance>>;
 
 /// Loads each model of `world` once. Paths are relative to `folder`.
-pub(super) fn load_models(
+pub(crate) fn load_models(
     world: &mut World,
     folder: &Path,
     gpu: &Gpu,

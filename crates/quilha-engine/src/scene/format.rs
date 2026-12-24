@@ -398,7 +398,7 @@ pub(crate) fn write(entities: &[EntityRecord]) -> Result<String, ron::Error> {
 
 /// Replaces `path` in one step, so that it is never left half written.
 /// A symbolic link stays, and the file it points to is replaced.
-pub(crate) fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     // Not made from the file name, which may already be as long as allowed.
@@ -408,9 +408,7 @@ pub(crate) fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     let mut file = fs::File::create(&temporary)?;
-    let written = file
-        .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all());
+    let written = file.write_all(contents).and_then(|()| file.sync_all());
     drop(file);
     let result = written.and_then(|()| fs::rename(&temporary, &target));
     if result.is_err() {

@@ -3,6 +3,7 @@
 //! [`profile`](fn@profile) measures how long the headless frames take.
 
 mod app;
+mod bake;
 mod camera;
 mod capture;
 mod error;
@@ -13,6 +14,7 @@ pub mod scene;
 mod window;
 
 pub use app::App;
+pub use bake::bake;
 pub use camera::FlyCamera;
 pub use capture::{CaptureOptions, capture};
 pub use error::EngineError;

@@ -175,7 +175,7 @@ impl Document {
             }]));
         }
         let text = self.to_ron()?;
-        write_atomic(&path, &text).map_err(|error| io_error(&path, "write", &error))?;
+        write_atomic(&path, text.as_bytes()).map_err(|error| io_error(&path, "write", &error))?;
         self.warn_about_missing_models(&path);
         self.saved = self.entities.clone();
         self.path = Some(path.clone());

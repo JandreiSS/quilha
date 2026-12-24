@@ -22,6 +22,12 @@ pub use schema::*;
 #[allow(unused_imports)]
 pub use {command::*, document::*, format::*, models::*, player::*, validate::*, world::*};
 
+// What baking takes from here.
+pub(crate) use format::write_atomic;
+pub(crate) use light_file::scene_key;
+pub(crate) use models::load_models;
+pub(crate) use world::bake_settings;
+
 /// The one RON dialect of scenes and command lists: `Material(color: ...)`
 /// without doubled parentheses and `parent: "lamp"` without `Some`.
 pub(crate) fn ron_options() -> ron::Options {

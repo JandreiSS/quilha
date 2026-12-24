@@ -13,8 +13,8 @@ use glam::{Mat4, Vec3};
 use quilha_render as render;
 
 use super::{
-    Camera, EntityRecord, Fog, Material, Model, Models, PointLight, Shape, Sky, SpotLight, Sun,
-    Transform,
+    Camera, EntityRecord, Fog, LightVolume, Material, Model, Models, PointLight, ReflectionProbe,
+    Shape, Sky, SpotLight, Sun, Transform,
 };
 
 /// The id the entity has in its scene.
@@ -207,6 +207,29 @@ fn key(entity: Entity, number: u64) -> u64 {
             (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
         })
         .max(1)
+}
+
+/// The boxes of `world` whose light is to be baked, with the first
+/// `LightVolume` of the hierarchy.
+pub(crate) fn bake_settings(world: &mut World) -> render::BakeSettings {
+    let placed = walk(world);
+    render::BakeSettings {
+        volume: placed.iter().find_map(|&(entity, transform)| {
+            let &LightVolume { spacing } = world.get::<LightVolume>(entity)?;
+            Some(render::LightVolume { transform, spacing })
+        }),
+        probes: placed
+            .iter()
+            .filter_map(|&(entity, transform)| {
+                let probe = world.get::<ReflectionProbe>(entity)?;
+                let center = transform.transform_point3(Vec3::ZERO);
+                Some(render::ReflectionProbe {
+                    transform,
+                    position: center + Vec3::from_array(probe.offset),
+                })
+            })
+            .collect(),
+    }
 }
 
 /// Where the local `-Z` of `matrix` points, in the world.
@@ -568,6 +591,35 @@ pub(super) mod tests {
         world.despawn(first);
         world.spawn(Camera::default());
         assert_ne!(extract(&mut world, &Models::new()).camera.shot, shot);
+    }
+
+    #[test]
+    fn the_boxes_to_bake_are_placed_in_the_world() {
+        let mut world = World::new();
+        spawn(
+            &mut world,
+            &[
+                record("house", None, vec![placed([10.0, 0.0, 0.0], [0.0; 3])]),
+                record(
+                    "room",
+                    Some("house"),
+                    vec![
+                        placed([0.0, 1.0, 0.0], [0.0; 3]),
+                        ComponentData::LightVolume(LightVolume { spacing: 0.5 }),
+                        ComponentData::ReflectionProbe(ReflectionProbe {
+                            offset: [0.0, 0.0, 2.0],
+                        }),
+                    ],
+                ),
+            ],
+        );
+        let settings = bake_settings(&mut world);
+        let volume = settings.volume.unwrap();
+        assert_eq!(volume.spacing, 0.5);
+        let center = Vec3::new(10.0, 1.0, 0.0);
+        assert_eq!(volume.transform.transform_point3(Vec3::ZERO), center);
+        assert_eq!(settings.probes[0].position, center + Vec3::Z * 2.0);
+        assert_eq!(settings.probes[0].transform, volume.transform);
     }
 
     #[test]

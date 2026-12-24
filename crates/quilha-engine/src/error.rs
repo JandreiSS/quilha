@@ -5,7 +5,10 @@ use quilha_render::RenderError;
 use thiserror::Error;
 use winit::error::{EventLoopError, OsError};
 
-/// Everything that can stop [`run`](crate::run) or [`capture`](crate::capture).
+use crate::scene::LightFileError;
+
+/// Everything that can stop [`run`](crate::run), [`capture`](crate::capture) or
+/// [`bake`](crate::bake).
 #[derive(Debug, Error)]
 pub enum EngineError {
     #[error(transparent)]
@@ -23,6 +26,25 @@ pub enum EngineError {
 
     #[error("there are no frames to profile. Measure at least 1, as in --frames 1")]
     NoFramesToProfile,
+
+    #[error("there is no scene file to keep the light next to. Save the scene and bake that file")]
+    NoSceneFile,
+
+    #[error(
+        "there is nothing to bake in {}. Add a LightVolume (or a ReflectionProbe) to an entity, \
+         with a Transform whose scale is the size of the room",
+        path.display()
+    )]
+    NothingToBake { path: PathBuf },
+
+    #[error(transparent)]
+    Light(#[from] LightFileError),
+
+    #[error("could not save the light in {}: {source}. Check the folder and its permissions", path.display())]
+    SaveLight {
+        path: PathBuf,
+        source: std::io::Error,
+    },
 
     #[error("could not create the window: {0}")]
     Window(#[from] OsError),

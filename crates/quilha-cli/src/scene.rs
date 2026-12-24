@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use quilha_engine::scene::{Document, SCENE_VERSION, check_models, parse_commands, schemas};
+use quilha_engine::scene::{
+    Document, SCENE_VERSION, check_light, check_models, light_path, parse_commands, schemas,
+};
 use serde::Serialize;
 
 use crate::{CliError, print};
@@ -12,9 +14,26 @@ use crate::{CliError, print};
 pub fn check(path: &Path) -> Result<(), CliError> {
     let document = Document::open(path)?;
     check_models(&document)?;
+    match check_light(&document) {
+        Ok(status) => {
+            if let Some(advice) = status.advice(path) {
+                tracing::warn!("{advice}");
+            }
+        }
+        Err(source) => {
+            let path = light_path(path);
+            return Err(CliError::Light { path, source });
+        }
+    }
     let count = document.entities().len();
     let noun = if count == 1 { "entity" } else { "entities" };
     print(&format!("{}: ok, {count} {noun}", path.display()))
+}
+
+pub fn bake(path: &Path) -> Result<(), CliError> {
+    let document = Document::open(path)?;
+    let saved = quilha_engine::bake(&document)?;
+    print(&saved.display().to_string())
 }
 
 pub fn inspect(path: &Path, as_json: bool) -> Result<(), CliError> {

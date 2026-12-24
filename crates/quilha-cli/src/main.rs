@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use demo_basic::{BasicDemo, TriangleDemo};
 use demo_model::{AssetError, ModelDemo};
-use quilha_engine::scene::{BatchError, Document, SceneApp, SceneErrors};
+use quilha_engine::scene::{BatchError, Document, LightFileError, SceneApp, SceneErrors};
 use quilha_engine::{App, CaptureOptions, EngineError, ProfileOptions, RunOptions, render};
 
 #[derive(Parser)]
@@ -61,6 +61,15 @@ enum Command {
     },
     /// Validate a scene file and report everything wrong with it
     Check {
+        /// Scene file ending in .ron
+        file: PathBuf,
+    },
+    /// Work out the light of a scene ahead of time
+    ///
+    /// Saves what its LightVolume and ReflectionProbe receive next to the scene
+    /// file, as room.light for room.ron, and prints that path. Bake again after
+    /// changing anything that lights the scene.
+    Bake {
         /// Scene file ending in .ron
         file: PathBuf,
     },
@@ -205,6 +214,11 @@ enum CliError {
     Save { path: PathBuf, reason: String },
     #[error(transparent)]
     Scene(#[from] SceneErrors),
+    #[error("{}: {source}", path.display())]
+    Light {
+        path: PathBuf,
+        source: LightFileError,
+    },
     #[error("{}:{line}: {error}", file.display())]
     Batch {
         file: PathBuf,
@@ -260,6 +274,7 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
             profile::report(&measured, json)?;
         }
         Some(Command::Check { file }) => scene::check(&file)?,
+        Some(Command::Bake { file }) => scene::bake(&file)?,
         Some(Command::Inspect { file, json }) => scene::inspect(&file, json)?,
         Some(Command::Schema) => scene::schema()?,
         Some(Command::Apply { file }) => scene::apply(&file)?,
