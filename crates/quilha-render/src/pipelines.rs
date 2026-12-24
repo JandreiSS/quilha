@@ -6,6 +6,7 @@ use crate::clusters::{CLUSTERS, MAX_LIGHTS, Mask};
 use crate::environment::{BRDF_FORMAT, SKY_FORMAT};
 use crate::material::create_material_layout;
 use crate::mesh::{Influence, Vertex};
+use crate::overlay::SHAPE_LAYOUT;
 use crate::shaders::ShaderSources;
 use crate::texture::texture_binding;
 use crate::uniforms::{Globals, GpuLight, Instance};
@@ -45,6 +46,7 @@ pub(crate) struct Layouts {
     bloom_down_pipeline: wgpu::PipelineLayout,
     bloom_up_pipeline: wgpu::PipelineLayout,
     tonemap_pipeline: wgpu::PipelineLayout,
+    overlay_pipeline: wgpu::PipelineLayout,
     shadow_pipeline: wgpu::PipelineLayout,
     /// A [`ProbeTask`], and the colors and depths of the six sides of a probe.
     pub probe: wgpu::BindGroupLayout,
@@ -262,6 +264,7 @@ impl Layouts {
             bloom_down_pipeline: screen("bloom down", &[color]),
             bloom_up_pipeline: screen("bloom up", &[color, color]),
             tonemap_pipeline: screen("tonemap", &[color, color]),
+            overlay_pipeline: screen("overlay", &[color]),
             environment_pipeline: pipeline_layout(&[Some(&globals)]),
             scene,
             shadow,
@@ -346,6 +349,7 @@ pub(crate) struct Pipelines {
     pub bloom_down: wgpu::RenderPipeline,
     pub bloom_up: wgpu::RenderPipeline,
     pub tonemap: wgpu::RenderPipeline,
+    pub overlay: wgpu::RenderPipeline,
     pub brdf_table: wgpu::RenderPipeline,
     pub sky_table: wgpu::RenderPipeline,
     /// These two are indexed by [`Faces`].
@@ -395,6 +399,7 @@ impl Pipelines {
         let temporal = sources.temporal().compile(device);
         let bloom = sources.bloom().compile(device);
         let tonemap = sources.tonemap().compile(device);
+        let overlay = sources.overlay().compile(device);
         let environment = sources.environment().compile(device);
         let buffers = [Some(VERTEX_LAYOUT)];
         // Draws surfaces, and what they are like for the effects.
@@ -552,6 +557,20 @@ impl Pipelines {
                 (&layouts.tonemap_pipeline, &tonemap, "fs_main"),
                 format,
             ),
+            overlay: PipelineSpec {
+                label: "overlay",
+                layout: &layouts.overlay_pipeline,
+                shader: &overlay,
+                buffers: &[Some(SHAPE_LAYOUT)],
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                samples: 1,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                ..generated
+            }
+            .build(device),
             meshes: meshes("meshes", "fs_main", lit),
             mesh_prepass: meshes("mesh prepass", "fs_prepass", prepass),
             sources: sources.clone(),

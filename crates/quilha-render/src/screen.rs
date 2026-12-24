@@ -31,27 +31,39 @@ impl<'f> Screen<'f> {
             reads: reads.clone(),
         };
         graph.pass(spec, move |pass, views| {
-            let textures = reads
-                .iter()
-                .map(|&id| wgpu::BindingResource::TextureView(views.get(id)));
-            let entries: Vec<_> = [wgpu::BindingResource::Sampler(self.sampler)]
-                .into_iter()
-                .chain(textures)
-                .zip(0..)
-                .map(|(resource, binding)| wgpu::BindGroupEntry { binding, resource })
-                .collect();
-            let inputs = self
-                .gpu
-                .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some(label),
-                    layout: &pipeline.get_bind_group_layout(1),
-                    entries: &entries,
-                });
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, self.globals, &[]);
-            pass.set_bind_group(1, &inputs, &[]);
+            let textures: Vec<_> = reads.iter().map(|&id| views.get(id)).collect();
+            self.bind(pass, label, pipeline, &textures);
             pass.draw(0..3, 0..1);
         });
+    }
+
+    /// Sets a pipeline and all that it reads.
+    pub fn bind(
+        self,
+        pass: &mut wgpu::RenderPass<'_>,
+        label: &str,
+        pipeline: &wgpu::RenderPipeline,
+        inputs: &[&wgpu::TextureView],
+    ) {
+        let textures = inputs
+            .iter()
+            .map(|view| wgpu::BindingResource::TextureView(view));
+        let entries: Vec<_> = [wgpu::BindingResource::Sampler(self.sampler)]
+            .into_iter()
+            .chain(textures)
+            .zip(0..)
+            .map(|(resource, binding)| wgpu::BindGroupEntry { binding, resource })
+            .collect();
+        let inputs = self
+            .gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &pipeline.get_bind_group_layout(1),
+                entries: &entries,
+            });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, self.globals, &[]);
+        pass.set_bind_group(1, &inputs, &[]);
     }
 }

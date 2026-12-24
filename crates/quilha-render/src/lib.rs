@@ -38,6 +38,7 @@ pub use light::{BakeSettings, BakedLight, BakedProbe, BakedVolume, LightVolume, 
 pub use material::MaterialData;
 pub use mesh::{MeshData, Vertex, VertexJoints};
 pub use offscreen::OffscreenTarget;
+pub use overlay::{Overlay, OverlayItem, Place, point_size, text_width};
 pub use profiler::{FrameTimings, PassTiming};
 pub use renderer::Renderer;
 pub use scene::{
