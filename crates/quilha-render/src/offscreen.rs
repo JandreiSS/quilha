@@ -1,0 +1,111 @@
+use image::RgbaImage;
+
+use crate::{Gpu, RenderError, Renderer, View};
+
+/// A texture that takes the place of the window and can be read as an image.
+pub struct OffscreenTarget {
+    texture: wgpu::Texture,
+}
+
+impl OffscreenTarget {
+    pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+    pub fn new(gpu: &Gpu, width: u32, height: u32) -> Result<Self, RenderError> {
+        let max = gpu.device.limits().max_texture_dimension_2d;
+        if !(1..=max).contains(&width) || !(1..=max).contains(&height) {
+            return Err(RenderError::InvalidSize { width, height, max });
+        }
+        let descriptor = wgpu::TextureDescriptor {
+            label: Some("offscreen"),
+            size: extent(width, height),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: Self::FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        };
+        let texture = gpu.checked(|| gpu.device.create_texture(&descriptor))?;
+        Ok(Self { texture })
+    }
+
+    /// Draws one frame and returns it as an sRGB image.
+    pub fn capture(
+        &self,
+        gpu: &Gpu,
+        renderer: &mut Renderer,
+        view: View<'_>,
+    ) -> Result<RgbaImage, RenderError> {
+        let size = (self.texture.width(), self.texture.height());
+        let buffer = gpu.checked(|| {
+            let target = self.texture.create_view(&Default::default());
+            renderer.render(gpu, &target, size, view);
+            self.copy_to_buffer(gpu)
+        })?;
+        self.read(gpu, &buffer)
+    }
+
+    /// GPU copies need rows aligned to 256 bytes.
+    fn padded_row(&self) -> u32 {
+        (self.texture.width() * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+    }
+
+    fn copy_to_buffer(&self, gpu: &Gpu) -> wgpu::Buffer {
+        let (width, height) = (self.texture.width(), self.texture.height());
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: u64::from(self.padded_row()) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            self.texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(self.padded_row()),
+                    rows_per_image: None,
+                },
+            },
+            extent(width, height),
+        );
+        gpu.queue.submit([encoder.finish()]);
+        buffer
+    }
+
+    fn read(&self, gpu: &Gpu, buffer: &wgpu::Buffer) -> Result<RgbaImage, RenderError> {
+        let failed = |error: &dyn std::fmt::Display| RenderError::Readback(error.to_string());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+            // The receiver only disappears if this function already failed.
+            let _ = sender.send(result);
+        });
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| failed(&e))?;
+        receiver
+            .recv()
+            .map_err(|e| failed(&e))?
+            .map_err(|e| failed(&e))?;
+
+        let mapped = buffer.get_mapped_range(..).map_err(|e| failed(&e))?;
+        let (width, height) = (self.texture.width(), self.texture.height());
+        let pixels: Vec<u8> = mapped
+            .chunks_exact(self.padded_row() as usize)
+            .flat_map(|row| &row[..width as usize * 4])
+            .copied()
+            .collect();
+        RgbaImage::from_raw(width, height, pixels)
+            .ok_or_else(|| RenderError::Readback("unexpected image size".into()))
+    }
+}
+
+pub(crate) fn extent(width: u32, height: u32) -> wgpu::Extent3d {
+    wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    }
+}

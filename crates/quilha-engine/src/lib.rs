@@ -1,0 +1,19 @@
+//! Quilha's engine: what a game implements ([`App`]) and the two ways of
+//! driving it, in a window ([`run`]) or headless to an image ([`capture`]).
+
+mod app;
+mod camera;
+mod capture;
+mod error;
+mod input;
+mod window;
+
+pub use app::App;
+pub use camera::FlyCamera;
+pub use capture::{CaptureOptions, capture};
+pub use error::EngineError;
+pub use input::{Input, Key};
+pub use window::{RunOptions, run};
+
+pub use glam;
+pub use quilha_render as render;

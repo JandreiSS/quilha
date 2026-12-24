@@ -1,0 +1,16 @@
+use quilha_render::RenderError;
+use thiserror::Error;
+use winit::error::{EventLoopError, OsError};
+
+/// Everything that can stop [`run`](crate::run) or [`capture`](crate::capture).
+#[derive(Debug, Error)]
+pub enum EngineError {
+    #[error(transparent)]
+    Render(#[from] RenderError),
+
+    #[error("the window system failed: {0}. A graphical session is required to open a window")]
+    EventLoop(#[from] EventLoopError),
+
+    #[error("could not create the window: {0}")]
+    Window(#[from] OsError),
+}

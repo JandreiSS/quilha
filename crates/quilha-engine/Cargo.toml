@@ -1,0 +1,17 @@
+[package]
+name = "quilha-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+quilha-core.workspace = true
+quilha-render.workspace = true
+glam.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+winit.workspace = true

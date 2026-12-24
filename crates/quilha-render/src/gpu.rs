@@ -1,0 +1,210 @@
+use std::fmt;
+use std::sync::{Arc, OnceLock};
+
+use crate::{RenderError, WindowSurface};
+
+/// An open GPU, with or without a window.
+pub struct Gpu {
+    pub(crate) instance: wgpu::Instance,
+    pub(crate) adapter: wgpu::Adapter,
+    pub(crate) device: wgpu::Device,
+    pub(crate) queue: wgpu::Queue,
+    /// Why the device was lost, once that happens.
+    lost: Arc<OnceLock<String>>,
+}
+
+/// Identification of the GPU in use.
+#[derive(Debug, Clone)]
+pub struct GpuInfo {
+    pub name: String,
+    pub backend: String,
+    pub driver: String,
+    pub ray_query: bool,
+}
+
+impl fmt::Display for GpuInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            name,
+            backend,
+            driver,
+            ray_query,
+        } = self;
+        let ray_query = if *ray_query { "yes" } else { "no" };
+        write!(f, "{name} | {backend} | {driver} | ray query: {ray_query}")
+    }
+}
+
+/// Backend sets to try, in order. Vulkan comes first because it is the only
+/// one where wgpu 30 documents ray query. `WGPU_BACKEND` overrides the choice.
+fn backend_candidates(choice: Option<&str>) -> Result<Vec<wgpu::Backends>, RenderError> {
+    match choice.map(str::trim) {
+        None | Some("") if cfg!(target_vendor = "apple") => Ok(vec![wgpu::Backends::METAL]),
+        None | Some("") => Ok(vec![wgpu::Backends::VULKAN, wgpu::Backends::all()]),
+        Some(name) => match wgpu::Backends::from_comma_list(name) {
+            backends if backends.is_empty() => Err(RenderError::UnknownBackend(name.to_owned())),
+            backends => Ok(vec![backends]),
+        },
+    }
+}
+
+fn backend_choice() -> Option<String> {
+    std::env::var("WGPU_BACKEND").ok()
+}
+
+impl Gpu {
+    /// Opens the GPU without a window, for captures and tests.
+    pub fn headless() -> Result<Self, RenderError> {
+        let candidates = backend_candidates(backend_choice().as_deref())?;
+        for &backends in &candidates {
+            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+            desc.backends = backends;
+            let instance = wgpu::Instance::new(desc);
+            if let Some(adapter) = request_adapter(&instance, None) {
+                return Self::open(instance, adapter);
+            }
+        }
+        Err(no_adapter(&candidates))
+    }
+
+    /// Opens a GPU able to present to `window`.
+    pub fn for_window<D, W>(
+        display: D,
+        window: W,
+        size: (u32, u32),
+    ) -> Result<(Self, WindowSurface), RenderError>
+    where
+        D: wgpu::wgt::WgpuHasDisplayHandle + Clone,
+        W: wgpu::DisplayAndWindowHandle + Clone + 'static,
+    {
+        let candidates = backend_candidates(backend_choice().as_deref())?;
+        let mut surface_error = None;
+        for &backends in &candidates {
+            let mut desc = wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(
+                display.clone(),
+            ));
+            desc.backends = backends;
+            let instance = wgpu::Instance::new(desc);
+            let surface = match instance.create_surface(window.clone()) {
+                Ok(surface) => surface,
+                Err(error) => {
+                    surface_error = Some(error);
+                    continue;
+                }
+            };
+            if let Some(adapter) = request_adapter(&instance, Some(&surface)) {
+                let gpu = Self::open(instance, adapter)?;
+                let surface = WindowSurface::new(&gpu, surface, window, size)?;
+                return Ok((gpu, surface));
+            }
+        }
+        Err(match surface_error {
+            Some(error) => error.into(),
+            None => no_adapter(&candidates),
+        })
+    }
+
+    fn open(instance: wgpu::Instance, adapter: wgpu::Adapter) -> Result<Self, RenderError> {
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("quilha"),
+                ..Default::default()
+            }))?;
+        let lost = Arc::new(OnceLock::new());
+        device.set_device_lost_callback({
+            let lost = Arc::clone(&lost);
+            move |reason, message| {
+                // Only the first reason matters.
+                let _ = lost.set(format!("{reason:?}: {message}"));
+            }
+        });
+        let gpu = Self {
+            instance,
+            adapter,
+            device,
+            queue,
+            lost,
+        };
+        tracing::info!("GPU: {}", gpu.info());
+        Ok(gpu)
+    }
+
+    /// Explains a frame refused without details by the graphics library.
+    pub(crate) fn frame_error(&self, message: &str) -> RenderError {
+        match self.lost.get() {
+            Some(reason) => RenderError::DeviceLost(reason.clone()),
+            None => RenderError::Validation(message.to_owned()),
+        }
+    }
+
+    /// Runs GPU work, turning its errors into a [`RenderError`]. Without this,
+    /// wgpu panics on them.
+    pub(crate) fn checked<T>(&self, work: impl FnOnce() -> T) -> Result<T, RenderError> {
+        let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let value = work();
+        let validation = pollster::block_on(validation.pop());
+        // Running out of memory also causes validation errors: report the cause.
+        if pollster::block_on(memory.pop()).is_some() {
+            return Err(RenderError::OutOfMemory);
+        }
+        match validation {
+            Some(error) => Err(self.frame_error(&error.to_string())),
+            None => Ok(value),
+        }
+    }
+
+    pub fn info(&self) -> GpuInfo {
+        let info = self.adapter.get_info();
+        GpuInfo {
+            name: info.name,
+            backend: info.backend.to_string(),
+            driver: format!("{} {}", info.driver, info.driver_info)
+                .trim()
+                .to_owned(),
+            ray_query: self
+                .adapter
+                .features()
+                .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
+        }
+    }
+}
+
+fn request_adapter(
+    instance: &wgpu::Instance,
+    surface: Option<&wgpu::Surface<'_>>,
+) -> Option<wgpu::Adapter> {
+    pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: surface,
+        ..Default::default()
+    }))
+    .inspect_err(|error| tracing::debug!("adapter request failed: {error}"))
+    .ok()
+}
+
+fn no_adapter(candidates: &[wgpu::Backends]) -> RenderError {
+    let tried: Vec<_> = candidates.iter().map(|b| format!("{b:?}")).collect();
+    RenderError::NoAdapter {
+        tried: tried.join(", "),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backend_choice_is_validated() {
+        let default = backend_candidates(None).unwrap();
+        assert_eq!(backend_candidates(Some("")).unwrap(), default);
+        assert_eq!(
+            backend_candidates(Some("dx12")).unwrap(),
+            [wgpu::Backends::DX12]
+        );
+        assert!(matches!(
+            backend_candidates(Some("foo")),
+            Err(RenderError::UnknownBackend(name)) if name == "foo"
+        ));
+    }
+}
