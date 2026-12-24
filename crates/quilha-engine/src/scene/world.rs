@@ -13,7 +13,7 @@ use glam::{Mat4, Vec3};
 use quilha_render as render;
 
 use super::{
-    Camera, EntityRecord, Material, Model, Models, PointLight, Shape, Sky, SpotLight, Sun,
+    Camera, EntityRecord, Fog, Material, Model, Models, PointLight, Shape, Sky, SpotLight, Sun,
     Transform,
 };
 
@@ -106,9 +106,10 @@ pub fn extract(world: &mut World, models: &Models) -> render::Scene {
     for &(entity, matrix) in &placed {
         let model = world.get::<Model>(entity);
         if let Some(parts) = model.and_then(|model| models.get(&model.path)) {
-            scene.meshes.extend(parts.iter().map(|part| {
+            scene.meshes.extend((1..).zip(parts).map(|(number, part)| {
                 let mut part = *part;
                 part.transform = matrix * part.transform;
+                part.key = key(entity, number);
                 part
             }));
         }
@@ -153,14 +154,25 @@ pub fn extract(world: &mut World, models: &Models) -> render::Scene {
                 emissive: Vec3::from_array(material.emissive),
                 grid: material.grid,
             }),
-            ..Default::default()
+            key: key(entity, 0),
         });
     }
     if let Some((entity, matrix)) = choose_camera(world, &placed)
         && let Some(lens) = world.get::<Camera>(entity)
     {
         place_camera(&mut scene.camera, lens, matrix);
+        // Another camera does not continue the picture of this one.
+        scene.camera.shot = entity.to_bits();
+        scene.effects.bloom = lens.bloom;
     }
+    scene.fog = placed
+        .iter()
+        .find_map(|&(entity, _)| world.get::<Fog>(entity))
+        .map(|fog| render::Fog {
+            color: Vec3::from_array(fog.color),
+            density: fog.density,
+            anisotropy: fog.anisotropy,
+        });
     if let Some(sun) = placed
         .iter()
         .find_map(|&(entity, _)| world.get::<Sun>(entity))
@@ -182,6 +194,19 @@ pub fn extract(world: &mut World, models: &Models) -> render::Scene {
         };
     }
     scene
+}
+
+/// What tells one thing drawn from the others, the same in every frame: FNV-1a
+/// of the entity and of which of its things it is (0 for the shape, then the
+/// parts of its model). Never 0, which is for what never moves.
+fn key(entity: Entity, number: u64) -> u64 {
+    [entity.to_bits(), number]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+        .max(1)
 }
 
 /// Where the local `-Z` of `matrix` points, in the world.
@@ -213,8 +238,14 @@ fn place_camera(camera: &mut render::Camera, lens: &Camera, matrix: Mat4) {
 
 #[cfg(test)]
 pub(super) mod tests {
+    use std::collections::HashSet;
+    use std::path::Path;
+
+    use quilha_render::{Gpu, OffscreenTarget, RenderError, Renderer};
+
     use super::*;
     use crate::scene::ComponentData;
+    use crate::upload_model;
 
     pub(crate) fn record(
         id: &str,
@@ -396,6 +427,8 @@ pub(super) mod tests {
         assert_eq!(scene.camera.position, render::Camera::default().position);
         assert_eq!(scene.sun.color, render::Sun::default().color);
         assert_eq!(scene.sky.zenith, render::Sky::default().zenith);
+        assert_eq!(scene.fog, None);
+        assert_eq!(scene.effects, render::Effects::default());
     }
 
     #[test]
@@ -426,6 +459,15 @@ pub(super) mod tests {
                 })],
             ),
             record(
+                "fog",
+                None,
+                vec![ComponentData::Fog(Fog {
+                    color: [0.5, 0.6, 0.7],
+                    density: 0.1,
+                    anisotropy: -0.25,
+                })],
+            ),
+            record(
                 "sun",
                 None,
                 vec![ComponentData::Sun(Sun {
@@ -452,6 +494,13 @@ pub(super) mod tests {
         assert_eq!(floor.material.metallic, 0.7);
         assert_eq!(floor.material.emissive, Vec3::new(2.0, 0.5, 0.25));
         assert_eq!(scene.camera.exposure, -1.5);
+        assert_eq!(scene.effects.bloom, 0.2);
+        let fog = render::Fog {
+            color: Vec3::new(0.5, 0.6, 0.7),
+            density: 0.1,
+            anisotropy: -0.25,
+        };
+        assert_eq!(scene.fog, Some(fog));
         assert_eq!(scene.sun.shadow_distance, 25.0);
         assert_eq!(scene.camera.fov_y, 90_f32.to_radians());
         assert_eq!(scene.camera.near, 0.5);
@@ -460,6 +509,65 @@ pub(super) mod tests {
         assert_eq!(scene.sky.zenith, Vec3::new(0.1, 0.0, 0.0));
         assert_eq!(scene.sky.horizon, Vec3::new(0.0, 0.2, 0.0));
         assert_eq!(scene.sky.ground, Vec3::new(0.0, 0.0, 0.3));
+    }
+
+    #[test]
+    fn keys_are_stable_and_tell_things_apart() {
+        let mut world = World::new();
+        let cube = ComponentData::Shape(Shape::Cube);
+        let boat = ComponentData::Model(Model {
+            path: "boat.glb".to_owned(),
+        });
+        let ids = spawn(
+            &mut world,
+            &[
+                record("both", None, vec![cube.clone(), boat.clone()]),
+                record("boat", None, vec![boat]),
+                record("cube", None, vec![cube]),
+            ],
+        );
+        // Real parts, since handles cannot be made up: the two of them.
+        let gpu = match Gpu::headless() {
+            Ok(gpu) => gpu,
+            Err(RenderError::NoAdapter { .. }) if std::env::var("QUILHA_REQUIRE_GPU").is_err() => {
+                eprintln!("SKIPPED: no GPU available");
+                return;
+            }
+            Err(error) => panic!("{error}"),
+        };
+        let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../demos/model/assets/boat.glb");
+        let boat = quilha_assets::load_gltf(&file).unwrap();
+        let mut parts = upload_model(&boat, &gpu, &mut renderer).unwrap();
+        parts.truncate(2);
+        let models = Models::from([("boat.glb".to_owned(), parts)]);
+        let keys = |world: &mut World| -> Vec<u64> {
+            let scene = extract(world, &models);
+            let objects = scene.objects.iter().map(|object| object.key);
+            objects.chain(scene.meshes.iter().map(|m| m.key)).collect()
+        };
+        let first = keys(&mut world);
+        assert_eq!(first.len(), 6);
+        assert!(!first.contains(&0));
+        assert_eq!(first.iter().collect::<HashSet<_>>().len(), 6);
+
+        world.get_mut::<Transform>(ids["cube"]).unwrap().position = [1.0; 3];
+        world.entity_mut(ids["both"]).insert(Material::default());
+        assert_eq!(keys(&mut world), first);
+    }
+
+    #[test]
+    fn the_shot_changes_with_the_camera_only() {
+        let mut world = World::new();
+        assert_eq!(extract(&mut world, &Models::new()).camera.shot, 0);
+        let first = world.spawn(Camera::default()).id();
+        let shot = extract(&mut world, &Models::new()).camera.shot;
+        assert_ne!(shot, 0);
+        world.get_mut::<Transform>(first).unwrap().position = [5.0; 3];
+        assert_eq!(extract(&mut world, &Models::new()).camera.shot, shot);
+        world.despawn(first);
+        world.spawn(Camera::default());
+        assert_ne!(extract(&mut world, &Models::new()).camera.shot, shot);
     }
 
     #[test]
