@@ -60,6 +60,9 @@ pub enum RenderError {
     #[error("the GPU rejected the work: {0}")]
     Validation(String),
 
+    #[error("the renderer planned its passes wrong: {0}. This is a bug in Quilha, report it")]
+    Passes(String),
+
     #[error("could not read the image back from the GPU: {0}")]
     Readback(String),
 }

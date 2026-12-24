@@ -23,6 +23,8 @@ pub struct Scene {
     pub objects: Vec<Object>,
     /// Loaded meshes, drawn along with `objects`.
     pub meshes: Vec<MeshInstance>,
+    /// Lamps. Not drawn yet: they have no effect on the image.
+    pub lights: Vec<Light>,
     /// Meters at which the horizon color covers about two thirds of a surface.
     /// Raise it for large scenes; infinity turns the haze off.
     pub haze_distance: f32,
@@ -36,6 +38,7 @@ impl Default for Scene {
             sky: Sky::default(),
             objects: Vec::new(),
             meshes: Vec::new(),
+            lights: Vec::new(),
             haze_distance: 90.0,
         }
     }
@@ -53,6 +56,9 @@ pub struct Camera {
     /// Distance where drawing starts.
     pub near: f32,
     pub projection: Projection,
+    /// Brightness of the picture in EV: each unit up doubles the light, and
+    /// each unit down halves it.
+    pub exposure: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -79,6 +85,7 @@ impl Default for Camera {
             fov_y: 60_f32.to_radians(),
             near: 0.05,
             projection: Projection::Perspective,
+            exposure: 0.0,
         }
     }
 }
@@ -126,6 +133,9 @@ pub struct Sun {
     /// Direction the light travels.
     pub direction: Vec3,
     pub color: Vec3,
+    /// Meters from the camera that will have shadows; 0 turns them off. No
+    /// effect yet: nothing casts shadows.
+    pub shadow_distance: f32,
 }
 
 impl Default for Sun {
@@ -133,8 +143,37 @@ impl Default for Sun {
         Self {
             direction: Vec3::new(0.7, -1.0, -0.4),
             color: Vec3::new(4.4, 4.0, 3.4),
+            shadow_distance: 60.0,
         }
     }
+}
+
+/// A lamp: light that comes from a point and fades with the square of the
+/// distance. No effect yet: see [`Scene::lights`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Light {
+    pub position: Vec3,
+    /// Irradiance at one meter, in the same unit as [`Sun::color`].
+    pub color: Vec3,
+    /// Meters at which the light has faded to nothing.
+    pub range: f32,
+    pub kind: LightKind,
+    pub shadows: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LightKind {
+    /// Shines in every direction.
+    Point,
+    /// Shines in a cone. Angles are in radians from its axis.
+    Spot {
+        /// Direction the light travels.
+        direction: Vec3,
+        /// Full strength inside of it.
+        inner_angle: f32,
+        /// No light outside of it.
+        outer_angle: f32,
+    },
 }
 
 /// Sky gradient, also used as ambient light and distance haze.
@@ -185,6 +224,12 @@ pub struct Material {
     pub color: Vec3,
     /// 0 is a mirror-like highlight, 1 is fully matte.
     pub roughness: f32,
+    /// 0 is plastic, wood or stone; 1 is bare metal. No effect yet: it waits
+    /// for physically based lighting.
+    pub metallic: f32,
+    /// Light the surface gives off by itself. No effect yet, unlike
+    /// [`MaterialData::emissive`](crate::MaterialData::emissive).
+    pub emissive: Vec3,
     /// Draws a one-meter grid in world space, useful as a ruler on floors.
     pub grid: bool,
 }
@@ -194,6 +239,8 @@ impl Default for Material {
         Self {
             color: Vec3::splat(0.6),
             roughness: 0.6,
+            metallic: 0.0,
+            emissive: Vec3::ZERO,
             grid: false,
         }
     }

@@ -125,6 +125,7 @@ pub fn extract(world: &mut World, models: &Models) -> render::Scene {
                 color: Vec3::from_array(material.color),
                 roughness: material.roughness,
                 grid: material.grid,
+                ..Default::default()
             }),
         });
     }
@@ -140,6 +141,7 @@ pub fn extract(world: &mut World, models: &Models) -> render::Scene {
         scene.sun = render::Sun {
             direction: Vec3::from_array(sun.direction),
             color: Vec3::from_array(sun.color),
+            ..Default::default()
         };
     }
     if let Some(sky) = placed

@@ -109,7 +109,7 @@ mod tests {
             material: Material {
                 color: Vec3::from_array(color),
                 roughness,
-                grid: false,
+                ..Default::default()
             },
         }
     }

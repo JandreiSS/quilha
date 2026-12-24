@@ -74,6 +74,7 @@ impl ModelDemo {
                 color: Vec3::splat(0.2),
                 roughness: 0.9,
                 grid: true,
+                ..Default::default()
             },
         };
         Self {

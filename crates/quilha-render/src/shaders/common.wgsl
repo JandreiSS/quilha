@@ -1,0 +1,34 @@
+// What the renderer sends to every shader of the scene.
+
+struct Globals {
+    view_projection: mat4x4f,
+    // Clip space to directions from the camera, without its position.
+    sky_directions: mat4x4f,
+    // w = 1: camera position. w = 0: direction to an orthographic camera.
+    camera: vec4f,
+    // w: what the exposure multiplies colors by
+    to_sun: vec4f,
+    sun_color: vec4f,
+    zenith: vec4f,
+    // rgb: color, a: haze distance
+    horizon: vec4f,
+    ground: vec4f,
+}
+
+struct Instance {
+    model: mat4x4f,
+    normal: mat4x4f,
+    // rgb: color, a: roughness. Both multiply the material.
+    color: vec4f,
+    // x: 1 to draw the grid
+    options: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> globals: Globals;
+@group(0) @binding(1) var<storage, read> instances: array<Instance>;
+
+// Color to store in the HDR texture. Its 16-bit numbers end at 65504: anything
+// above would become infinite and break the tone curve.
+fn expose(color: vec3f) -> vec3f {
+    return min(color * globals.to_sun.w, vec3f(65000.0));
+}

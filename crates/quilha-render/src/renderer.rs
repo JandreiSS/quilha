@@ -1,20 +1,19 @@
 use std::path::PathBuf;
 
-use bytemuck::{Pod, Zeroable};
-use glam::{Mat3, Mat4, Vec3, Vec4};
+use glam::Vec4;
 use image::{Rgba, RgbaImage};
 
+use crate::graph::{ColorOutput, Graph, GraphError, PassSpec, TextureId, TexturePool, TextureSpec};
 use crate::handle::RendererId;
 use crate::material::Material;
 use crate::mesh::Mesh;
-use crate::offscreen::extent;
-use crate::pipelines::{
-    DEPTH_FORMAT, Faces, Layouts, Pipelines, SAMPLES, ShaderSources, ShaderWatch,
-};
+use crate::pipelines::{DEPTH_FORMAT, Faces, HDR_FORMAT, Layouts, Pipelines, SAMPLES};
+use crate::shaders::{ShaderSources, ShaderWatch};
 use crate::texture::{MipmapGenerator, Texture};
+use crate::uniforms::{Globals, Instance, is_mirrored};
 use crate::{
-    Camera, ColorSpace, Gpu, MaterialData, MaterialHandle, MeshData, MeshHandle, MeshInstance,
-    Object, Projection, RenderError, Sampling, Scene, Shape, TextureData, TextureHandle, View,
+    ColorSpace, Gpu, MaterialData, MaterialHandle, MeshData, MeshHandle, MeshInstance, RenderError,
+    Sampling, Scene, Shape, TextureData, TextureHandle, View,
 };
 
 const TRIANGLE_BACKGROUND: wgpu::Color = wgpu::Color {
@@ -38,7 +37,7 @@ const PLAIN_MATERIAL: usize = 0;
 pub struct Renderer {
     id: RendererId,
     format: wgpu::TextureFormat,
-    attachments: Option<Attachments>,
+    pool: TexturePool,
     layouts: Layouts,
     pipelines: Pipelines,
     shader_watch: Option<ShaderWatch>,
@@ -116,7 +115,7 @@ impl Renderer {
         let mut renderer = Self {
             id: RendererId::new(),
             format,
-            attachments: None,
+            pool: TexturePool::default(),
             pipelines: Pipelines::new(device, format, &layouts, &ShaderSources::EMBEDDED),
             layouts,
             shader_watch: shader_folder.map(ShaderWatch::new),
@@ -199,7 +198,7 @@ impl Renderer {
         };
         let built = sources.and_then(|sources| {
             gpu.checked(|| Pipelines::new(&gpu.device, self.format, &self.layouts, &sources))
-                .map_err(|error| error.to_string())
+                .map_err(|error| format!("{error}\n{}", sources.line_guide()))
         });
         match built {
             Ok(pipelines) => {
@@ -221,49 +220,114 @@ impl Renderer {
         target: &wgpu::TextureView,
         size: (u32, u32),
         view: View<'_>,
-    ) {
+    ) -> Result<(), RenderError> {
         self.reload_shaders(gpu);
         if let View::Scene(scene) = view {
             self.upload(gpu, scene, size.0 as f32 / size.1 as f32);
         }
-        let attachments = match self.attachments.take() {
-            Some(attachments) if attachments.size == size => attachments,
-            _ => Attachments::new(&gpu.device, self.format, size),
-        };
-
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("main"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &attachments.color,
-                    depth_slice: None,
-                    resolve_target: Some(target),
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(TRIANGLE_BACKGROUND),
-                        store: wgpu::StoreOp::Discard,
+        // Out of `self` while the passes borrow it.
+        let mut pool = std::mem::take(&mut self.pool);
+        let recorded =
+            self.passes(gpu, target, size, view)
+                .execute(&gpu.device, &mut pool, &mut encoder);
+        self.pool = pool;
+        recorded.map_err(|error: GraphError| RenderError::Passes(error.to_string()))?;
+        gpu.queue.submit([encoder.finish()]);
+        Ok(())
+    }
+
+    /// Everything the frame draws, from the first pass to `target`.
+    fn passes<'f>(
+        &'f self,
+        gpu: &'f Gpu,
+        target: &'f wgpu::TextureView,
+        size: (u32, u32),
+        view: View<'_>,
+    ) -> Graph<'f> {
+        let mut graph = Graph::default();
+        let target = graph.import("target", target);
+        let multisampled = |label, format| TextureSpec {
+            label,
+            size,
+            format,
+            samples: SAMPLES,
+        };
+        match view {
+            View::Triangle => {
+                let color = graph.texture(multisampled("triangle", self.format));
+                graph.pass(
+                    PassSpec {
+                        label: "triangle",
+                        color: Some(ColorOutput {
+                            target: color,
+                            resolve: Some(target),
+                            clear: TRIANGLE_BACKGROUND,
+                        }),
+                        depth: None,
+                        reads: Vec::new(),
                     },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &attachments.depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(0.0),
-                        store: wgpu::StoreOp::Discard,
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            match view {
-                View::Triangle => {
-                    pass.set_pipeline(&self.pipelines.triangle);
-                    pass.draw(0..3, 0..1);
-                }
-                View::Scene(_) => self.draw_scene(&mut pass),
+                    |pass, _| {
+                        pass.set_pipeline(&self.pipelines.triangle);
+                        pass.draw(0..3, 0..1);
+                    },
+                );
+            }
+            View::Scene(_) => {
+                let hdr = graph.texture(multisampled("hdr", HDR_FORMAT));
+                let depth = graph.texture(multisampled("depth", DEPTH_FORMAT));
+                graph.pass(
+                    PassSpec {
+                        label: "scene",
+                        color: Some(ColorOutput {
+                            target: hdr,
+                            resolve: None,
+                            clear: wgpu::Color::BLACK,
+                        }),
+                        depth: Some(depth),
+                        reads: Vec::new(),
+                    },
+                    |pass, _| self.draw_scene(pass),
+                );
+                self.tonemap(&mut graph, gpu, hdr, target);
             }
         }
-        gpu.queue.submit([encoder.finish()]);
-        self.attachments = Some(attachments);
+        graph
+    }
+
+    /// Adds the pass that turns `hdr` into the final image.
+    fn tonemap<'f>(
+        &'f self,
+        graph: &mut Graph<'f>,
+        gpu: &'f Gpu,
+        hdr: TextureId,
+        target: TextureId,
+    ) {
+        graph.pass(
+            PassSpec {
+                label: "tonemap",
+                color: Some(ColorOutput {
+                    target,
+                    resolve: None,
+                    clear: wgpu::Color::BLACK,
+                }),
+                depth: None,
+                reads: vec![hdr],
+            },
+            move |pass, views| {
+                let input = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("tonemap"),
+                    layout: &self.layouts.tonemap,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(views.get(hdr)),
+                    }],
+                });
+                pass.set_pipeline(&self.pipelines.tonemap);
+                pass.set_bind_group(0, &input, &[]);
+                pass.draw(0..3, 0..1);
+            },
+        );
     }
 
     fn upload(&mut self, gpu: &Gpu, scene: &Scene, aspect: f32) {
@@ -368,108 +432,6 @@ fn max_instances(limits: &wgpu::Limits) -> usize {
     (bytes / size_of::<Instance>() as u64).min(u64::from(u32::MAX)) as usize
 }
 
-/// Turns normals so that they stay perpendicular under non-uniform scale. The
-/// length of the result is arbitrary.
-///
-/// Uses cofactors instead of the inverse, which a mesh flattened by a scale of
-/// zero does not have.
-fn normal_matrix(transform: Mat4) -> Mat4 {
-    // Keeps very small and very large scales away from the limits of f32.
-    let normalized = |matrix: Mat3| {
-        let largest = matrix.to_cols_array().map(f32::abs);
-        let largest = largest.into_iter().fold(0.0, f32::max);
-        if largest > 0.0 {
-            Mat3::from_cols(
-                matrix.x_axis / largest,
-                matrix.y_axis / largest,
-                matrix.z_axis / largest,
-            )
-        } else {
-            matrix
-        }
-    };
-    let Mat3 {
-        x_axis: x,
-        y_axis: y,
-        z_axis: z,
-    } = normalized(Mat3::from_mat4(transform));
-    let cofactors = Mat3::from_cols(y.cross(z), z.cross(x), x.cross(y));
-    let side = if x.dot(y.cross(z)) < 0.0 { -1.0 } else { 1.0 };
-    Mat4::from_mat3(normalized(cofactors) * side)
-}
-
-/// Mirroring reverses the winding of triangles.
-fn is_mirrored(transform: Mat4) -> bool {
-    Mat3::from_mat4(transform).determinant() < 0.0
-}
-
-/// Matches `Globals` in `scene.wgsl`.
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-pub(crate) struct Globals {
-    view_projection: Mat4,
-    sky_directions: Mat4,
-    camera: Vec4,
-    to_sun: Vec4,
-    sun_color: Vec4,
-    zenith: Vec4,
-    horizon: Vec4,
-    ground: Vec4,
-}
-
-impl Globals {
-    fn new(scene: &Scene, aspect: f32) -> Self {
-        // Leaving the position out keeps the sky steady far from the origin. An
-        // orthographic sky would be a single color, since all rays are parallel.
-        let sky_camera = Camera {
-            position: Vec3::ZERO,
-            near: 1.0,
-            projection: Projection::Perspective,
-            ..scene.camera
-        };
-        Self {
-            view_projection: scene.camera.view_projection(aspect),
-            sky_directions: sky_camera.view_projection(aspect).inverse(),
-            camera: match scene.camera.projection {
-                Projection::Perspective => scene.camera.position.extend(1.0),
-                Projection::Orthographic { .. } => (-scene.camera.forward()).extend(0.0),
-            },
-            to_sun: (-scene.sun.direction).normalize_or(Vec3::Y).extend(0.0),
-            sun_color: scene.sun.color.extend(0.0),
-            zenith: scene.sky.zenith.extend(0.0),
-            horizon: scene.sky.horizon.extend(scene.haze_distance.max(1e-3)),
-            ground: scene.sky.ground.extend(0.0),
-        }
-    }
-}
-
-/// Matches `Instance` in `scene.wgsl`.
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-pub(crate) struct Instance {
-    model: Mat4,
-    normal: Mat4,
-    color: Vec4,
-    options: Vec4,
-}
-
-impl Instance {
-    fn new(transform: Mat4, color: Vec4, grid: bool) -> Self {
-        Self {
-            model: transform,
-            normal: normal_matrix(transform),
-            color,
-            options: Vec4::new(f32::from(u8::from(grid)), 0.0, 0.0, 0.0),
-        }
-    }
-
-    fn from_object(object: &Object) -> Self {
-        let material = &object.material;
-        let color = material.color.extend(material.roughness.clamp(0.0, 1.0));
-        Self::new(object.transform, color, material.grid)
-    }
-}
-
 struct InstanceBuffer {
     buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
@@ -511,44 +473,15 @@ impl InstanceBuffer {
     }
 }
 
-/// Multisampled color and depth, recreated when the size changes.
-struct Attachments {
-    size: (u32, u32),
-    color: wgpu::TextureView,
-    depth: wgpu::TextureView,
-}
-
-impl Attachments {
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, size: (u32, u32)) -> Self {
-        let view = |label, format| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: extent(size.0, size.1),
-                    mip_level_count: 1,
-                    sample_count: SAMPLES,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
-        };
-        Self {
-            size,
-            color: view("color", format),
-            depth: view("depth", DEPTH_FORMAT),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
     use std::time::Duration;
 
+    use glam::{Mat4, Vec3};
+
     use super::*;
-    use crate::{Filter, OffscreenTarget};
+    use crate::{Filter, Object, OffscreenTarget, Projection};
 
     /// Returns `None`, with a message, when this computer has no usable GPU.
     fn open_gpu() -> Option<Gpu> {
@@ -578,8 +511,15 @@ mod tests {
             let name = format!("quilha-{}-{name}", std::process::id());
             let folder = Self(std::env::temp_dir().join(name));
             std::fs::create_dir_all(&folder.0).unwrap();
-            folder.write("triangle.wgsl", include_str!("shaders/triangle.wgsl"));
-            folder.write("scene.wgsl", SCENE);
+            for (name, contents) in [
+                ("common.wgsl", COMMON),
+                ("sky.wgsl", SKY),
+                ("scene.wgsl", SCENE),
+                ("tonemap.wgsl", TONEMAP),
+                ("triangle.wgsl", include_str!("shaders/triangle.wgsl")),
+            ] {
+                folder.write(name, contents);
+            }
             folder
         }
 
@@ -595,17 +535,21 @@ mod tests {
         }
     }
 
+    const COMMON: &str = include_str!("shaders/common.wgsl");
+    const SKY: &str = include_str!("shaders/sky.wgsl");
     const SCENE: &str = include_str!("shaders/scene.wgsl");
+    const TONEMAP: &str = include_str!("shaders/tonemap.wgsl");
 
-    /// The scene shader with a replaced part, which must exist.
-    fn edited(from: &str, to: &str) -> String {
-        assert!(SCENE.contains(from), "{from}");
-        SCENE.replace(from, to)
+    /// A shader with a replaced part, which must exist.
+    fn edited(shader: &str, from: &str, to: &str) -> String {
+        assert!(shader.contains(from), "{from}");
+        shader.replace(from, to)
     }
 
-    /// The scene shader with a sky of a single color.
-    fn with_sky(color: &str) -> String {
+    /// The sky shader with a single color.
+    fn sky_of(color: &str) -> String {
         edited(
+            SKY,
             "fn fs_sky(in: SkyVaryings) -> @location(0) vec4f {",
             &format!(
                 "fn fs_sky(in: SkyVaryings) -> @location(0) vec4f {{ if in.ndc.x < 9.0 {{ \
@@ -637,56 +581,70 @@ mod tests {
         let corner = |image: &RgbaImage| image.get_pixel(1, 1).0;
         let original = look();
 
-        folder.write("scene.wgsl", with_sky("1.0, 0.0, 0.0"));
+        // The tone curve changes the numbers, but not which channel is on.
+        folder.write("sky.wgsl", sky_of("1.0, 0.0, 0.0"));
         let red = look();
-        assert_eq!(corner(&red), [255, 0, 0, 255]);
+        let [r, g, b, _] = corner(&red);
+        assert!(r > 200 && g == 0 && b == 0, "{r} {g} {b}");
         assert_ne!(corner(&original), corner(&red));
 
-        // Each one would also paint the sky green if it were accepted.
-        let green = with_sky("0.0, 1.0, 0.0");
-        let change = |from: &str, to: &str| {
-            assert!(green.contains(from), "{from}");
-            green.replace(from, to).into_bytes()
-        };
-        let mut cut_character = green.clone().into_bytes();
+        // Any shader accepted from now on would paint the sky green.
+        folder.write("sky.wgsl", sky_of("0.0, 1.0, 0.0"));
+        let scene = |from: &str, to: &str| ("scene.wgsl", edited(SCENE, from, to).into_bytes());
+        let common = |from: &str, to: &str| ("common.wgsl", edited(COMMON, from, to).into_bytes());
+        let tonemap =
+            |from: &str, to: &str| ("tonemap.wgsl", edited(TONEMAP, from, to).into_bytes());
+        let mut cut_character = SCENE.as_bytes().to_vec();
         cut_character.extend("// \u{e9}".as_bytes().split_last().unwrap().1);
-        for (name, contents) in [
-            ("empty", Vec::new()),
-            ("truncated", green.as_bytes()[..green.len() / 2].to_vec()),
-            ("cut in a character", cut_character),
-            ("syntax", change("fn fs_main(", "fn fs_main((")),
-            ("type", change("var albedo = ", "var albedo: u32 = ")),
-            ("entry point", change("fn fs_main(", "fn renamed(")),
-            ("vertex input", change("@location(2) uv", "@location(5) uv")),
+        for (mistake, (file, contents)) in [
+            ("empty", ("scene.wgsl", Vec::new())),
+            ("empty common", ("common.wgsl", Vec::new())),
+            (
+                "truncated",
+                ("scene.wgsl", SCENE.as_bytes()[..SCENE.len() / 2].to_vec()),
+            ),
+            ("cut in a character", ("scene.wgsl", cut_character)),
+            ("syntax", scene("fn fs_main(", "fn fs_main((")),
+            ("type", scene("var albedo = ", "var albedo: u32 = ")),
+            ("entry point", scene("fn fs_main(", "fn renamed(")),
+            ("vertex input", scene("@location(2) uv", "@location(5) uv")),
             (
                 "binding",
-                change("@group(1) @binding(8)", "@group(1) @binding(9)"),
+                scene("@group(1) @binding(8)", "@group(1) @binding(9)"),
             ),
             (
                 "larger globals",
-                change("    ground: vec4f,", "    ground: vec4f, more: vec4f,"),
+                common("    ground: vec4f,", "    ground: vec4f, more: vec4f,"),
             ),
             (
                 "larger instance",
-                change("    options: vec4f,", "    options: vec4f, more: vec4f,"),
+                common("    options: vec4f,", "    options: vec4f, more: vec4f,"),
             ),
             (
                 "larger material",
-                change(
+                scene(
                     "    alpha_cutoff: f32,",
                     "    alpha_cutoff: f32, more: vec4f,",
                 ),
             ),
+            ("tonemap syntax", tonemap("fn fs_main(", "fn fs_main((")),
+            (
+                "tonemap input",
+                tonemap("texture_multisampled_2d<f32>", "texture_2d<f32>"),
+            ),
         ] {
-            folder.write("scene.wgsl", contents);
-            assert!(look() == red, "{name}");
+            let good = std::fs::read(folder.0.join(file)).unwrap();
+            folder.write(file, contents);
+            assert!(look() == red, "{mistake}");
+            folder.write(file, good);
         }
-        std::fs::remove_file(folder.0.join("scene.wgsl")).unwrap();
+        std::fs::remove_file(folder.0.join("tonemap.wgsl")).unwrap();
         assert!(look() == red, "missing file");
 
-        folder.write("scene.wgsl", &green);
-        assert_eq!(corner(&look()), [0, 255, 0, 255]);
-        folder.write("scene.wgsl", SCENE);
+        folder.write("tonemap.wgsl", TONEMAP);
+        let [r, g, b, _] = corner(&look());
+        assert!(r == 0 && g > 200 && b == 0, "{r} {g} {b}");
+        folder.write("sky.wgsl", SKY);
         assert!(look() == original);
     }
 
@@ -721,21 +679,26 @@ mod tests {
         assert!(watch.changed().is_none(), "already reported");
     }
 
+    /// Resizing a window must not pile up the textures of every size.
     #[test]
-    fn normals_survive_any_scale() {
-        let turned = |scale: Vec3, normal| {
-            normal_matrix(Mat4::from_scale(scale))
-                .transform_vector3(normal)
-                .normalize()
+    fn temporary_textures_are_reused_and_follow_the_size() {
+        let Some(gpu) = open_gpu() else { return };
+        let mut renderer = Renderer::with_shader_folder(&gpu, OffscreenTarget::FORMAT, None);
+        let scene = Scene::default();
+        let mut textures = |side, view| {
+            OffscreenTarget::new(&gpu, side, side)
+                .unwrap()
+                .capture(&gpu, &mut renderer, view)
+                .unwrap();
+            renderer.pool.views()
         };
-        let slope = Vec3::new(1.0, 1.0, 0.0).normalize();
-        let expected = Vec3::new(1.0, 0.5, 0.0).normalize();
-        for size in [1e-12, 1.0, 1e12] {
-            let normal = turned(Vec3::new(1.0, 2.0, 1.0) * size, slope);
-            assert!(normal.abs_diff_eq(expected, 1e-5), "{size}: {normal}");
+        let first = textures(32, View::Scene(&scene));
+        assert_eq!(first.len(), 2, "color and depth");
+        assert!(textures(32, View::Scene(&scene)) == first);
+        for side in 33..40 {
+            assert_eq!(textures(side, View::Scene(&scene)).len(), 2);
         }
-        assert_eq!(turned(Vec3::new(1.0, 1.0, 0.0), Vec3::Z), Vec3::Z);
-        assert_eq!(turned(Vec3::new(-1.0, 1.0, 1.0), Vec3::X), Vec3::NEG_X);
+        assert_eq!(textures(39, View::Triangle).len(), 1);
     }
 
     /// In a window nothing catches a GPU error, so the limit must hold before.
@@ -769,6 +732,7 @@ mod tests {
         folder.write(
             "scene.wgsl",
             edited(
+                SCENE,
                 "@fragment\nfn fs_main(",
                 "\
 @group(1) @binding(3) var roughness_map: texture_2d<f32>;
@@ -813,7 +777,8 @@ fn fs_main(",
             ..Default::default()
         };
         let image = draw(&gpu, &mut renderer, View::Scene(&scene));
-        assert_eq!(image.get_pixel(16, 16).0, [255, 255, 0, 255]);
+        let [r, g, b, _] = image.get_pixel(16, 16).0;
+        assert!(r > 200 && g > 200 && b == 0, "{r} {g} {b}");
     }
 
     /// No visible slot takes linear textures yet, so this one goes around the

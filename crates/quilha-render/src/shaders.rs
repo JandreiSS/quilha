@@ -1,0 +1,173 @@
+//! WGSL sources: embedded in the program, or read from a folder and followed
+//! while it runs.
+
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// Shortest time between two looks at the shader folder.
+const POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+/// The WGSL files that can be edited while the program runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ShaderSources {
+    common: Cow<'static, str>,
+    sky: Cow<'static, str>,
+    scene: Cow<'static, str>,
+    tonemap: Cow<'static, str>,
+    triangle: Cow<'static, str>,
+}
+
+impl ShaderSources {
+    pub const EMBEDDED: Self = Self {
+        common: Cow::Borrowed(include_str!("shaders/common.wgsl")),
+        sky: Cow::Borrowed(include_str!("shaders/sky.wgsl")),
+        scene: Cow::Borrowed(include_str!("shaders/scene.wgsl")),
+        tonemap: Cow::Borrowed(include_str!("shaders/tonemap.wgsl")),
+        triangle: Cow::Borrowed(include_str!("shaders/triangle.wgsl")),
+    };
+
+    fn read(folder: &Path) -> Result<Self, String> {
+        let file = |name| {
+            let path = folder.join(name);
+            match std::fs::read_to_string(&path) {
+                Ok(text) if text.trim().is_empty() => Err(format!("{} is empty", path.display())),
+                Ok(text) => Ok(Cow::Owned(text)),
+                Err(error) => Err(format!("could not read {}: {error}", path.display())),
+            }
+        };
+        Ok(Self {
+            common: file("common.wgsl")?,
+            sky: file("sky.wgsl")?,
+            scene: file("scene.wgsl")?,
+            tonemap: file("tonemap.wgsl")?,
+            triangle: file("triangle.wgsl")?,
+        })
+    }
+
+    /// Meshes and sky.
+    pub fn scene(&self) -> ShaderModule<'_> {
+        ShaderModule {
+            label: "scene",
+            files: vec![
+                ("common.wgsl", &self.common),
+                ("sky.wgsl", &self.sky),
+                ("scene.wgsl", &self.scene),
+            ],
+        }
+    }
+
+    pub fn tonemap(&self) -> ShaderModule<'_> {
+        ShaderModule {
+            label: "tonemap",
+            files: vec![("tonemap.wgsl", &self.tonemap)],
+        }
+    }
+
+    pub fn triangle(&self) -> ShaderModule<'_> {
+        ShaderModule {
+            label: "triangle",
+            files: vec![("triangle.wgsl", &self.triangle)],
+        }
+    }
+
+    /// Helps to find the line of an error, which counts from the start of the
+    /// joined text.
+    pub fn line_guide(&self) -> String {
+        self.scene().line_guide()
+    }
+}
+
+/// Files that are compiled together. WGSL accepts declarations in any order, so
+/// joining them is enough.
+pub(crate) struct ShaderModule<'a> {
+    label: &'static str,
+    files: Vec<(&'static str, &'a str)>,
+}
+
+impl ShaderModule<'_> {
+    pub fn compile(&self, device: &wgpu::Device) -> wgpu::ShaderModule {
+        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(self.label),
+            source: wgpu::ShaderSource::Wgsl(self.text().into()),
+        })
+    }
+
+    fn text(&self) -> String {
+        let files: Vec<_> = self.files.iter().map(|(_, text)| *text).collect();
+        files.join("\n")
+    }
+
+    fn line_guide(&self) -> String {
+        let mut line = 1;
+        let starts: Vec<_> = self
+            .files
+            .iter()
+            .map(|(name, text)| {
+                let start = line;
+                line += text.matches('\n').count() + 1;
+                format!("{name} at line {start}")
+            })
+            .collect();
+        format!(
+            "Shader \"{}\" joins these files: {}",
+            self.label,
+            starts.join(", ")
+        )
+    }
+}
+
+/// Notices edits in a folder of shaders. It compares contents, because file
+/// times are too coarse and some editors keep them.
+pub(crate) struct ShaderWatch {
+    folder: PathBuf,
+    next_look: Instant,
+    /// Result of the last look, valid or not, so each one is tried only once.
+    last: Result<ShaderSources, String>,
+}
+
+impl ShaderWatch {
+    pub fn new(folder: PathBuf) -> Self {
+        Self {
+            folder,
+            next_look: Instant::now(),
+            last: Ok(ShaderSources::EMBEDDED),
+        }
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// What the folder has now, if it is different from the last look.
+    pub fn changed(&mut self) -> Option<Result<ShaderSources, String>> {
+        let now = Instant::now();
+        if now < self.next_look {
+            return None;
+        }
+        self.next_look = now + POLL_INTERVAL;
+        let current = ShaderSources::read(&self.folder);
+        if current == self.last {
+            return None;
+        }
+        self.last = current.clone();
+        Some(current)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_guide_points_to_the_start_of_each_file() {
+        let sources = ShaderSources::EMBEDDED;
+        let module = sources.scene();
+        let (text, guide) = (module.text(), module.line_guide());
+        for (name, contents) in &module.files {
+            let (_, line) = guide.split_once(&format!("{name} at line ")).unwrap();
+            let line: usize = line.split(',').next().unwrap().parse().unwrap();
+            assert_eq!(text.lines().nth(line - 1), contents.lines().next());
+        }
+    }
+}

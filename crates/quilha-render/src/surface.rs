@@ -99,7 +99,7 @@ impl WindowSurface {
             ..Default::default()
         });
         let size = (texture.texture.width(), texture.texture.height());
-        renderer.render(gpu, &target, size, view);
+        renderer.render(gpu, &target, size, view)?;
         before_present();
         gpu.queue.present(texture);
         if suboptimal {

@@ -1,90 +1,21 @@
-use std::borrow::Cow;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
-
 use crate::material::create_material_layout;
 use crate::mesh::Vertex;
-use crate::renderer::{Globals, Instance};
+use crate::shaders::ShaderSources;
+use crate::uniforms::{Globals, Instance};
 
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Holds light of any strength until the tone curve.
+pub(crate) const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub(crate) const SAMPLES: u32 = 4;
-/// Shortest time between two looks at the shader folder.
-const POLL_INTERVAL: Duration = Duration::from_millis(250);
-
-/// The WGSL files that can be edited while the program runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ShaderSources {
-    triangle: Cow<'static, str>,
-    scene: Cow<'static, str>,
-}
-
-impl ShaderSources {
-    pub const EMBEDDED: Self = Self {
-        triangle: Cow::Borrowed(include_str!("shaders/triangle.wgsl")),
-        scene: Cow::Borrowed(include_str!("shaders/scene.wgsl")),
-    };
-
-    fn read(folder: &Path) -> Result<Self, String> {
-        let file = |name| {
-            let path = folder.join(name);
-            match std::fs::read_to_string(&path) {
-                Ok(text) if text.trim().is_empty() => Err(format!("{} is empty", path.display())),
-                Ok(text) => Ok(Cow::Owned(text)),
-                Err(error) => Err(format!("could not read {}: {error}", path.display())),
-            }
-        };
-        Ok(Self {
-            triangle: file("triangle.wgsl")?,
-            scene: file("scene.wgsl")?,
-        })
-    }
-}
-
-/// Notices edits in a folder of shaders. It compares contents, because file
-/// times are too coarse and some editors keep them.
-pub(crate) struct ShaderWatch {
-    folder: PathBuf,
-    next_look: Instant,
-    /// Result of the last look, valid or not, so each one is tried only once.
-    last: Result<ShaderSources, String>,
-}
-
-impl ShaderWatch {
-    pub fn new(folder: PathBuf) -> Self {
-        Self {
-            folder,
-            next_look: Instant::now(),
-            last: Ok(ShaderSources::EMBEDDED),
-        }
-    }
-
-    pub fn folder(&self) -> &Path {
-        &self.folder
-    }
-
-    /// What the folder has now, if it is different from the last look.
-    pub fn changed(&mut self) -> Option<Result<ShaderSources, String>> {
-        let now = Instant::now();
-        if now < self.next_look {
-            return None;
-        }
-        self.next_look = now + POLL_INTERVAL;
-        let current = ShaderSources::read(&self.folder);
-        if current == self.last {
-            return None;
-        }
-        self.last = current.clone();
-        Some(current)
-    }
-}
-
 /// What shaders receive from the renderer. Buffer sizes are declared, so a
 /// shader that expects more data fails when built instead of when drawing.
 pub(crate) struct Layouts {
     pub scene: wgpu::BindGroupLayout,
     pub material: wgpu::BindGroupLayout,
+    pub tonemap: wgpu::BindGroupLayout,
     empty_pipeline: wgpu::PipelineLayout,
     scene_pipeline: wgpu::PipelineLayout,
+    tonemap_pipeline: wgpu::PipelineLayout,
 }
 
 impl Layouts {
@@ -111,6 +42,20 @@ impl Layouts {
             ],
         });
         let material = create_material_layout(device);
+        let tonemap = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tonemap"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    // Multisampled textures are read sample by sample.
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: true,
+                },
+                count: None,
+            }],
+        });
         let pipeline_layout = |bind_group_layouts: &[_]| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 bind_group_layouts,
@@ -120,8 +65,10 @@ impl Layouts {
         Self {
             empty_pipeline: pipeline_layout(&[]),
             scene_pipeline: pipeline_layout(&[Some(&scene), Some(&material)]),
+            tonemap_pipeline: pipeline_layout(&[Some(&tonemap)]),
             scene,
             material,
+            tonemap,
         }
     }
 }
@@ -137,44 +84,35 @@ pub(crate) struct Faces {
 pub(crate) struct Pipelines {
     pub triangle: wgpu::RenderPipeline,
     pub sky: wgpu::RenderPipeline,
+    pub tonemap: wgpu::RenderPipeline,
     /// Indexed by [`Faces`].
     meshes: [wgpu::RenderPipeline; 4],
 }
 
 impl Pipelines {
+    /// `format` is the one of the final image.
     pub fn new(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         layouts: &Layouts,
         sources: &ShaderSources,
     ) -> Self {
-        let shader = |label, source: &Cow<'static, str>| {
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(label),
-                source: wgpu::ShaderSource::Wgsl(source.clone()),
-            })
-        };
-        let triangle = shader("triangle.wgsl", &sources.triangle);
-        let scene = shader("scene.wgsl", &sources.scene);
-        let one_sided = wgpu::PrimitiveState {
-            cull_mode: Some(wgpu::Face::Back),
-            ..Default::default()
-        };
+        let triangle = sources.triangle().compile(device);
+        let scene = sources.scene().compile(device);
+        let tonemap = sources.tonemap().compile(device);
         let vertex_layout = wgpu::VertexBufferLayout {
             array_stride: size_of::<Vertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
         };
         let mesh = |mirrored, double_sided: bool| {
-            create_pipeline(
-                device,
-                format,
-                "meshes",
-                &layouts.scene_pipeline,
-                &scene,
-                ("vs_main", "fs_main"),
-                &[Some(vertex_layout.clone())],
-                wgpu::PrimitiveState {
+            PipelineSpec {
+                label: "meshes",
+                layout: &layouts.scene_pipeline,
+                shader: &scene,
+                entries: ("vs_main", "fs_main"),
+                buffers: &[Some(vertex_layout.clone())],
+                primitive: wgpu::PrimitiveState {
                     front_face: if mirrored {
                         wgpu::FrontFace::Cw
                     } else {
@@ -183,29 +121,44 @@ impl Pipelines {
                     cull_mode: (!double_sided).then_some(wgpu::Face::Back),
                     ..Default::default()
                 },
-            )
+                depth: true,
+                samples: SAMPLES,
+                format: HDR_FORMAT,
+            }
+            .build(device)
+        };
+        // Triangles made by the vertex shader alone.
+        let generated = PipelineSpec {
+            label: "triangle",
+            layout: &layouts.empty_pipeline,
+            shader: &triangle,
+            entries: ("vs_main", "fs_main"),
+            buffers: &[],
+            primitive: Default::default(),
+            depth: false,
+            samples: SAMPLES,
+            format,
         };
         Self {
-            triangle: create_pipeline(
-                device,
-                format,
-                "triangle",
-                &layouts.empty_pipeline,
-                &triangle,
-                ("vs_main", "fs_main"),
-                &[],
-                one_sided,
-            ),
-            sky: create_pipeline(
-                device,
-                format,
-                "sky",
-                &layouts.scene_pipeline,
-                &scene,
-                ("vs_sky", "fs_sky"),
-                &[],
-                one_sided,
-            ),
+            triangle: generated.build(device),
+            sky: PipelineSpec {
+                label: "sky",
+                layout: &layouts.scene_pipeline,
+                shader: &scene,
+                entries: ("vs_sky", "fs_sky"),
+                depth: true,
+                format: HDR_FORMAT,
+                ..generated
+            }
+            .build(device),
+            tonemap: PipelineSpec {
+                label: "tonemap",
+                layout: &layouts.tonemap_pipeline,
+                shader: &tonemap,
+                samples: 1,
+                ..generated
+            }
+            .build(device),
             meshes: [
                 mesh(false, false),
                 mesh(true, false),
@@ -220,45 +173,51 @@ impl Pipelines {
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "private and called in one place")]
-fn create_pipeline(
-    device: &wgpu::Device,
-    format: wgpu::TextureFormat,
-    label: &str,
-    layout: &wgpu::PipelineLayout,
-    shader: &wgpu::ShaderModule,
-    (vertex_entry, fragment_entry): (&str, &str),
-    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+struct PipelineSpec<'a> {
+    label: &'a str,
+    layout: &'a wgpu::PipelineLayout,
+    shader: &'a wgpu::ShaderModule,
+    /// Names of the vertex and fragment functions.
+    entries: (&'a str, &'a str),
+    buffers: &'a [Option<wgpu::VertexBufferLayout<'a>>],
     primitive: wgpu::PrimitiveState,
-) -> wgpu::RenderPipeline {
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(label),
-        layout: Some(layout),
-        vertex: wgpu::VertexState {
-            module: shader,
-            entry_point: Some(vertex_entry),
-            compilation_options: Default::default(),
-            buffers,
-        },
-        primitive,
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
-        multisample: wgpu::MultisampleState {
-            count: SAMPLES,
-            ..Default::default()
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: shader,
-            entry_point: Some(fragment_entry),
-            compilation_options: Default::default(),
-            targets: &[Some(format.into())],
-        }),
-        multiview_mask: None,
-        cache: None,
-    })
+    /// Whether the pass has a depth texture.
+    depth: bool,
+    samples: u32,
+    format: wgpu::TextureFormat,
+}
+
+impl PipelineSpec<'_> {
+    fn build(&self, device: &wgpu::Device) -> wgpu::RenderPipeline {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(self.label),
+            layout: Some(self.layout),
+            vertex: wgpu::VertexState {
+                module: self.shader,
+                entry_point: Some(self.entries.0),
+                compilation_options: Default::default(),
+                buffers: self.buffers,
+            },
+            primitive: self.primitive,
+            depth_stencil: self.depth.then(|| wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: self.samples,
+                ..Default::default()
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: self.shader,
+                entry_point: Some(self.entries.1),
+                compilation_options: Default::default(),
+                targets: &[Some(self.format.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
 }

@@ -1,0 +1,135 @@
+//! What the renderer sends to `common.wgsl`. Each struct must match its WGSL
+//! counterpart, including the alignment.
+
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat3, Mat4, Vec3, Vec4};
+
+use crate::{Camera, Object, Projection, Scene};
+
+/// Turns normals so that they stay perpendicular under non-uniform scale. The
+/// length of the result is arbitrary.
+///
+/// Uses cofactors instead of the inverse, which a mesh flattened by a scale of
+/// zero does not have.
+fn normal_matrix(transform: Mat4) -> Mat4 {
+    // Keeps very small and very large scales away from the limits of f32.
+    let normalized = |matrix: Mat3| {
+        let largest = matrix.to_cols_array().map(f32::abs);
+        let largest = largest.into_iter().fold(0.0, f32::max);
+        if largest > 0.0 {
+            Mat3::from_cols(
+                matrix.x_axis / largest,
+                matrix.y_axis / largest,
+                matrix.z_axis / largest,
+            )
+        } else {
+            matrix
+        }
+    };
+    let Mat3 {
+        x_axis: x,
+        y_axis: y,
+        z_axis: z,
+    } = normalized(Mat3::from_mat4(transform));
+    let cofactors = Mat3::from_cols(y.cross(z), z.cross(x), x.cross(y));
+    let side = if x.dot(y.cross(z)) < 0.0 { -1.0 } else { 1.0 };
+    Mat4::from_mat3(normalized(cofactors) * side)
+}
+
+/// Mirroring reverses the winding of triangles.
+pub(crate) fn is_mirrored(transform: Mat4) -> bool {
+    Mat3::from_mat4(transform).determinant() < 0.0
+}
+
+/// Matches `Globals` in `common.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct Globals {
+    view_projection: Mat4,
+    sky_directions: Mat4,
+    camera: Vec4,
+    to_sun: Vec4,
+    sun_color: Vec4,
+    zenith: Vec4,
+    horizon: Vec4,
+    ground: Vec4,
+}
+
+impl Globals {
+    pub fn new(scene: &Scene, aspect: f32) -> Self {
+        // Leaving the position out keeps the sky steady far from the origin. An
+        // orthographic sky would be a single color, since all rays are parallel.
+        let sky_camera = Camera {
+            position: Vec3::ZERO,
+            near: 1.0,
+            projection: Projection::Perspective,
+            ..scene.camera
+        };
+        // Far beyond any use, but inside the limits of f32.
+        let exposure = scene.camera.exposure.clamp(-32.0, 32.0).exp2();
+        Self {
+            view_projection: scene.camera.view_projection(aspect),
+            sky_directions: sky_camera.view_projection(aspect).inverse(),
+            camera: match scene.camera.projection {
+                Projection::Perspective => scene.camera.position.extend(1.0),
+                Projection::Orthographic { .. } => (-scene.camera.forward()).extend(0.0),
+            },
+            to_sun: (-scene.sun.direction)
+                .normalize_or(Vec3::Y)
+                .extend(exposure),
+            sun_color: scene.sun.color.extend(0.0),
+            zenith: scene.sky.zenith.extend(0.0),
+            horizon: scene.sky.horizon.extend(scene.haze_distance.max(1e-3)),
+            ground: scene.sky.ground.extend(0.0),
+        }
+    }
+}
+
+/// Matches `Instance` in `common.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct Instance {
+    model: Mat4,
+    normal: Mat4,
+    color: Vec4,
+    options: Vec4,
+}
+
+impl Instance {
+    pub fn new(transform: Mat4, color: Vec4, grid: bool) -> Self {
+        Self {
+            model: transform,
+            normal: normal_matrix(transform),
+            color,
+            options: Vec4::new(f32::from(u8::from(grid)), 0.0, 0.0, 0.0),
+        }
+    }
+
+    pub fn from_object(object: &Object) -> Self {
+        let material = &object.material;
+        let color = material.color.extend(material.roughness.clamp(0.0, 1.0));
+        Self::new(object.transform, color, material.grid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normals_survive_any_scale() {
+        let turned = |scale: Vec3, normal| {
+            normal_matrix(Mat4::from_scale(scale))
+                .transform_vector3(normal)
+                .normalize()
+        };
+        let slope = Vec3::new(1.0, 1.0, 0.0).normalize();
+        let expected = Vec3::new(1.0, 0.5, 0.0).normalize();
+        for size in [1e-12, 1.0, 1e12] {
+            let normal = turned(Vec3::new(1.0, 2.0, 1.0) * size, slope);
+            assert!(normal.abs_diff_eq(expected, 1e-5), "{size}: {normal}");
+        }
+        assert_eq!(turned(Vec3::new(1.0, 1.0, 0.0), Vec3::Z), Vec3::Z);
+        assert_eq!(turned(Vec3::new(-1.0, 1.0, 1.0), Vec3::X), Vec3::NEG_X);
+    }
+}

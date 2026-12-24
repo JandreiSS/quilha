@@ -133,6 +133,7 @@ fn sunlit(to_sun: Vec3) -> Scene {
         sun: Sun {
             direction: -to_sun,
             color: Vec3::splat(PI),
+            ..Default::default()
         },
         sky: Sky {
             zenith: Vec3::ZERO,
@@ -154,11 +155,14 @@ fn instance(mesh: MeshHandle, material: MaterialHandle, transform: Mat4) -> Mesh
 /// The byte the shader writes for a linear value.
 fn shown(linear: f32) -> u8 {
     let mapped = linear * (2.51 * linear + 0.03) / (linear * (2.43 * linear + 0.59) + 0.14);
-    let mapped = mapped.clamp(0.0, 1.0);
-    let encoded = if mapped <= 0.003_130_8 {
-        mapped * 12.92
+    linear_to_srgb(mapped.clamp(0.0, 1.0))
+}
+
+fn linear_to_srgb(linear: f32) -> u8 {
+    let encoded = if linear <= 0.003_130_8 {
+        linear * 12.92
     } else {
-        1.055 * mapped.powf(1.0 / 2.4) - 0.055
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
     };
     (encoded * 255.0).round() as u8
 }
@@ -383,7 +387,7 @@ fn mirrored_transforms_still_show_the_outside() {
             material: Material {
                 color: Vec3::splat(0.5),
                 roughness: 1.0,
-                grid: false,
+                ..Default::default()
             },
         });
         assert_color(&studio.draw(&scene), CENTER, [0.5; 3]);
@@ -657,7 +661,7 @@ fn haze_distance_scales() {
             material: Material {
                 color: Vec3::new(1.0, 0.0, 0.0),
                 roughness: 1.0,
-                grid: false,
+                ..Default::default()
             },
         });
         studio.draw(&scene).get_pixel(SIZE / 2, SIZE / 2).0
@@ -670,5 +674,79 @@ fn haze_distance_scales() {
     );
     for (a, b) in near.into_iter().zip(picture(2000.0, 90_000.0)) {
         assert!(a.abs_diff(b) <= TOLERANCE);
+    }
+}
+
+/// Exposure works on light, before the tone curve, on surfaces and on the sky.
+#[test]
+fn exposure_multiplies_light_of_any_strength() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mesh = studio.quad();
+    let mut picture = |strength: f32, exposure| {
+        let material = studio.material(MaterialData {
+            base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            emissive: Vec3::splat(strength),
+            ..Default::default()
+        });
+        let mut scene = evenly_lit(2.0);
+        scene.camera.exposure = exposure;
+        let color = Vec3::splat(strength);
+        scene.sky = Sky {
+            zenith: color,
+            horizon: color,
+            ground: color,
+        };
+        scene.meshes.push(instance(mesh, material, Mat4::IDENTITY));
+        studio.draw(&scene)
+    };
+    for (strength, exposure, expected) in [
+        (1.0, 0.0, 1.0),
+        (4.0, -2.0, 1.0),
+        (0.25, 2.0, 1.0),
+        (4.0, 0.0, 4.0),
+        // More than the texture can store: white, not a broken number.
+        (1e6, 0.0, 1e6),
+        (1e6, 16.0, 1e6),
+    ] {
+        let picture = picture(strength, exposure);
+        assert_color(&picture, CENTER, [expected; 3]);
+        assert_color(&picture, CORNER, [expected; 3]);
+    }
+    assert!(shown(4.0) > shown(1.0) + 10);
+}
+
+/// Averaging the samples before the tone curve would leave this edge white.
+#[test]
+fn edges_of_bright_things_are_smooth() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mesh = studio.quad();
+    let material = studio.material(MaterialData {
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        emissive: Vec3::splat(50.0),
+        ..Default::default()
+    });
+    // One meter per pixel, with the sides of the square in the middle of one.
+    let mut scene = sunlit(Vec3::Z);
+    scene.camera.projection = Projection::Orthographic {
+        height: SIZE as f32,
+        far: 1000.0,
+    };
+    let transform = Mat4::from_scale_rotation_translation(
+        Vec3::new(16.0, 16.0, 1.0),
+        Default::default(),
+        Vec3::X * 0.5,
+    );
+    scene.meshes.push(instance(mesh, material, transform));
+    let picture = studio.draw(&scene);
+    let row: Vec<_> = [23, 24, 25, 39, 40, 41]
+        .map(|x| picture.get_pixel(x, SIZE / 2).0[0])
+        .to_vec();
+    let half = linear_to_srgb(0.5);
+    for (found, expected) in row.iter().zip([0, half, 255, 255, half, 0]) {
+        assert!(found.abs_diff(expected) <= TOLERANCE, "{row:?}");
     }
 }

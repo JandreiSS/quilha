@@ -39,9 +39,9 @@ impl OffscreenTarget {
         let size = (self.texture.width(), self.texture.height());
         let buffer = gpu.checked(|| {
             let target = self.texture.create_view(&Default::default());
-            renderer.render(gpu, &target, size, view);
-            self.copy_to_buffer(gpu)
-        })?;
+            renderer.render(gpu, &target, size, view)?;
+            Ok::<_, RenderError>(self.copy_to_buffer(gpu))
+        })??;
         self.read(gpu, &buffer)
     }
 
