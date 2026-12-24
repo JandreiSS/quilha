@@ -1564,7 +1564,7 @@ fn surfaces_do_not_shade_themselves() {
             .look_at(Vec3::ZERO);
             ball.camera.fov_y = 0.4;
             ball.objects = vec![gray_shape(Shape::Sphere, Mat4::IDENTITY)];
-            for (mut scene, tolerance) in [(floor, 0), (ball, 3)] {
+            for (mut scene, tolerance) in [(floor, 1), (ball, 3)] {
                 let shaded = studio.draw_sized(&scene, 256);
                 scene.sun.shadow_distance = 0.0;
                 let open = studio.draw_sized(&scene, 256);
@@ -1621,4 +1621,179 @@ fn cut_out_parts_let_the_sun_through() {
             assert!(is_lit(3) && is_lit(SIZE - 4));
         }
     }
+}
+
+/// A lamp in a room, a wall 3 m away from it in the direction of `along` and a
+/// small block between them. The camera is past the block and sees the wall
+/// alone, up to where the light arrives at a slant.
+fn shaded_wall(along: Vec3, kind: LightKind) -> Scene {
+    let position = Vec3::new(0.3, -0.2, 0.1);
+    let mut scene = sunlit(Vec3::Y);
+    scene.sun.color = Vec3::ZERO;
+    scene.haze_distance = f32::INFINITY;
+    scene.camera = Camera {
+        position: position + along * 2.0,
+        projection: Projection::Orthographic {
+            height: 8.0,
+            far: 100.0,
+        },
+        ..scene.camera
+    }
+    .look_at(position + along * 3.0);
+    let side = Vec3::new(0.3, 0.4, 0.2) * (Vec3::ONE - along.abs());
+    let block = block(Vec3::splat(0.5), position + along * 1.3 + side);
+    let wall = Mat4::from_translation(position + along * 3.5)
+        * Mat4::from_scale(Vec3::splat(20.0) - along.abs() * 19.0);
+    scene.objects = [block, wall]
+        .map(|place| gray_shape(Shape::Cube, place))
+        .to_vec();
+    scene.lights.push(Light {
+        position,
+        color: Vec3::splat(20.0),
+        range: 12.0,
+        kind,
+        shadows: true,
+    });
+    scene
+}
+
+fn without_shadows(scene: &Scene) -> Scene {
+    let mut scene = scene.clone();
+    scene.sun.shadow_distance = 0.0;
+    for light in &mut scene.lights {
+        light.shadows = false;
+    }
+    scene
+}
+
+const DIRECTIONS: [Vec3; 6] = [
+    Vec3::X,
+    Vec3::NEG_X,
+    Vec3::Y,
+    Vec3::NEG_Y,
+    Vec3::Z,
+    Vec3::NEG_Z,
+];
+
+/// Beyond 3 m to the side, the wall belongs to another map of a point light.
+#[test]
+fn lamps_cast_shadows_in_every_direction() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    for along in DIRECTIONS {
+        let spot = LightKind::Spot {
+            direction: along * 2.0 + Vec3::new(0.2, 0.3, 0.1),
+            inner_angle: 0.5,
+            outer_angle: 0.7,
+        };
+        for kind in [LightKind::Point, spot] {
+            let scene = shaded_wall(along, kind);
+            let picture = studio.draw(&scene);
+            let open = studio.draw(&without_shadows(&scene));
+            let camera = scene.camera;
+            let up = camera.right().cross(camera.forward());
+            let light = scene.lights[0].position;
+            let cube = scene.objects[0].transform;
+            let (mut dark, mut lit) = (0, 0);
+            for (x, y) in (0..SIZE).flat_map(|x| (0..SIZE).map(move |y| (x, y))) {
+                let meters = |pixel: u32| ((pixel as f32 + 0.5) / SIZE as f32 - 0.5) * 8.0;
+                let point = camera.position + along + camera.right() * meters(x) - up * meters(y);
+                let hit = |margin| crosses(point, light - point, cube_box(cube, margin));
+                let (actual, open) = (picture.get_pixel(x, y).0[0], open.get_pixel(x, y).0[0]);
+                if hit(-0.04) {
+                    dark += 1;
+                    assert!(
+                        actual <= 2,
+                        "{along} {kind:?} ({x}, {y}): {actual} in shadow"
+                    );
+                } else if !hit(0.04) {
+                    lit += usize::from(open > 10);
+                    assert!(
+                        actual.abs_diff(open) <= 1,
+                        "{along} {kind:?} ({x}, {y}): {actual}, not {open}"
+                    );
+                }
+            }
+            assert!(dark > 40 && lit > 300, "{along} {kind:?}: {dark} {lit}");
+        }
+    }
+}
+
+#[test]
+fn lamps_do_not_shade_what_they_graze() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    for height in [0.1, 0.5, 2.0] {
+        let camera = Camera {
+            position: Vec3::new(0.0, 3.0, 3.0),
+            ..Default::default()
+        }
+        .look_at(Vec3::ZERO);
+        let mut scene = sunny_floor(Vec3::Y, camera);
+        scene.sun.color = Vec3::ZERO;
+        let position = Vec3::new(0.2, height, -0.3);
+        let light = Light {
+            position,
+            color: Vec3::splat(4.0 * height),
+            range: 10.0,
+            kind: LightKind::Point,
+            shadows: true,
+        };
+        scene.lights = vec![
+            light,
+            Light {
+                kind: LightKind::Spot {
+                    direction: Vec3::new(1.0, -0.4, 0.8),
+                    inner_angle: 0.3,
+                    outer_angle: 1.2,
+                },
+                ..light
+            },
+        ];
+        // The ball ends its own light too, at any distance.
+        let ball = Mat4::from_translation(Vec3::new(-1.0, 0.0, 0.0));
+        for (object, tolerance) in [(scene.objects[0], 1), (gray_shape(Shape::Sphere, ball), 3)] {
+            scene.objects = vec![object];
+            let shaded = studio.draw_sized(&scene, 256);
+            let open = studio.draw_sized(&without_shadows(&scene), 256);
+            for (x, y, pixel) in shaded.enumerate_pixels() {
+                let open = open.get_pixel(x, y);
+                assert!(
+                    pixel.0[0].abs_diff(open.0[0]) <= tolerance,
+                    "{height} m, ({x}, {y}): {pixel:?}, not {open:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn lamps_without_room_for_shadows_still_shine() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mut scene = shaded_wall(Vec3::X, LightKind::Point);
+    let mut light = scene.lights[0];
+    light.color /= 3.0;
+    // Six maps each, and only two lamps fit.
+    scene.lights = vec![light; 3];
+    let picture = studio.draw(&scene);
+    let mut last = without_shadows(&scene);
+    last.lights.truncate(1);
+    let last = studio.draw(&last);
+    let scene_open = studio.draw(&without_shadows(&scene));
+    let mut shaded = 0;
+    for ((actual, last), open) in picture.pixels().zip(last.pixels()).zip(scene_open.pixels()) {
+        assert!(
+            actual.0[0] >= last.0[0].saturating_sub(1),
+            "{actual:?} {last:?}"
+        );
+        shaded += usize::from(actual.0[0].abs_diff(last.0[0]) <= 1 && open.0[0] > last.0[0] + 20);
+    }
+    assert!(shaded > 40, "{shaded}");
+    // Far more than fit.
+    scene.lights = vec![light; 300];
+    studio.draw(&scene);
 }

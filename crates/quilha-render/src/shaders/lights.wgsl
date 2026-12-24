@@ -7,11 +7,17 @@ struct Light {
     position: vec3f,
     range: f32,
     color: vec3f,
+    // The first of its shadow maps, or -1 without shadows.
+    shadow_layer: i32,
+    direction: vec3f,
+    // Meters per texel of the shadow map at one meter from the light.
+    shadow_texel: f32,
     // The strength at an angle from the axis of a spot is
     // cos(angle) * scale + offset, from 0 to 1.
     cone_scale: f32,
-    direction: vec3f,
     cone_offset: f32,
+    // 1 shines in every direction, with 6 shadow maps.
+    is_point: u32,
 }
 
 @group(0) @binding(2) var<storage, read> lights: array<Light, 256>;
@@ -21,6 +27,8 @@ struct Light {
 // A point of a surface, ready to receive light.
 struct Surface {
     normal: vec3f,
+    // The one of the mesh, without its normal texture.
+    own_normal: vec3f,
     to_camera: vec3f,
     // Cosine between the two above.
     n_v: f32,
@@ -60,7 +68,11 @@ fn light_from(light: Light, surface: Surface, world: vec3f) -> vec3f {
     let window = 1.0 - reach * reach;
     let cone = smoothstep(0.0, 1.0, -dot(light.direction, to_light) * light.cone_scale + light.cone_offset);
     let strength = window * window * cone / max(distance2, 1e-4);
-    return light.color * strength * respond(surface, to_light);
+    var arriving = strength * respond(surface, to_light);
+    if light.shadow_layer >= 0 && any(arriving > vec3f(0.0)) {
+        arriving *= local_shadow(light, world, surface.own_normal, to_light);
+    }
+    return light.color * arriving;
 }
 
 // `pixel` is the position in the picture.

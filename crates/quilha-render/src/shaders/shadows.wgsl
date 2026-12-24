@@ -2,6 +2,7 @@
 
 const CASCADES: u32 = 4u;
 const SUN_MAP_SIZE: f32 = 2048.0;
+const LOCAL_MAP_SIZE: f32 = 1024.0;
 // The filter reads up to this many texels away.
 const FILTER_REACH: f32 = 3.0;
 // Surfaces look for their shadow this many texels above themselves, or the
@@ -11,6 +12,7 @@ const NORMAL_OFFSET: f32 = 2.5;
 const LEAST_OFFSET: f32 = 0.5;
 
 @group(0) @binding(7) var sun_shadow_maps: texture_depth_2d_array;
+@group(0) @binding(8) var local_shadow_maps: texture_depth_2d_array;
 @group(0) @binding(9) var shadow_sampler: sampler_comparison;
 
 // Part of the light that arrives, from 0 to 1. `place` is in clip space, after
@@ -74,4 +76,40 @@ fn sun_shadow(world: vec3f, normal: vec3f) -> f32 {
         return mix(light, 1.0, fade);
     }
     return 1.0;
+}
+
+// Which map of a point light covers a direction: +X, -X, +Y, -Y, +Z, -Z.
+fn cube_face(direction: vec3f) -> u32 {
+    let size = abs(direction);
+    if size.x >= size.y && size.x >= size.z {
+        return select(0u, 1u, direction.x < 0.0);
+    }
+    if size.y >= size.z {
+        return select(2u, 3u, direction.y < 0.0);
+    }
+    return select(4u, 5u, direction.z < 0.0);
+}
+
+fn local_shadow(light: Light, world: vec3f, normal: vec3f, to_light: vec3f) -> f32 {
+    let from_light = world - light.position;
+    let size = abs(from_light);
+    let depth = select(
+        dot(light.direction, from_light),
+        max(size.x, max(size.y, size.z)),
+        light.is_point == 1u,
+    );
+    let offset = shadow_offset(normal, to_light) * light.shadow_texel * depth;
+    let point = world + normal * offset;
+    var layer = u32(light.shadow_layer);
+    if light.is_point == 1u {
+        layer += cube_face(point - light.position);
+    }
+    let clip = globals.local_shadows[layer] * vec4f(point, 1.0);
+    let place = clip.xyz / clip.w;
+    let edge = 1.0 - 2.0 * FILTER_REACH / LOCAL_MAP_SIZE;
+    // Only the widest spots go past their map.
+    if clip.w <= 0.0 || max(abs(place.x), abs(place.y)) >= edge {
+        return 1.0;
+    }
+    return read_shadow(local_shadow_maps, layer, LOCAL_MAP_SIZE, place);
 }

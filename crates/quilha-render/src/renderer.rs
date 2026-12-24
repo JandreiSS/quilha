@@ -14,7 +14,9 @@ use crate::mesh::Mesh;
 use crate::pipelines::{DEPTH_FORMAT, Faces, HDR_FORMAT, Layouts, Pipelines, SAMPLES};
 use crate::profiler::Profiler;
 use crate::shaders::{ShaderSources, ShaderWatch};
-use crate::shadows::{CASCADES, ShadowMaps, ShadowView, cascades};
+use crate::shadows::{
+    CASCADES, LOCAL_MAPS, MapArray, ShadowMaps, ShadowView, cascades, local_views,
+};
 use crate::texture::{MipmapGenerator, Texture};
 use crate::uniforms::{Globals, GpuLight, Instance, is_mirrored};
 use crate::{
@@ -53,10 +55,13 @@ pub struct Renderer {
     environment: Environment,
     lights: LightBuffers,
     shadow_maps: ShadowMaps,
-    /// A matrix per shadow map, [`SHADOW_VIEW_STRIDE`] bytes apart.
+    /// A matrix per shadow map, [`SHADOW_VIEW_STRIDE`] bytes apart: those of the
+    /// sun and then those of the lamps.
     shadow_views: wgpu::Buffer,
     /// What the sun draws in the current frame.
     cascades: Option<[ShadowView; CASCADES]>,
+    /// What each map of the lamps draws in the current frame.
+    local_shadows: Vec<ShadowView>,
     instances: InstanceBuffer,
     meshes: Vec<Mesh>,
     textures: Vec<Texture>,
@@ -68,6 +73,7 @@ pub struct Renderer {
     max_instances: usize,
     excess_reported: bool,
     excess_lights_reported: bool,
+    excess_shadows_reported: bool,
 }
 
 /// Uniforms read at an offset must start at a multiple of this.
@@ -110,7 +116,7 @@ impl Renderer {
         let shadow_maps = ShadowMaps::new(device);
         let shadow_views = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shadow views"),
-            size: (CASCADES * SHADOW_VIEW_STRIDE) as u64,
+            size: ((CASCADES + LOCAL_MAPS) * SHADOW_VIEW_STRIDE) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -166,6 +172,7 @@ impl Renderer {
             shadow_maps,
             shadow_views,
             cascades: None,
+            local_shadows: Vec::new(),
             instances,
             meshes,
             textures,
@@ -175,6 +182,7 @@ impl Renderer {
             max_instances: max_instances(&device.limits()),
             excess_reported: false,
             excess_lights_reported: false,
+            excess_shadows_reported: false,
         };
         if let Some(watch) = &renderer.shader_watch {
             tracing::info!("watching the shaders in {}", watch.folder().display());
@@ -324,6 +332,9 @@ impl Renderer {
     pub(crate) fn discard_frame(&mut self) {
         self.pool = TexturePool::default();
         self.environment.forget();
+        self.shadow_maps.forget();
+        // They are bound along with the instances.
+        self.instances.capacity = 0;
     }
 
     /// Everything the frame draws, from the first pass to `target`.
@@ -366,20 +377,28 @@ impl Renderer {
                 let mut reads = self
                     .environment
                     .passes(&mut graph, &self.pipelines, &scene.sky);
-                if self.cascades.is_some() {
-                    for (index, layer) in self.shadow_maps.sun_layers.iter().enumerate() {
-                        let map = graph.import("sun shadows", layer);
-                        reads.push(map);
-                        graph.pass(
-                            PassSpec {
-                                label: "sun shadows",
-                                color: None,
-                                depth: Some(map),
-                                reads: Vec::new(),
-                            },
-                            move |pass, _| self.draw_shadows(pass, index),
-                        );
-                    }
+                let ShadowMaps { sun, local, .. } = &self.shadow_maps;
+                let mut shadows =
+                    |label, maps: &'f MapArray, first: usize, views: &'f [ShadowView]| {
+                        for (index, (view, layer)) in views.iter().zip(&maps.layers).enumerate() {
+                            let map = graph.import(label, layer);
+                            reads.push(map);
+                            graph.pass(
+                                PassSpec {
+                                    label,
+                                    color: None,
+                                    depth: Some(map),
+                                    reads: Vec::new(),
+                                },
+                                move |pass, _| self.draw_shadows(pass, view, first + index),
+                            );
+                        }
+                    };
+                if let (Some(cascades), Some(sun)) = (&self.cascades, sun) {
+                    shadows("sun shadows", sun, 0, cascades);
+                }
+                if let Some(local) = local {
+                    shadows("local shadows", local, CASCADES, &self.local_shadows);
                 }
                 let hdr = graph.texture(multisampled("hdr", HDR_FORMAT));
                 let depth = graph.texture(multisampled("depth", DEPTH_FORMAT));
@@ -447,11 +466,31 @@ impl Renderer {
                  drawn. Remove some or shorten their range"
             );
         }
-        let lights: Vec<_> = clusters
-            .lights
-            .iter()
-            .map(|&index| GpuLight::new(&scene.lights[index]))
-            .collect();
+        self.local_shadows.clear();
+        let mut lights = Vec::with_capacity(clusters.lights.len());
+        let mut without_shadows = 0;
+        for light in clusters.lights.iter().map(|&index| &scene.lights[index]) {
+            let mut shadow = None;
+            if light.shadows {
+                let views = local_views(light);
+                let first = self.local_shadows.len();
+                if first + views.len() <= LOCAL_MAPS {
+                    shadow = views.first().map(|view| (first, view.texel));
+                    self.local_shadows.extend(views);
+                } else {
+                    without_shadows += 1;
+                }
+            }
+            lights.push(GpuLight::new(light, shadow));
+        }
+        if without_shadows > 0 && !self.excess_shadows_reported {
+            self.excess_shadows_reported = true;
+            tracing::warn!(
+                "{without_shadows} of the lights in view shine without shadows: there are \
+                 {LOCAL_MAPS} shadow maps, a spot takes 1 and a point light 6. Turn off the \
+                 shadows of the least important ones or make them spots"
+            );
+        }
         let write = |buffer, data| gpu.queue.write_buffer(buffer, 0, data);
         write(&self.lights.lights, bytemuck::cast_slice(&lights));
         write(&self.lights.masks, bytemuck::cast_slice(&clusters.masks));
@@ -504,17 +543,31 @@ impl Renderer {
             }
         }
         self.cascades = cascades(&scene.camera, aspect, &scene.sun, &casters);
-        for (index, view) in self.cascades.iter().flatten().enumerate() {
+        let views = self.cascades.iter().flatten().zip(0..);
+        let local_views = self.local_shadows.iter().zip(CASCADES..);
+        for (view, index) in views.chain(local_views) {
             gpu.queue.write_buffer(
                 &self.shadow_views,
                 (index * SHADOW_VIEW_STRIDE) as u64,
                 bytemuck::bytes_of(&view.view_projection),
             );
         }
-        let globals = Globals::new(scene, size, &clusters, self.cascades.as_ref());
+        let globals = Globals::new(
+            scene,
+            size,
+            &clusters,
+            self.cascades.as_ref(),
+            &self.local_shadows,
+        );
         gpu.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
-        if instances.len() > self.instances.capacity {
+        let has_new_maps = self.shadow_maps.prepare(
+            &gpu.device,
+            self.cascades.is_some(),
+            !self.local_shadows.is_empty(),
+        );
+        let needed = instances.len().max(1);
+        if has_new_maps || needed > self.instances.capacity {
             self.instances = InstanceBuffer::new(
                 &gpu.device,
                 &self.layouts,
@@ -525,7 +578,10 @@ impl Renderer {
                     &self.shadow_maps,
                 ),
                 &self.shadow_views,
-                instances.len().next_power_of_two().min(self.max_instances),
+                needed
+                    .max(self.instances.capacity)
+                    .next_power_of_two()
+                    .min(self.max_instances),
             );
         }
         gpu.queue
@@ -576,11 +632,9 @@ impl Renderer {
         pass.draw(0..3, 0..1);
     }
 
-    /// Draws what blocks the light of the shadow map at `index`.
-    fn draw_shadows(&self, pass: &mut wgpu::RenderPass<'_>, index: usize) {
-        let Some(view) = self.cascades.as_ref().and_then(|views| views.get(index)) else {
-            return;
-        };
+    /// Draws what blocks the light of a shadow map, whose matrix is at `index` of
+    /// the buffer.
+    fn draw_shadows(&self, pass: &mut wgpu::RenderPass<'_>, view: &ShadowView, index: usize) {
         let offset = (index * SHADOW_VIEW_STRIDE) as u32;
         pass.set_bind_group(0, &self.instances.shadow_bind_group, &[offset]);
         for (draw, instance) in self.draws.iter().zip(0..) {
@@ -641,6 +695,7 @@ fn fixed_inputs<'a>(
     shadow_maps: &'a ShadowMaps,
 ) -> Vec<wgpu::BindGroupEntry<'a>> {
     let [sky, brdf, sampler] = environment.resources();
+    let [sun_shadows, local_shadows] = shadow_maps.views();
     [
         (0, globals.as_entire_binding()),
         (2, lights.lights.as_entire_binding()),
@@ -648,7 +703,8 @@ fn fixed_inputs<'a>(
         (4, sky),
         (5, brdf),
         (6, sampler),
-        (7, wgpu::BindingResource::TextureView(&shadow_maps.sun)),
+        (7, wgpu::BindingResource::TextureView(sun_shadows)),
+        (8, wgpu::BindingResource::TextureView(local_shadows)),
         (9, wgpu::BindingResource::Sampler(&shadow_maps.sampler)),
     ]
     .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
@@ -1015,6 +1071,13 @@ mod tests {
                 transform: Mat4::IDENTITY,
                 material: Default::default(),
             }],
+            lights: vec![crate::Light {
+                position: Vec3::Y * 3.0,
+                color: Vec3::ONE,
+                range: 10.0,
+                kind: crate::LightKind::Point,
+                shadows: true,
+            }],
             ..Default::default()
         };
         for (gpu, can_measure) in [
@@ -1037,8 +1100,14 @@ mod tests {
             // The number of passes changes from one frame to the next.
             for (view, names) in [
                 (View::Triangle, &["triangle"][..]),
-                (View::Scene(&scene), &["sun shadows", "scene", "tonemap"]),
-                (View::Scene(&scene), &["sun shadows", "scene", "tonemap"]),
+                (
+                    View::Scene(&scene),
+                    &["sun shadows", "local shadows", "scene", "tonemap"],
+                ),
+                (
+                    View::Scene(&scene),
+                    &["sun shadows", "local shadows", "scene", "tonemap"],
+                ),
                 (View::Triangle, &["triangle"]),
             ] {
                 let frame = target.profile(gpu, &mut renderer, view).unwrap();
@@ -1054,6 +1123,9 @@ mod tests {
                     assert!(total < Duration::from_secs(1), "{frame:?}");
                 }
             }
+            assert!(picture(&mut renderer) == expected);
+            // After a failed frame, everything it may have broken is made again.
+            renderer.discard_frame();
             assert!(picture(&mut renderer) == expected);
         }
     }

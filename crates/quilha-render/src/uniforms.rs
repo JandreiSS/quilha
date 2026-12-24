@@ -6,7 +6,7 @@ use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 
 use crate::clusters::{Clusters, GRID};
 use crate::environment::irradiance;
-use crate::shadows::{CASCADES, ShadowView};
+use crate::shadows::{CASCADES, LOCAL_MAPS, ShadowView};
 use crate::{Camera, Light, LightKind, Object, Projection, Scene};
 
 /// Turns normals so that they stay perpendicular under non-uniform scale. The
@@ -61,6 +61,7 @@ pub(crate) struct Globals {
     clusters: Vec4,
     cascade_texels: Vec4,
     sun_shadows: [Mat4; CASCADES],
+    local_shadows: [Mat4; LOCAL_MAPS],
 }
 
 impl Globals {
@@ -69,6 +70,7 @@ impl Globals {
         size: (u32, u32),
         clusters: &Clusters,
         cascades: Option<&[ShadowView; CASCADES]>,
+        local_shadows: &[ShadowView],
     ) -> Self {
         let size = Vec2::new(size.0 as f32, size.1 as f32);
         let aspect = size.x / size.y;
@@ -111,6 +113,11 @@ impl Globals {
             }),
             sun_shadows: cascades.map_or([Mat4::ZERO; CASCADES], |views| {
                 views.map(|view| view.view_projection)
+            }),
+            local_shadows: std::array::from_fn(|index| {
+                local_shadows
+                    .get(index)
+                    .map_or(Mat4::ZERO, |view| view.view_projection)
             }),
         }
     }
@@ -159,13 +166,18 @@ pub(crate) struct GpuLight {
     position: Vec3,
     range: f32,
     color: Vec3,
-    cone_scale: f32,
+    shadow_layer: i32,
     direction: Vec3,
+    shadow_texel: f32,
+    cone_scale: f32,
     cone_offset: f32,
+    is_point: u32,
+    padding: u32,
 }
 
 impl GpuLight {
-    pub fn new(light: &Light) -> Self {
+    /// `shadow` is the first of its maps, with meters per texel at one meter.
+    pub fn new(light: &Light, shadow: Option<(usize, f32)>) -> Self {
         let (direction, cone_scale, cone_offset) = match light.kind {
             // The same strength at any angle.
             LightKind::Point => (Vec3::ZERO, 0.0, 1.0),
@@ -183,9 +195,13 @@ impl GpuLight {
             position: light.position,
             range: light.range,
             color: light.color.max(Vec3::ZERO),
-            cone_scale,
+            shadow_layer: shadow.map_or(-1, |(layer, _)| layer as i32),
             direction,
+            shadow_texel: shadow.map_or(0.0, |(_, texel)| texel),
+            cone_scale,
             cone_offset,
+            is_point: u32::from(light.kind == LightKind::Point),
+            padding: 0,
         }
     }
 }

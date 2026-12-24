@@ -24,6 +24,8 @@ struct Globals {
     cascade_texels: vec4f,
     // From the world to the clip space of each.
     sun_shadows: array<mat4x4f, 4>,
+    // And of each map of the lamps.
+    local_shadows: array<mat4x4f, 16>,
 }
 
 struct Instance {

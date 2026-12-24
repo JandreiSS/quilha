@@ -58,6 +58,11 @@ impl Layouts {
                 },
             )
         };
+        let shadow_maps = wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Depth,
+            view_dimension: wgpu::TextureViewDimension::D2Array,
+            multisampled: false,
+        };
         let scene = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("scene"),
             entries: &[
@@ -75,14 +80,8 @@ impl Layouts {
                     6,
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 ),
-                fragment(
-                    7,
-                    wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                ),
+                fragment(7, shadow_maps),
+                fragment(8, shadow_maps),
                 fragment(
                     9,
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),

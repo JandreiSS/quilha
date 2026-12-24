@@ -137,11 +137,12 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     let mirrored = reflect(-to_camera, normal);
     var lit = emissive + diffuse * sky_irradiance(normal) + specular * sky_light(mirrored, roughness);
 
-    let point = Surface(normal, to_camera, n_v, alpha, f0, f90, bounces, diffuse);
+    let mesh_normal = normalize(in.normal);
+    let own_normal = select(-mesh_normal, mesh_normal, front);
+    let point = Surface(normal, own_normal, to_camera, n_v, alpha, f0, f90, bounces, diffuse);
     let sun = globals.sun_color.rgb * respond(point, globals.to_sun.xyz);
     if any(sun > vec3f(0.0)) {
-        let own_normal = normalize(in.normal);
-        lit += sun * sun_shadow(in.world, select(-own_normal, own_normal, front));
+        lit += sun * sun_shadow(in.world, own_normal);
     }
     lit += lamp_light(point, in.world, in.position.xy);
 

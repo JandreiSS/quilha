@@ -1,28 +1,34 @@
 //! What each light sees when it draws its shadow maps.
 
-use glam::camera::rh::proj::directx::orthographic;
+use glam::camera::rh::proj::directx::{orthographic, perspective};
 use glam::camera::rh::view::look_to_mat4;
 use glam::{Mat4, Vec3};
 
 use crate::bounds::Aabb;
 use crate::pipelines::DEPTH_FORMAT;
-use crate::{Camera, Projection, Sun};
+use crate::{Camera, Light, LightKind, Projection, Sun};
 
 /// Maps of the sun. Each covers more than the one before, with less detail.
 /// This and the size must match `shadows.wgsl`.
 pub(crate) const CASCADES: usize = 4;
 const SUN_MAP_SIZE: u32 = 2048;
+/// Maps shared by the lamps: 1 for a spot, 6 for a point light. This and the
+/// size must match `common.wgsl` and `shadows.wgsl`.
+pub(crate) const LOCAL_MAPS: usize = 16;
+const LOCAL_MAP_SIZE: u32 = 1024;
 /// Texels around what a cascade must cover: the reach of the filter, one for
 /// the position that jumps between texels and the offset of the shader.
 const MARGIN: f32 = 7.0;
 /// 1 makes each cascade grow by the same factor, best for what is close; 0 by
 /// the same distance.
 const LOGARITHMIC: f32 = 0.8;
+/// Part of the range of a lamp in which nothing casts shadows.
+const NEAREST_CASTER: f32 = 1e-3;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ShadowView {
     pub view_projection: Mat4,
-    /// Meters per texel.
+    /// Meters per texel. For a lamp, at one meter from it.
     pub texel: f32,
 }
 
@@ -103,23 +109,78 @@ pub(crate) fn cascades(
     }))
 }
 
-/// The textures the lights draw to, and how shaders read them.
-pub(crate) struct ShadowMaps {
-    /// Every cascade, for shaders.
-    pub sun: wgpu::TextureView,
-    /// One by one, to be drawn.
-    pub sun_layers: [wgpu::TextureView; CASCADES],
-    pub sampler: wgpu::Sampler,
+/// The maps of a lamp with finite values. Those of a point light are the faces
+/// of a cube, in the order of `cube_face` in `shadows.wgsl`.
+pub(crate) fn local_views(light: &Light) -> Vec<ShadowView> {
+    let view = |direction: Vec3, slope: f32| {
+        let up = if direction.y.abs() > 0.99 {
+            Vec3::Z
+        } else {
+            Vec3::Y
+        };
+        let size = LOCAL_MAP_SIZE as f32;
+        // Wider, so the filter always reads from the same map.
+        let slope = slope * size / (size - 2.0 * MARGIN);
+        // Swapping near and far reverses the depth.
+        let projection = perspective(
+            2.0 * slope.atan(),
+            1.0,
+            light.range,
+            light.range * NEAREST_CASTER,
+        );
+        ShadowView {
+            view_projection: projection * look_to_mat4(light.position, direction, up),
+            texel: 2.0 * slope / size,
+        }
+    };
+    match light.kind {
+        LightKind::Point => [
+            Vec3::X,
+            Vec3::NEG_X,
+            Vec3::Y,
+            Vec3::NEG_Y,
+            Vec3::Z,
+            Vec3::NEG_Z,
+        ]
+        .map(|direction| view(direction, 1.0))
+        .to_vec(),
+        LightKind::Spot {
+            direction,
+            outer_angle,
+            ..
+        } => {
+            // A flat map cannot cover half a turn: past this, there is no shadow.
+            let angle = outer_angle.clamp(0.01, 85_f32.to_radians());
+            vec![view(direction.normalize_or(Vec3::NEG_Y), angle.tan())]
+        }
+    }
 }
 
-impl ShadowMaps {
-    pub fn new(device: &wgpu::Device) -> Self {
-        let sun = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("sun shadows"),
+/// The textures the lights draw to, and how shaders read them. They take 64 MB
+/// each, so they are only made for scenes with shadows.
+pub(crate) struct ShadowMaps {
+    pub sun: Option<MapArray>,
+    pub local: Option<MapArray>,
+    pub sampler: wgpu::Sampler,
+    /// Stands for the ones that do not exist, which shaders never read.
+    empty: MapArray,
+}
+
+pub(crate) struct MapArray {
+    /// Every map, for shaders.
+    pub all: wgpu::TextureView,
+    /// One by one, to be drawn.
+    pub layers: Vec<wgpu::TextureView>,
+}
+
+impl MapArray {
+    fn new(device: &wgpu::Device, label: &str, size: u32, layers: u32) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
             size: wgpu::Extent3d {
-                width: SUN_MAP_SIZE,
-                height: SUN_MAP_SIZE,
-                depth_or_array_layers: CASCADES as u32,
+                width: size,
+                height: size,
+                depth_or_array_layers: layers,
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -128,19 +189,30 @@ impl ShadowMaps {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
+        let layer = |layer| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: layer,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        };
         Self {
-            sun: sun.create_view(&wgpu::TextureViewDescriptor {
+            all: texture.create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2Array),
                 ..Default::default()
             }),
-            sun_layers: std::array::from_fn(|layer| {
-                sun.create_view(&wgpu::TextureViewDescriptor {
-                    dimension: Some(wgpu::TextureViewDimension::D2),
-                    base_array_layer: layer as u32,
-                    array_layer_count: Some(1),
-                    ..Default::default()
-                })
-            }),
+            layers: (0..layers).map(layer).collect(),
+        }
+    }
+}
+
+impl ShadowMaps {
+    pub fn new(device: &wgpu::Device) -> Self {
+        Self {
+            sun: None,
+            local: None,
+            empty: MapArray::new(device, "no shadows", 1, 1),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("shadows"),
                 mag_filter: wgpu::FilterMode::Linear,
@@ -150,6 +222,39 @@ impl ShadowMaps {
                 ..Default::default()
             }),
         }
+    }
+
+    /// Makes the maps that are needed and do not exist. Returns whether it made
+    /// any, which changes [`ShadowMaps::views`].
+    pub fn prepare(&mut self, device: &wgpu::Device, sun: bool, local: bool) -> bool {
+        let mut is_new = false;
+        if sun && self.sun.is_none() {
+            let layers = CASCADES as u32;
+            self.sun = Some(MapArray::new(device, "sun shadows", SUN_MAP_SIZE, layers));
+            is_new = true;
+        }
+        if local && self.local.is_none() {
+            let layers = LOCAL_MAPS as u32;
+            self.local = Some(MapArray::new(
+                device,
+                "local shadows",
+                LOCAL_MAP_SIZE,
+                layers,
+            ));
+            is_new = true;
+        }
+        is_new
+    }
+
+    /// Makes the maps again when needed.
+    pub fn forget(&mut self) {
+        self.sun = None;
+        self.local = None;
+    }
+
+    /// Those of the sun and of the lamps, for shaders.
+    pub fn views(&self) -> [&wgpu::TextureView; 2] {
+        [&self.sun, &self.local].map(|maps| &maps.as_ref().unwrap_or(&self.empty).all)
     }
 }
 
@@ -340,5 +445,82 @@ mod tests {
         };
         let views = cascades(&camera, ASPECT, &endless, &CASTERS).unwrap();
         assert!(views.iter().all(|view| view.view_projection.is_finite()));
+    }
+
+    fn lamp(kind: LightKind) -> Light {
+        Light {
+            position: Vec3::new(1.0, 2.0, -3.0),
+            color: Vec3::ONE,
+            range: 8.0,
+            kind,
+            shadows: true,
+        }
+    }
+
+    /// Whether the filter around a point reads only from this map.
+    fn holds(view: &ShadowView, point: Vec3) -> bool {
+        let clip = view.view_projection * point.extend(1.0);
+        let place = clip.truncate() / clip.w;
+        let edge = 1.0 - 2.0 * (MARGIN - 0.1) / LOCAL_MAP_SIZE as f32;
+        clip.w > 0.0 && place.x.abs().max(place.y.abs()) <= edge && (0.0..=1.0).contains(&place.z)
+    }
+
+    #[test]
+    fn six_maps_surround_a_point_light() {
+        let light = lamp(LightKind::Point);
+        let views = local_views(&light);
+        assert_eq!(views.len(), 6);
+        for x in -4..=4 {
+            for y in -4..=4 {
+                for z in -4..=4 {
+                    let direction = Vec3::new(x as f32, y as f32, z as f32);
+                    let size = direction.abs();
+                    let largest = size.max_element();
+                    if largest == 0.0 {
+                        continue;
+                    }
+                    // Any of the faces a shader may pick on an edge.
+                    for axis in (0..3).filter(|&axis| size[axis] == largest) {
+                        let face = axis * 2 + usize::from(direction[axis] < 0.0);
+                        for distance in [0.02, 1.0, 7.9] {
+                            let point = light.position + direction.normalize() * distance;
+                            assert!(holds(&views[face], point), "{direction} {distance}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_map_covers_the_cone_of_a_spot() {
+        for direction in [Vec3::NEG_Y, Vec3::new(0.4, -1.0, 2.0), Vec3::X] {
+            for outer_angle in [0.02_f32, 0.6, 1.4] {
+                let light = lamp(LightKind::Spot {
+                    direction,
+                    inner_angle: 0.01,
+                    outer_angle,
+                });
+                let views = local_views(&light);
+                assert_eq!(views.len(), 1);
+                let axis = direction.normalize();
+                let side = axis.any_orthonormal_vector();
+                for turn in 0..16 {
+                    let side = glam::Quat::from_axis_angle(axis, turn as f32 * 0.4) * side;
+                    let edge = axis * outer_angle.cos() + side * outer_angle.sin();
+                    assert!(holds(&views[0], light.position + edge * 7.9));
+                    assert!(holds(&views[0], light.position + axis * 0.02));
+                }
+            }
+        }
+        // Too wide or without direction: still something finite.
+        for (direction, outer_angle) in [(Vec3::X, 3.0), (Vec3::ZERO, 0.0)] {
+            let views = local_views(&lamp(LightKind::Spot {
+                direction,
+                inner_angle: 0.0,
+                outer_angle,
+            }));
+            assert!(views[0].view_projection.is_finite());
+        }
     }
 }

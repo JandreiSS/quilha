@@ -166,7 +166,9 @@ pub struct Light {
     /// Meters at which the light has faded to nothing.
     pub range: f32,
     pub kind: LightKind,
-    /// No effect yet: only the sun casts shadows.
+    /// A spot takes 1 shadow map and a point light 6, out of 16 for the lights
+    /// in view. Those that come after, in the order of the scene, shine without
+    /// shadows.
     pub shadows: bool,
 }
 
