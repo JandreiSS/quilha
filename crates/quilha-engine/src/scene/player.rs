@@ -4,11 +4,12 @@
 use std::collections::HashMap;
 
 use bevy_ecs::entity::Entity;
+use bevy_ecs::query::With;
 use bevy_ecs::world::World;
 use glam::Vec3;
 use quilha_render::{self as render, View};
 
-use super::world::active_camera;
+use super::world::{FallbackCamera, active_camera};
 use super::{Camera, EntityRecord, Transform, extract, spawn};
 use crate::{App, FlyCamera, Input};
 
@@ -35,6 +36,10 @@ impl SceneApp {
     }
 
     /// Changes show in [`App::view`] after the next update.
+    ///
+    /// Each update ends with [`World::clear_trackers`], so between updates
+    /// `Changed`, `Added` and removal queries report what happened since the
+    /// last one.
     pub fn world_mut(&mut self) -> &mut World {
         &mut self.world
     }
@@ -53,8 +58,16 @@ impl SceneApp {
                 position: render::Camera::default().position.to_array(),
                 ..Default::default()
             };
-            self.world.spawn((Camera::default(), transform)).id()
+            let fallback = (Camera::default(), transform, FallbackCamera);
+            self.world.spawn(fallback).id()
         });
+        if self.world.get::<FallbackCamera>(camera).is_none() {
+            let mut fallbacks = self.world.query_filtered::<Entity, With<FallbackCamera>>();
+            let fallbacks: Vec<Entity> = fallbacks.iter(&self.world).collect();
+            for fallback in fallbacks {
+                self.world.despawn(fallback);
+            }
+        }
         let Some(mut transform) = self.world.get_mut::<Transform>(camera) else {
             return;
         };
@@ -88,6 +101,7 @@ impl App for SceneApp {
     fn update(&mut self, input: &Input, dt: f32) {
         self.fly_camera(input, dt);
         self.scene = extract(&mut self.world);
+        self.world.clear_trackers();
     }
 
     fn view(&self) -> View<'_> {
@@ -97,6 +111,7 @@ impl App for SceneApp {
 
 #[cfg(test)]
 mod tests {
+    use bevy_ecs::query::Changed;
     use winit::event::ElementState;
     use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -151,7 +166,7 @@ mod tests {
             [-90.0, 30.0, 0.0],
             [90.0, -0.0, 0.0],
             [-15.387351, 26.565052, 0.0],
-            [120.0, 400.0, 0.0],
+            [89.999, 400.0, 0.0],
         ];
         for rotation in rotations {
             let mut app = app([-0.0, 0.1, 1e-7], rotation);
@@ -221,6 +236,74 @@ mod tests {
         assert_eq!(scene(&app).camera.position, start + Vec3::Y * 4.0);
         let mut cameras = app.world_mut().query::<&Camera>();
         assert_eq!(cameras.iter(app.world_mut()).count(), 1);
+    }
+
+    #[test]
+    fn a_camera_spawned_later_replaces_the_fallback() {
+        let mut app = SceneApp::new("Test", &[]);
+        app.update(&Input::default(), 0.016);
+        let transform = Transform {
+            position: [0.0, 7.0, 0.0],
+            ..Default::default()
+        };
+        let real = app.world_mut().spawn((Camera::default(), transform)).id();
+        app.update(&holding(KeyCode::KeyE), 0.5);
+        assert_eq!(scene(&app).camera.position, Vec3::new(0.0, 9.0, 0.0));
+        let mut cameras = app.world_mut().query_filtered::<Entity, With<Camera>>();
+        let cameras: Vec<_> = cameras.iter(app.world_mut()).collect();
+        assert_eq!(cameras, [real]);
+    }
+
+    #[test]
+    fn the_camera_that_flies_is_the_one_looked_through() {
+        let camera = || ComponentData::Camera(Camera::default());
+        // "first" comes first in the hierarchy, though spawned after "second".
+        let mut app = SceneApp::new(
+            "Test",
+            &[
+                record("rig", None, Vec::new()),
+                record(
+                    "second",
+                    None,
+                    vec![placed([5.0, 0.0, 0.0], [0.0; 3]), camera()],
+                ),
+                record(
+                    "first",
+                    Some("rig"),
+                    vec![placed([1.0, 0.0, 0.0], [0.0; 3]), camera()],
+                ),
+            ],
+        );
+        app.update(&holding(KeyCode::KeyE), 0.5);
+        assert_eq!(scene(&app).camera.position, Vec3::new(1.0, 2.0, 0.0));
+        let second = app.entity("second").unwrap();
+        let untouched = app.world_mut().get::<Transform>(second).unwrap();
+        assert_eq!(untouched.position, [5.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn each_update_forgets_what_happened_before_it() {
+        let mut app = app([0.0; 3], [0.0; 3]);
+        for _ in 0..10 {
+            let entity = app.world_mut().spawn(Transform::default()).id();
+            app.world_mut().despawn(entity);
+            app.update(&Input::default(), 0.016);
+        }
+        // Bevy keeps removals for one more update.
+        let removals = app.world_mut().removed_components().iter();
+        let removals: usize = removals.map(|(_, log)| log.len()).sum();
+        assert_eq!(removals, 1);
+
+        let camera = app.entity("camera").unwrap();
+        let mut changed = app
+            .world_mut()
+            .query_filtered::<Entity, Changed<Transform>>();
+        assert_eq!(changed.iter(app.world_mut()).count(), 0);
+        app.world_mut()
+            .get_mut::<Transform>(camera)
+            .unwrap()
+            .position = [1.0; 3];
+        assert_eq!(changed.iter(app.world_mut()).next(), Some(camera));
     }
 
     #[test]

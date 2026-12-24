@@ -1,6 +1,7 @@
 //! What can be wrong with a scene or a command, and how it is reported.
 
 use std::fmt;
+use std::mem;
 use std::path::PathBuf;
 
 use thiserror::Error;
@@ -95,10 +96,21 @@ pub enum Problem {
         min: f32,
         max: f32,
     },
-    #[error("Sun.direction is zero. Point it the way the light travels, such as (0, -1, 0)")]
-    ZeroDirection,
+    #[error(
+        "Sun.direction cannot be normalized: it is zero, too small or too large. Point it the way the light travels, such as (0, -1, 0)"
+    )]
+    BadDirection,
     #[error("a camera cannot have roll. Set the third value of Transform.rotation to 0")]
     CameraRoll,
+    #[error(
+        "the camera pitch is {pitch} degrees. Set the first value of Transform.rotation from -90 to 90"
+    )]
+    CameraPitch { pitch: f32 },
+    /// A command of a list with its parentheses missing or left over.
+    #[error("wrong form of command. Write {form}")]
+    WrongForm { form: &'static str },
+    #[error("the text is nested too deeply. Remove the extra brackets or parentheses")]
+    TooDeep,
     #[error(
         "no entity has the id \"{id}\".{}",
         or_else(suggestion, "List the ids with `quilha inspect`")
@@ -113,12 +125,16 @@ pub enum Problem {
     NothingToUndo,
     #[error("there is nothing to redo. Use Redo only right after Undo")]
     NothingToRedo,
-    #[error("there are unsaved changes. Save them first, or add discard_changes: true to Load")]
+    #[error(
+        "there are unsaved changes. Add discard_changes: true to Load to drop them, or Save them before loading (Save must be last in a list of commands, so load in another one)"
+    )]
     UnsavedChanges,
     #[error("there is no file to save to. Give one, as in Save(path: \"scene.ron\")")]
     NoPath,
     #[error("the path is not a .ron file. Use a file name ending in .ron")]
     NotRon,
+    #[error("a file name cannot contain ':'. Choose a name without it")]
+    ColonInName,
     #[error("Save is not the last command of the list. Move it to the end")]
     SaveNotLast,
     /// `action` is a verb, such as "read" or "write".
@@ -131,33 +147,62 @@ pub enum Problem {
     },
 }
 
-/// The known name that `name` most likely meant.
+/// The known name that `name` most likely meant. Short names allow fewer
+/// typos: at most a third of the longer one.
 pub(crate) fn did_you_mean<'a>(
     name: &str,
     known: impl IntoIterator<Item = &'a str>,
 ) -> Option<&'a str> {
+    let name: Vec<char> = name.chars().collect();
     known
         .into_iter()
-        .map(|candidate| (edit_distance(name, candidate), candidate))
-        .filter(|&(distance, _)| distance <= MAX_TYPO)
+        .filter_map(|candidate| {
+            let length = candidate.chars().count();
+            let max = MAX_TYPO.min(name.len().max(length) / 3);
+            // Checked first: the distance is at least the difference in length.
+            if name.len().abs_diff(length) > max {
+                return None;
+            }
+            let other: Vec<char> = candidate.chars().collect();
+            Some((edit_distance(&name, &other, max)?, candidate))
+        })
         .min_by_key(|&(distance, _)| distance)
         .map(|(_, candidate)| candidate)
 }
 
-/// Levenshtein distance, one row at a time.
-fn edit_distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, a) in a.chars().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, &b) in b.iter().enumerate() {
-            let substitution = diagonal + usize::from(a != b);
-            diagonal = row[j + 1];
-            row[j + 1] = substitution.min(row[j] + 1).min(diagonal + 1);
+/// Levenshtein distance where swapping two neighbors is one edit, or `None`
+/// above `max`. Only the cells within `max` of the diagonal are computed.
+fn edit_distance(a: &[char], b: &[char], max: usize) -> Option<usize> {
+    let over = max + 1;
+    let mut before = vec![over; b.len() + 1];
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    let mut row = before.clone();
+    for i in 1..=a.len() {
+        let from = i.saturating_sub(max).max(1);
+        let to = b.len().min(i + max);
+        row[from - 1] = if from == 1 { i } else { over };
+        let mut lowest = row[from - 1];
+        for j in from..=to {
+            let mut cost = (previous[j - 1] + usize::from(a[i - 1] != b[j - 1]))
+                .min(previous[j] + 1)
+                .min(row[j - 1] + 1);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                cost = cost.min(before[j - 2] + 1);
+            }
+            row[j] = cost;
+            lowest = lowest.min(cost);
         }
+        if let Some(beyond) = row.get_mut(to + 1) {
+            *beyond = over;
+        }
+        if lowest > max {
+            return None;
+        }
+        // `row` becomes `previous`, and the oldest one is reused.
+        mem::swap(&mut before, &mut previous);
+        mem::swap(&mut previous, &mut row);
     }
-    row[b.len()]
+    Some(previous[b.len()]).filter(|&distance| distance <= max)
 }
 
 fn suggest(name: &str, known: &[&str]) -> String {
@@ -367,5 +412,57 @@ mod tests {
         assert_eq!(did_you_mean("rougness", known()), Some("roughness"));
         assert_eq!(did_you_mean("gird", known()), Some("grid"));
         assert_eq!(did_you_mean("shininess", known()), None);
+    }
+
+    #[test]
+    fn short_names_allow_fewer_typos() {
+        let one = |name, known| did_you_mean(name, [known]);
+        assert_eq!(one("lmap", "lamp"), Some("lamp"));
+        assert_eq!(one("abcdef", "abdcfe"), Some("abdcfe"));
+        assert_eq!(one("abc", "abd"), Some("abd"));
+        assert_eq!(one("", "aa"), None);
+        assert_eq!(one("x", "a"), None);
+        assert_eq!(one("abcde", "abxye"), None);
+        assert_eq!(one("abcdefgh", "abcdef"), Some("abcdef"));
+        assert_eq!(one("abcdefghi", "abcdef"), None);
+    }
+
+    #[test]
+    fn the_banded_distance_matches_the_full_one() {
+        fn full(a: &[char], b: &[char]) -> usize {
+            let mut table = vec![vec![0; b.len() + 1]; a.len() + 1];
+            for i in 0..=a.len() {
+                for j in 0..=b.len() {
+                    table[i][j] = if i == 0 || j == 0 {
+                        i + j
+                    } else {
+                        let mut cost = (table[i - 1][j - 1] + usize::from(a[i - 1] != b[j - 1]))
+                            .min(table[i - 1][j] + 1)
+                            .min(table[i][j - 1] + 1);
+                        if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                            cost = cost.min(table[i - 2][j - 2] + 1);
+                        }
+                        cost
+                    };
+                }
+            }
+            table[a.len()][b.len()]
+        }
+        // Every word of up to five letters out of two.
+        let words: Vec<Vec<char>> = (1..64_u32)
+            .map(|bits| {
+                (0..bits.ilog2())
+                    .map(|at| if bits >> at & 1 == 1 { 'b' } else { 'a' })
+                    .collect()
+            })
+            .collect();
+        for a in &words {
+            for b in &words {
+                for max in 0..=MAX_TYPO {
+                    let expected = Some(full(a, b)).filter(|&distance| distance <= max);
+                    assert_eq!(edit_distance(a, b, max), expected, "{a:?} {b:?} {max}");
+                }
+            }
+        }
     }
 }

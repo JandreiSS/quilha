@@ -35,7 +35,14 @@ pub fn apply(path: &Path) -> Result<(), CliError> {
         source,
     })?;
     let mut document = Document::new();
-    let outcomes = document.apply_all(parse_commands(&text, path)?)?;
+    let list = parse_commands(&text, path)?;
+    let outcomes = document
+        .apply_all(list.commands)
+        .map_err(|error| CliError::Batch {
+            file: path.to_owned(),
+            line: list.lines[error.index],
+            error,
+        })?;
     if document.is_modified() {
         tracing::warn!("the changes were not saved: add Save as the last command");
     }

@@ -6,7 +6,7 @@ use ron::value::RawValue;
 use serde::{Deserialize, Serialize};
 
 use super::format::Source;
-use super::{ComponentData, ComponentKind, SceneErrors};
+use super::{ComponentData, ComponentKind, Problem, SceneErrors};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -90,11 +90,20 @@ pub struct Outcome {
     pub path: Option<PathBuf>,
 }
 
+/// The commands of a file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommandList {
+    pub commands: Vec<Command>,
+    /// The line of each command, from 1.
+    pub lines: Vec<usize>,
+}
+
 /// Reads a RON list of commands, reporting every command that is wrong.
-pub fn parse_commands(text: &str, origin: &Path) -> Result<Vec<Command>, SceneErrors> {
+pub fn parse_commands(text: &str, origin: &Path) -> Result<CommandList, SceneErrors> {
     let source = Source::new(text, origin);
     let pieces: Vec<&RawValue> = source.decode(source.text, "command list", None)?;
     let mut commands = Vec::new();
+    let mut lines = Vec::new();
     let mut errors = Vec::new();
     for piece in pieces {
         let piece = piece.trim().get_ron();
@@ -103,15 +112,47 @@ pub fn parse_commands(text: &str, origin: &Path) -> Result<Vec<Command>, SceneEr
             .next()
             .unwrap_or_default();
         match source.decode(piece, name, None) {
-            Ok(command) => commands.push(command),
-            Err(error) => errors.extend(error.0),
+            Ok(command) => {
+                commands.push(command);
+                lines.push(source.position(piece).0);
+            }
+            Err(error) => match wrong_form(name, &piece[name.len()..]) {
+                Some(form) => {
+                    errors.push(source.error(piece, None, Problem::WrongForm { form }));
+                }
+                None => errors.extend(error.0),
+            },
         }
     }
     if errors.is_empty() {
-        Ok(commands)
+        Ok(CommandList { commands, lines })
     } else {
         Err(SceneErrors(errors))
     }
+}
+
+/// How to write a command whose parentheses are missing or left over, which
+/// ron does not explain. `rest` is what follows the name.
+fn wrong_form(name: &str, rest: &str) -> Option<&'static str> {
+    let form = match name {
+        "Create" => r#"Create(name: "Lamp")"#,
+        "Delete" => r#"Delete(entity: "lamp")"#,
+        "Rename" => r#"Rename(entity: "lamp", name: "Lamp")"#,
+        "Reparent" => r#"Reparent(entity: "bulb", parent: "lamp")"#,
+        "SetComponent" => r#"SetComponent(entity: "lamp", component: Shape(Cube))"#,
+        "RemoveComponent" => r#"RemoveComponent(entity: "lamp", component: Shape)"#,
+        "Load" => r#"Load(path: "scene.ron")"#,
+        "Save" => "Save()",
+        "Undo" => "Undo",
+        "Redo" => "Redo",
+        _ => return None,
+    };
+    let wrong = if matches!(name, "Undo" | "Redo") {
+        rest.trim_start().starts_with('(')
+    } else {
+        rest.is_empty()
+    };
+    wrong.then_some(form)
 }
 
 #[cfg(test)]
@@ -120,7 +161,7 @@ mod tests {
     use crate::scene::{Material, Shape, ron_options};
 
     fn parse(text: &str) -> Result<Vec<Command>, SceneErrors> {
-        parse_commands(text, Path::new("c.ron"))
+        parse_commands(text, Path::new("c.ron")).map(|list| list.commands)
     }
 
     fn errors(text: &str) -> String {
@@ -220,6 +261,35 @@ mod tests {
             lines[4],
             r#"c.ron:7:45: unknown component "Shap". Did you mean "Shape"?"#
         );
+    }
+
+    #[test]
+    fn each_command_has_its_line() {
+        let text = "[\n    // A comment.\n    Undo, Redo,\n    /* two\n    lines */ Save(),\n]";
+        let list = parse_commands(text, Path::new("c.ron")).unwrap();
+        assert_eq!(list.lines, [3, 3, 5]);
+    }
+
+    #[test]
+    fn missing_and_extra_parentheses_say_what_to_write() {
+        let found = errors("[\n    Save,\n    Undo(),\n    Redo (),\n    Delete,\n]");
+        assert_eq!(
+            found.lines().collect::<Vec<_>>(),
+            [
+                "c.ron:2:5: wrong form of command. Write Save()",
+                "c.ron:3:5: wrong form of command. Write Undo",
+                "c.ron:4:5: wrong form of command. Write Redo",
+                r#"c.ron:5:5: wrong form of command. Write Delete(entity: "lamp")"#,
+            ]
+        );
+        // The suggested forms are themselves accepted.
+        for name in ["Create", "Delete", "Rename", "Reparent", "SetComponent"]
+            .into_iter()
+            .chain(["RemoveComponent", "Load", "Save", "Undo", "Redo"])
+        {
+            let form = wrong_form(name, if name.ends_with("do") { "()" } else { "" });
+            assert!(parse(&format!("[{}]", form.unwrap())).is_ok(), "{name}");
+        }
     }
 
     #[test]

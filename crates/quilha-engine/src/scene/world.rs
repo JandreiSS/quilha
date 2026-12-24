@@ -18,6 +18,11 @@ use super::{Camera, EntityRecord, Material, Shape, Sky, Sun, Transform};
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
 pub struct SceneId(pub String);
 
+/// Marks the camera [`SceneApp`](super::SceneApp) adds to a world that has
+/// none, so that it loses to any other.
+#[derive(Component)]
+pub(super) struct FallbackCamera;
+
 /// Adds the entities to `world` and returns them by id.
 pub fn spawn(world: &mut World, entities: &[EntityRecord]) -> HashMap<String, Entity> {
     let mut ids = HashMap::with_capacity(entities.len());
@@ -70,12 +75,23 @@ fn walk(world: &mut World) -> Vec<(Entity, Mat4)> {
     placed
 }
 
-/// The camera [`extract`] looks through: the first one in the hierarchy.
+/// The first camera in the hierarchy, or the fallback if there is no other.
+fn choose_camera(world: &World, placed: &[(Entity, Mat4)]) -> Option<(Entity, Mat4)> {
+    let cameras = || {
+        placed
+            .iter()
+            .copied()
+            .filter(|&(entity, _)| world.get::<Camera>(entity).is_some())
+    };
+    cameras()
+        .find(|&(entity, _)| world.get::<FallbackCamera>(entity).is_none())
+        .or_else(|| cameras().next())
+}
+
+/// The camera [`extract`] looks through.
 pub(crate) fn active_camera(world: &mut World) -> Option<Entity> {
-    walk(world)
-        .into_iter()
-        .map(|(entity, _)| entity)
-        .find(|&entity| world.get::<Camera>(entity).is_some())
+    let placed = walk(world);
+    choose_camera(world, &placed).map(|(entity, _)| entity)
 }
 
 /// What the renderer draws for `world`. A missing camera, sun or sky takes the
@@ -103,9 +119,8 @@ pub fn extract(world: &mut World) -> render::Scene {
             }),
         });
     }
-    if let Some((lens, matrix)) = placed
-        .iter()
-        .find_map(|&(entity, matrix)| Some((world.get::<Camera>(entity)?, matrix)))
+    if let Some((entity, matrix)) = choose_camera(world, &placed)
+        && let Some(lens) = world.get::<Camera>(entity)
     {
         place_camera(&mut scene.camera, lens, matrix);
     }
@@ -248,6 +263,47 @@ pub(super) mod tests {
                 position(object)
             );
         }
+    }
+
+    #[test]
+    fn a_scaled_parent_shears_its_rotated_child() {
+        let parent = Transform {
+            scale: [3.0, 1.0, 1.0],
+            ..Default::default()
+        };
+        let child = Transform {
+            position: [1.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, 45.0],
+            ..Default::default()
+        };
+        let expected = parent.matrix() * child.matrix();
+        let scene = extracted(&[
+            record("parent", None, vec![ComponentData::Transform(parent)]),
+            record(
+                "child",
+                Some("parent"),
+                vec![
+                    ComponentData::Transform(child),
+                    ComponentData::Shape(Shape::Cube),
+                ],
+            ),
+        ]);
+        let actual = scene.objects[0].transform;
+        assert!(actual.abs_diff_eq(expected, 1e-6), "{actual}");
+    }
+
+    #[test]
+    fn a_real_camera_beats_an_earlier_fallback() {
+        let mut world = World::new();
+        let fallback = world.spawn((Camera::default(), FallbackCamera)).id();
+        assert_eq!(active_camera(&mut world), Some(fallback));
+        let lens = Camera {
+            near: 0.5,
+            ..Default::default()
+        };
+        let real = world.spawn(lens).id();
+        assert_eq!(active_camera(&mut world), Some(real));
+        assert_eq!(extract(&mut world).camera.near, 0.5);
     }
 
     #[test]

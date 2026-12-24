@@ -169,8 +169,12 @@ enum CliError {
     Save { path: PathBuf, reason: String },
     #[error(transparent)]
     Scene(#[from] SceneErrors),
-    #[error(transparent)]
-    Batch(#[from] BatchError),
+    #[error("{}:{line}: {error}", file.display())]
+    Batch {
+        file: PathBuf,
+        line: usize,
+        error: BatchError,
+    },
     #[error("could not read {path}: {source}. Check that the file exists and is UTF-8 text")]
     Read { path: PathBuf, source: io::Error },
     #[error("could not write the output: {0}. Check where stdout is redirected to")]

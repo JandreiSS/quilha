@@ -6,6 +6,7 @@ use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ron::error::{Error, SpannedError};
 use ron::ser::PrettyConfig;
@@ -42,14 +43,14 @@ impl<'a> Source<'a> {
     }
 
     /// Line and column, from 1, of a slice of the text. Columns count characters.
-    fn position(&self, piece: &str) -> (usize, usize) {
+    pub fn position(&self, piece: &str) -> (usize, usize) {
         let offset = piece.as_ptr() as usize - self.text.as_ptr() as usize;
         let line = self.line_starts.partition_point(|&start| start <= offset);
         let before = &self.text[self.line_starts[line - 1]..offset];
         (line, before.chars().count() + 1)
     }
 
-    fn error(&self, at: &str, entity: Option<&str>, problem: Problem) -> SceneError {
+    pub fn error(&self, at: &str, entity: Option<&str>, problem: Problem) -> SceneError {
         let (line, column) = self.position(at);
         SceneError {
             file: Some(self.file.to_owned()),
@@ -119,6 +120,8 @@ fn problem(error: Error, owner: &str) -> Problem {
                 known: expected,
             },
         },
+        // ron's text tells how to change its options, which nobody here can.
+        Error::ExceededRecursionLimit => Problem::TooDeep,
         other => Problem::Syntax(other.to_string()),
     }
 }
@@ -131,14 +134,16 @@ fn component_with_fields(fields: &[&str]) -> Option<ComponentKind> {
     })
 }
 
+// The names are what a file may write, and what ron shows in messages.
 #[derive(Deserialize)]
+#[serde(rename = "Scene")]
 struct Header<'a> {
     #[serde(borrow)]
     version: &'a RawValue,
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename = "Scene", deny_unknown_fields)]
 struct RawFile<'a> {
     #[serde(rename = "version")]
     _version: u32,
@@ -147,7 +152,7 @@ struct RawFile<'a> {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename = "Entity", deny_unknown_fields)]
 struct RawEntity<'a> {
     #[serde(borrow)]
     id: &'a RawValue,
@@ -275,23 +280,20 @@ fn locate(
 ) -> SceneError {
     let spot = &spots[issue.entity];
     let mut problem = issue.problem;
-    let component = |kind, nth| {
+    let component = |kind| {
         spot.components
             .iter()
-            .filter(|&&(k, _)| k == kind)
-            .nth(nth)
+            .find(|&&(k, _)| k == kind)
             .map_or(spot.id, |&(_, text)| text)
     };
     let at = match issue.place {
         Place::Id => spot.id,
         Place::Name => spot.name.unwrap_or(spot.id),
         Place::Parent => spot.parent.unwrap_or(spot.id),
-        Place::Component(kind) => {
-            let repeated = matches!(problem, Problem::DuplicateComponent { .. });
-            component(kind, usize::from(repeated))
-        }
+        // `spot.components` is parallel to the record: nothing failed to decode.
+        Place::Component(position) => spot.components[position].1,
         Place::Field(kind, field) => {
-            let text = component(kind, 0);
+            let text = component(kind);
             field_text(text, field).unwrap_or(text)
         }
     };
@@ -395,15 +397,22 @@ pub(crate) fn write(entities: &[EntityRecord]) -> Result<String, ron::Error> {
 }
 
 /// Replaces `path` in one step, so that it is never left half written.
+/// A symbolic link stays, and the file it points to is replaced.
 pub(crate) fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let temporary = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    // Not made from the file name, which may already be as long as allowed.
+    let temporary = target.with_file_name(format!(
+        ".quilha-{}-{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     let mut file = fs::File::create(&temporary)?;
     let written = file
         .write_all(text.as_bytes())
         .and_then(|()| file.sync_all());
     drop(file);
-    let result = written.and_then(|()| fs::rename(&temporary, path));
+    let result = written.and_then(|()| fs::rename(&temporary, &target));
     if result.is_err() {
         // The first error is the one worth reporting.
         let _ = fs::remove_file(&temporary);
@@ -534,10 +543,53 @@ mod tests {
             r#"        (id: "s", components: [Sun(direction: (0.0, 0.0, 0.0))]),
         (id: "c", components: [Camera(), Transform(rotation: (0.0, 0.0, 5.0))]),"#,
             &[
-                r#"t.ron:6:47: entity "s": Sun.direction is zero. Point it the way the light travels, such as (0, -1, 0)"#,
+                r#"t.ron:6:47: entity "s": Sun.direction cannot be normalized: it is zero, too small or too large. Point it the way the light travels, such as (0, -1, 0)"#,
                 r#"t.ron:7:62: entity "c": a camera cannot have roll. Set the third value of Transform.rotation to 0"#,
             ],
         );
+    }
+
+    #[test]
+    fn a_third_repeated_component_has_its_own_line() {
+        check(
+            r#"        (id: "a", components: [
+            Shape(Cube),
+            Shape(Plane),
+            Shape(Sphere),
+        ]),"#,
+            &[
+                r#"t.ron:8:13: entity "a": Shape appears more than once. Keep only one"#,
+                r#"t.ron:9:13: entity "a": Shape appears more than once. Keep only one"#,
+            ],
+        );
+    }
+
+    #[test]
+    fn the_named_form_loads_and_internal_names_do_not_show() {
+        let named = r#"Scene(version: 1, entities: [Entity(id: "a")])"#;
+        assert_eq!(parse(named, Path::new("t.ron")).unwrap()[0].id, "a");
+        for text in [
+            "(entities: [])",
+            "(version: 1)",
+            "(version: 1, entities: [(name: \"a\")])",
+            "Other(version: 1, entities: [])",
+            "(version: 1, entities: [Other(id: \"a\")])",
+            "(version: 1, entities: [3])",
+            "3",
+        ] {
+            let found = errors(text);
+            for internal in ["Header", "Raw"] {
+                assert!(!found.contains(internal), "{text}: {found}");
+            }
+        }
+    }
+
+    #[test]
+    fn deep_nesting_is_explained() {
+        let text = format!("(version: 1, entities: {}", "[".repeat(1000));
+        let found = errors(&text);
+        assert!(found.contains("nested too deeply"), "{found}");
+        assert!(!found.contains("recursion"), "{found}");
     }
 
     #[test]

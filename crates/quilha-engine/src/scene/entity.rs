@@ -1,5 +1,7 @@
 //! An entity as written in a scene, and the rules of its id.
 
+use std::collections::HashSet;
+
 use serde::Serialize;
 
 use super::{ComponentData, ComponentKind};
@@ -62,9 +64,10 @@ pub(crate) fn slug(name: &str) -> String {
 /// An id from `name` that no entity in `taken` uses.
 pub(crate) fn new_id(name: &str, taken: &[EntityRecord]) -> String {
     let base = slug(name);
+    let taken: HashSet<&str> = taken.iter().map(|entity| entity.id.as_str()).collect();
     let mut id = base.clone();
     let mut number = 1;
-    while taken.iter().any(|entity| entity.id == id) {
+    while taken.contains(id.as_str()) {
         number += 1;
         id = format!("{base}-{number}");
     }

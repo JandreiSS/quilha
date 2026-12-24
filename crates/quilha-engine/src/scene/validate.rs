@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use bevy_reflect::NamedField;
+use glam::Vec3;
 
 use super::error::did_you_mean;
 use super::schema::{field_limits, field_values};
@@ -15,7 +16,8 @@ pub(crate) enum Place {
     Id,
     Name,
     Parent,
-    Component(ComponentKind),
+    /// Position in the entity's component list.
+    Component(usize),
     Field(ComponentKind, &'static str),
 }
 
@@ -62,7 +64,10 @@ pub(crate) fn validate(entities: &[EntityRecord]) -> Vec<Issue> {
                 .iter()
                 .any(|c| c.kind() == kind)
             {
-                issue(Place::Component(kind), Problem::DuplicateComponent { kind });
+                issue(
+                    Place::Component(position),
+                    Problem::DuplicateComponent { kind },
+                );
                 continue;
             }
             if matches!(
@@ -72,7 +77,7 @@ pub(crate) fn validate(entities: &[EntityRecord]) -> Vec<Issue> {
                 if let Some(&first) = singletons.get(&kind) {
                     let first = first.to_owned();
                     issue(
-                        Place::Component(kind),
+                        Place::Component(position),
                         Problem::SecondOfKind { kind, first },
                     );
                 } else {
@@ -85,28 +90,40 @@ pub(crate) fn validate(entities: &[EntityRecord]) -> Vec<Issue> {
                 }
             }
             if let ComponentData::Sun(sun) = data
-                && sun.direction == [0.0; 3]
+                && sun.direction.iter().all(|value| value.is_finite())
+                && Vec3::from_array(sun.direction).try_normalize().is_none()
             {
-                issue(Place::Field(kind, "direction"), Problem::ZeroDirection);
+                issue(Place::Field(kind, "direction"), Problem::BadDirection);
             }
         }
 
         if entity.component(ComponentKind::Camera).is_some()
             && let Some(ComponentData::Transform(transform)) =
                 entity.component(ComponentKind::Transform)
-            && transform.rotation[2].is_finite()
-            && transform.rotation[2] != 0.0
         {
+            let [pitch, _, roll] = transform.rotation;
             let place = Place::Field(ComponentKind::Transform, "rotation");
-            issue(place, Problem::CameraRoll);
+            // Non-finite values are already reported.
+            if pitch.is_finite() && !(-90.0..=90.0).contains(&pitch) {
+                issue(place, Problem::CameraPitch { pitch });
+            }
+            if roll.is_finite() && roll != 0.0 {
+                issue(place, Problem::CameraRoll);
+            }
         }
     }
 
+    let tops = tops(entities, &ids);
     for (index, entity) in entities.iter().enumerate() {
         if let Some(parent) = &entity.parent
             && !ids.contains_key(parent.as_str())
         {
-            let known = entities.iter().map(|other| other.id.as_str());
+            // Itself and what is below it would make a cycle.
+            let known = entities
+                .iter()
+                .zip(&tops)
+                .filter(|&(_, &top)| top != index)
+                .map(|(other, _)| other.id.as_str());
             issues.push(Issue {
                 entity: index,
                 place: Place::Parent,
@@ -121,6 +138,32 @@ pub(crate) fn validate(entities: &[EntityRecord]) -> Vec<Issue> {
 
     issues.sort_by_key(|issue| issue.entity);
     issues
+}
+
+/// The highest ancestor of each entity, `usize::MAX` for those in or below a
+/// cycle. Visits every entity once.
+fn tops(entities: &[EntityRecord], ids: &HashMap<&str, usize>) -> Vec<usize> {
+    let mut tops: Vec<Option<usize>> = vec![None; entities.len()];
+    for start in 0..entities.len() {
+        let mut path = Vec::new();
+        let mut index = start;
+        let top = loop {
+            if let Some(top) = tops[index] {
+                break top;
+            }
+            tops[index] = Some(usize::MAX);
+            path.push(index);
+            let parent = entities[index].parent.as_deref();
+            match parent.and_then(|parent| ids.get(parent)) {
+                Some(&parent) => index = parent,
+                None => break index,
+            }
+        };
+        for index in path {
+            tops[index] = Some(top);
+        }
+    }
+    tops.into_iter().flatten().collect()
 }
 
 fn number_problem(kind: ComponentKind, field: &NamedField, value: FieldValue) -> Option<Problem> {
@@ -298,7 +341,7 @@ mod tests {
             direction: [0.0; 3],
             ..Sun::default()
         });
-        assert_eq!(problems(vec![sun]), [Problem::ZeroDirection]);
+        assert_eq!(problems(vec![sun]), [Problem::BadDirection]);
 
         let rolled = ComponentData::Transform(Transform {
             rotation: [0.0, 0.0, 1.0],
@@ -322,6 +365,89 @@ mod tests {
             bad.name = name.to_owned();
             assert_eq!(validate(&[bad])[0].problem, Problem::InvalidName);
         }
+    }
+
+    #[test]
+    fn each_element_of_a_vector_is_checked() {
+        for element in 0..3 {
+            for (value, finite) in [(2.0, true), (f32::NAN, false)] {
+                let mut color = [0.5; 3];
+                color[element] = value;
+                let found = problems(vec![ComponentData::Material(Material {
+                    color,
+                    ..Material::default()
+                })]);
+                match found[..] {
+                    [Problem::OutOfRange { .. }] => assert!(finite, "{element}"),
+                    [Problem::NotFinite { .. }] => assert!(!finite, "{element}"),
+                    _ => panic!("element {element}: {found:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn two_suns_are_refused() {
+        let sun = || vec![ComponentData::Sun(Sun::default())];
+        let found = validate(&[entity("a", sun()), entity("b", sun())]);
+        assert_eq!(found.len(), 1);
+        let kind = ComponentKind::Sun;
+        let first = "a".to_owned();
+        assert_eq!(found[0].problem, Problem::SecondOfKind { kind, first });
+    }
+
+    #[test]
+    fn a_camera_pitches_only_to_the_vertical() {
+        let camera = |pitch: f32| {
+            problems(vec![
+                ComponentData::Transform(Transform {
+                    rotation: [pitch, 0.0, 0.0],
+                    ..Transform::default()
+                }),
+                ComponentData::Camera(Camera::default()),
+            ])
+        };
+        assert_eq!(camera(90.0), []);
+        assert_eq!(camera(-90.0), []);
+        for pitch in [90.001, -90.001, 270.0] {
+            assert_eq!(camera(pitch), [Problem::CameraPitch { pitch }]);
+        }
+        assert!(matches!(camera(f32::NAN)[..], [Problem::NotFinite { .. }]));
+    }
+
+    #[test]
+    fn a_sun_direction_must_be_normalizable() {
+        let sun = |direction| {
+            problems(vec![ComponentData::Sun(Sun {
+                direction,
+                ..Sun::default()
+            })])
+        };
+        assert_eq!(sun([0.0, -1e10, 0.0]), []);
+        for value in [0.0, 1e30, 1e-45] {
+            assert_eq!(sun([0.0, value, 0.0]), [Problem::BadDirection], "{value}");
+        }
+    }
+
+    #[test]
+    fn a_suggested_parent_cannot_make_a_cycle() {
+        let child = |id: &str, parent: &str| EntityRecord {
+            parent: Some(parent.to_owned()),
+            ..entity(id, Vec::new())
+        };
+        let suggestion = |list: &[EntityRecord]| match &validate(list)[0].problem {
+            Problem::MissingParent { suggestion, .. } => suggestion.clone(),
+            other => panic!("{other:?}"),
+        };
+        // Itself, its child and its grandchild are all one edit away.
+        let mut list = vec![
+            child("lamp-2", "lamp-"),
+            child("lamp-3", "lamp-2"),
+            child("lamp-4", "lamp-3"),
+        ];
+        assert_eq!(suggestion(&list), None);
+        list.push(entity("lamp-9", Vec::new()));
+        assert_eq!(suggestion(&list).as_deref(), Some("lamp-9"));
     }
 
     #[test]

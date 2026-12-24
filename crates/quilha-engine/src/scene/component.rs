@@ -71,7 +71,8 @@ impl Default for Camera {
 #[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Sun {
-    /// Direction the light travels, as a vector of any length but zero.
+    /// Direction the light travels. Its length does not matter, but it must be
+    /// possible to normalize it: not zero, tiny or huge.
     pub direction: [f32; 3],
     /// Light intensity in linear RGB.
     #[reflect(@0.0..=1000.0_f32)]

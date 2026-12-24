@@ -164,6 +164,16 @@ impl Document {
     fn save(&mut self, path: Option<PathBuf>) -> Result<PathBuf, SceneErrors> {
         let path = path.or_else(|| self.path.clone()).ok_or(Problem::NoPath)?;
         require_ron(&path)?;
+        // On Windows it names a hidden stream of another file.
+        if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().contains(':'))
+        {
+            return Err(SceneErrors(vec![SceneError {
+                file: Some(path),
+                ..Problem::ColonInName.into()
+            }]));
+        }
         let text = self.to_ron()?;
         write_atomic(&path, &text).map_err(|error| io_error(&path, "write", &error))?;
         self.saved = self.entities.clone();
@@ -627,7 +637,7 @@ mod tests {
             error.to_string(),
             r#"entity "a": its parents form a cycle: a -> b1 -> b -> a. Remove the parent of one of them"#
         );
-        let error = document.apply(delete("b3")).unwrap_err().to_string();
+        let error = document.apply(delete("b11")).unwrap_err().to_string();
         assert!(error.contains("Did you mean"), "{error}");
     }
 
@@ -784,7 +794,7 @@ mod tests {
             assert_same(&document, &before);
         }
         let error = document
-            .apply_all(vec![create("E", None), delete("x")])
+            .apply_all(vec![create("Eee", None), delete("eea")])
             .unwrap_err();
         let shown = error.to_string();
         assert!(
@@ -822,19 +832,127 @@ mod tests {
         let target = folder.file("s.ron");
         let mut document = tree();
         fs::write(&target, "before").unwrap();
-        // A folder where the temporary goes: it cannot be created.
-        let temporary = folder.file(&format!(".s.ron.{}.tmp", std::process::id()));
-        fs::create_dir(&temporary).unwrap();
-        let error = document.apply(save(target.clone())).unwrap_err();
-        assert!(error.to_string().contains("could not write"), "{error}");
+        // The temporary cannot be created.
+        let error = document.apply(save(folder.file("missing/s.ron")));
+        assert!(error.unwrap_err().to_string().contains("could not write"));
         assert_eq!(fs::read_to_string(&target).unwrap(), "before");
         assert!(document.is_modified() && document.path().is_none());
-        fs::remove_dir(&temporary).unwrap();
 
         // The last step fails: the temporary is removed.
         fs::create_dir(folder.file("dir.ron")).unwrap();
         assert!(document.apply(save(folder.file("dir.ron"))).is_err());
         assert_eq!(folder.names(), ["dir.ron", "s.ron"]);
+    }
+
+    /// A reader never sees half a file: the old one is replaced, not rewritten,
+    /// so another name of it keeps the old text.
+    #[test]
+    fn saving_replaces_the_file_instead_of_rewriting_it() {
+        let folder = Folder::new();
+        let (target, old) = (folder.file("s.ron"), folder.file("old.ron"));
+        fs::write(&target, "before").unwrap();
+        fs::hard_link(&target, &old).unwrap();
+        let mut document = tree();
+        document.apply(save(target.clone())).unwrap();
+        assert_eq!(fs::read_to_string(&old).unwrap(), "before");
+        let saved = fs::read_to_string(&target).unwrap();
+        assert_eq!(saved, document.to_ron().unwrap());
+        assert_eq!(folder.names(), ["old.ron", "s.ron"]);
+    }
+
+    #[test]
+    fn load_is_refused_after_undoing_past_a_save() {
+        let folder = Folder::new();
+        let path = folder.file("s.ron");
+        let mut document = Document::new();
+        run(&mut document, [create("A", None), save(path.clone())]);
+        run(&mut document, [Command::Undo]);
+        assert!(document.undo.is_empty() && document.is_modified());
+        assert_eq!(
+            document.apply(load(path, false)).unwrap_err(),
+            Problem::UnsavedChanges.into()
+        );
+    }
+
+    #[test]
+    fn a_reparented_entity_goes_after_the_other_children() {
+        let mut document = tree();
+        document.apply(reparent("b1", Some("a"))).unwrap();
+        assert_eq!(ids(&document), ["a", "b", "b2", "c", "b1", "d"]);
+    }
+
+    #[test]
+    fn load_refuses_a_file_that_is_not_ron() {
+        let folder = Folder::new();
+        let path = folder.file("s.txt");
+        fs::write(&path, "(version: 1, entities: [])").unwrap();
+        let error = Document::new().apply(load(path, false)).unwrap_err();
+        assert_eq!(error.0[0].problem, Problem::NotRon);
+    }
+
+    #[test]
+    fn a_name_as_long_as_the_system_allows_is_saved() {
+        let folder = Folder::new();
+        let name = format!("{}.ron", "a".repeat(245));
+        let mut document = tree();
+        run(&mut document, [save(folder.file(&name))]);
+        run(
+            &mut document,
+            [rename("a", "Again"), Command::Save { path: None }],
+        );
+        assert_eq!(folder.names(), [name]);
+    }
+
+    #[test]
+    fn a_colon_in_the_name_is_refused_before_writing() {
+        let folder = Folder::new();
+        let mut document = tree();
+        let error = document
+            .apply(save(folder.file("notes.txt:s.ron")))
+            .unwrap_err();
+        assert_eq!(error.0[0].problem, Problem::ColonInName);
+        assert!(folder.names().is_empty());
+    }
+
+    #[test]
+    fn threads_saving_at_once_do_not_share_a_temporary() {
+        let folder = Folder::new();
+        std::thread::scope(|scope| {
+            for thread in 0..8 {
+                let path = folder.file(&format!("{thread}.ron"));
+                scope.spawn(move || {
+                    let mut document = tree();
+                    for _ in 0..20 {
+                        document.apply(save(path.clone())).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(folder.names().len(), 8);
+    }
+
+    #[test]
+    fn saving_through_a_link_keeps_the_link() {
+        let folder = Folder::new();
+        let (real, link) = (folder.file("real.ron"), folder.file("link.ron"));
+        fs::write(&real, "(version: 1, entities: [])").unwrap();
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&real, &link);
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&real, &link);
+        // Windows needs a privilege to create links.
+        if linked.is_err() {
+            eprintln!("skipped: this account cannot create symbolic links");
+            return;
+        }
+        let mut document = tree();
+        run(&mut document, [save(link.clone())]);
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(
+            fs::read_to_string(&real).unwrap(),
+            document.to_ron().unwrap()
+        );
+        assert_eq!(document.path(), Some(link.as_path()));
     }
 
     #[test]
@@ -865,8 +983,8 @@ mod tests {
             ]"#,
             out = folder.file("lamp.ron"),
         );
-        let commands = parse_commands(&text, Path::new("lamp.ron")).unwrap();
-        let outcomes = Document::new().apply_all(commands).unwrap();
+        let list = parse_commands(&text, Path::new("lamp.ron")).unwrap();
+        let outcomes = Document::new().apply_all(list.commands).unwrap();
         let changed: Vec<_> = outcomes.iter().map(|o| o.changed.join(" ")).collect();
         assert_eq!(
             changed,
