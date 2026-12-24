@@ -12,14 +12,20 @@ publish = false
 [workspace.dependencies]
 quilha-core = { path = "crates/quilha-core" }
 quilha-render = { path = "crates/quilha-render" }
+quilha-assets = { path = "crates/quilha-assets" }
 quilha-engine = { path = "crates/quilha-engine" }
 demo-basic = { path = "demos/basic" }
+demo-model = { path = "demos/model" }
 
+base64 = "0.22"
 bytemuck = { version = "1", features = ["derive"] }
 clap = { version = "4", features = ["derive"] }
 glam = { version = "0.34", features = ["bytemuck"] }
+gltf = { version = "1.4", default-features = false, features = ["extras", "names", "utils"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
+percent-encoding = "2"
 pollster = "0.4"
+serde_json = "1"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

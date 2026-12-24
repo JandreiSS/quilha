@@ -105,9 +105,18 @@ impl Gpu {
     }
 
     fn open(instance: wgpu::Instance, adapter: wgpu::Adapter) -> Result<Self, RenderError> {
+        // The defaults suit old phones: 8K textures and 128 MiB per binding.
+        let available = adapter.limits();
+        let required_limits = wgpu::Limits {
+            max_texture_dimension_2d: available.max_texture_dimension_2d,
+            max_buffer_size: available.max_buffer_size,
+            max_storage_buffer_binding_size: available.max_storage_buffer_binding_size,
+            ..Default::default()
+        };
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("quilha"),
+                required_limits,
                 ..Default::default()
             }))?;
         let lost = Arc::new(OnceLock::new());
@@ -142,13 +151,16 @@ impl Gpu {
     pub(crate) fn checked<T>(&self, work: impl FnOnce() -> T) -> Result<T, RenderError> {
         let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        // Raised when a driver or shader compiler fails without explanation.
+        let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
         let value = work();
+        let internal = pollster::block_on(internal.pop());
         let validation = pollster::block_on(validation.pop());
         // Running out of memory also causes validation errors: report the cause.
         if pollster::block_on(memory.pop()).is_some() {
             return Err(RenderError::OutOfMemory);
         }
-        match validation {
+        match validation.or(internal) {
             Some(error) => Err(self.frame_error(&error.to_string())),
             None => Ok(value),
         }

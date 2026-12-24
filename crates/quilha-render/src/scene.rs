@@ -1,5 +1,8 @@
-use glam::camera::rh::{proj::directx::perspective_infinite_reverse, view::look_to_mat4};
+use glam::camera::rh::proj::directx::{orthographic, perspective_infinite_reverse};
+use glam::camera::rh::view::look_to_mat4;
 use glam::{Mat4, Vec3};
+
+use crate::{MaterialHandle, MeshHandle};
 
 /// What to draw in a frame.
 #[derive(Debug, Clone, Copy)]
@@ -12,12 +15,30 @@ pub enum View<'a> {
 /// A 3D scene. Units are meters, `+Y` is up and colors are linear RGB.
 ///
 /// The defaults include sun and sky, so a new scene is never black.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Scene {
     pub camera: Camera,
     pub sun: Sun,
     pub sky: Sky,
     pub objects: Vec<Object>,
+    /// Loaded meshes, drawn along with `objects`.
+    pub meshes: Vec<MeshInstance>,
+    /// Meters at which the horizon color covers about two thirds of a surface.
+    /// Raise it for large scenes; infinity turns the haze off.
+    pub haze_distance: f32,
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        Self {
+            camera: Camera::default(),
+            sun: Sun::default(),
+            sky: Sky::default(),
+            objects: Vec::new(),
+            meshes: Vec::new(),
+            haze_distance: 90.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -29,7 +50,24 @@ pub struct Camera {
     pub pitch: f32,
     /// Vertical field of view in radians.
     pub fov_y: f32,
+    /// Distance where drawing starts.
     pub near: f32,
+    pub projection: Projection,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Projection {
+    /// Distant things look smaller, according to [`Camera::fov_y`].
+    #[default]
+    Perspective,
+    /// Things keep their size at any distance. The sky still uses
+    /// [`Camera::fov_y`].
+    Orthographic {
+        /// Meters that fit vertically in the image. Must be positive.
+        height: f32,
+        /// Distance where drawing ends. Must be greater than [`Camera::near`].
+        far: f32,
+    },
 }
 
 impl Default for Camera {
@@ -40,6 +78,7 @@ impl Default for Camera {
             pitch: 0.0,
             fov_y: 60_f32.to_radians(),
             near: 0.05,
+            projection: Projection::Perspective,
         }
     }
 }
@@ -63,12 +102,21 @@ impl Camera {
         Vec3::new(self.yaw.cos(), 0.0, -self.yaw.sin())
     }
 
-    /// Infinite projection with reversed depth (1 near, 0 far), which keeps
-    /// precision uniform over long distances. wgpu shares DirectX's clip space.
+    /// Reversed depth (1 near, 0 far) keeps the precision of the infinite
+    /// perspective uniform over long distances. wgpu shares DirectX's clip space.
     pub(crate) fn view_projection(&self, aspect: f32) -> Mat4 {
         let up = self.right().cross(self.forward());
         let view = look_to_mat4(self.position, self.forward(), up);
-        perspective_infinite_reverse(self.fov_y, aspect, self.near) * view
+        let projection = match self.projection {
+            Projection::Perspective => perspective_infinite_reverse(self.fov_y, aspect, self.near),
+            Projection::Orthographic { height, far } => {
+                let y = height * 0.5;
+                let x = y * aspect;
+                // Swapping near and far reverses the depth.
+                orthographic(-x, x, -y, y, far, self.near)
+            }
+        };
+        projection * view
     }
 }
 
@@ -105,6 +153,15 @@ impl Default for Sky {
             ground: Vec3::new(0.12, 0.11, 0.10),
         }
     }
+}
+
+/// One appearance of a loaded mesh. Its handles must come from the renderer
+/// that draws the scene; others are left out of the image.
+#[derive(Debug, Clone, Copy)]
+pub struct MeshInstance {
+    pub mesh: MeshHandle,
+    pub material: MaterialHandle,
+    pub transform: Mat4,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -162,6 +219,29 @@ mod tests {
         let far = matrix.project_point3(camera.position + camera.forward() * 100.0);
         assert!(near.truncate().length() < 1e-4);
         assert!(0.0 < far.z && far.z < near.z && near.z < 1.0);
+    }
+
+    #[test]
+    fn orthographic_covers_its_height_with_reversed_depth() {
+        let (height, far) = (6.0, 40.0);
+        let camera = Camera {
+            near: 0.5,
+            projection: Projection::Orthographic { height, far },
+            ..Camera::default().look_at(Vec3::new(3.0, 0.0, -2.0))
+        };
+        let up = camera.right().cross(camera.forward());
+        let matrix = camera.view_projection(2.0);
+        let project = |distance: f32, x: f32, y: f32| {
+            let center = camera.position + camera.forward() * distance;
+            matrix.project_point3(center + camera.right() * x + up * y)
+        };
+        for (distance, depth) in [(0.5, 1.0), (far, 0.0)] {
+            // The same corner at any distance: the size does not change.
+            let corner = project(distance, height, height / 2.0);
+            let expected = Vec3::new(1.0, 1.0, depth);
+            assert!(corner.abs_diff_eq(expected, 1e-4), "{corner}");
+        }
+        assert!(project(1.0, 0.0, 0.0).z > project(2.0, 0.0, 0.0).z);
     }
 
     #[test]

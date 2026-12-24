@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 demo-basic.workspace = true
+demo-model.workspace = true
 quilha-core.workspace = true
 quilha-engine.workspace = true
 clap.workspace = true

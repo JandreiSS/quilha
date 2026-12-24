@@ -1,0 +1,674 @@
+//! Draws small scenes without a window and checks pixels against values worked
+//! out here, so the result does not depend on the GPU vendor.
+//!
+//! `QUILHA_REQUIRE_GPU=1` fails instead of skipping when there is no GPU.
+
+#![allow(clippy::unwrap_used, reason = "helpers of tests may panic too")]
+
+use std::f32::consts::PI;
+
+use glam::{Mat4, Vec2, Vec3, Vec4};
+use image::Rgba;
+use quilha_render::{
+    Camera, ColorSpace, Filter, Gpu, Material, MaterialData, MaterialHandle, MeshData, MeshHandle,
+    MeshInstance, Object, OffscreenTarget, Projection, RenderError, Renderer, RgbaImage, Sampling,
+    Scene, Shape, Sky, Sun, TextureData, TextureHandle, Vertex, View, Wrap,
+};
+
+/// Side of the images, in pixels.
+const SIZE: u32 = 64;
+/// Largest accepted difference per channel, for rounding in the GPU.
+const TOLERANCE: u8 = 2;
+
+struct Studio {
+    gpu: Gpu,
+    renderer: Renderer,
+}
+
+impl Studio {
+    /// Returns `None`, with a message, when this computer has no usable GPU.
+    fn new() -> Option<Self> {
+        match Gpu::headless() {
+            Ok(gpu) => Some(Self {
+                renderer: Renderer::new(&gpu, OffscreenTarget::FORMAT),
+                gpu,
+            }),
+            Err(RenderError::NoAdapter { .. })
+                if std::env::var("QUILHA_REQUIRE_GPU").is_ok_and(|value| value == "1") =>
+            {
+                panic!("QUILHA_REQUIRE_GPU=1, but there is no GPU")
+            }
+            Err(RenderError::NoAdapter { .. }) => {
+                eprintln!("SKIPPED: no GPU available");
+                None
+            }
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    fn draw_sized(&mut self, scene: &Scene, size: u32) -> RgbaImage {
+        OffscreenTarget::new(&self.gpu, size, size)
+            .unwrap()
+            .capture(&self.gpu, &mut self.renderer, View::Scene(scene))
+            .unwrap()
+    }
+
+    fn draw(&mut self, scene: &Scene) -> RgbaImage {
+        self.draw_sized(scene, SIZE)
+    }
+
+    fn quad(&mut self) -> MeshHandle {
+        self.renderer.add_mesh(&self.gpu, &quad()).unwrap()
+    }
+
+    fn material(&mut self, data: MaterialData) -> MaterialHandle {
+        self.renderer.add_material(&self.gpu, data).unwrap()
+    }
+
+    fn try_texture(
+        &mut self,
+        image: &RgbaImage,
+        color_space: ColorSpace,
+        filter: Filter,
+    ) -> Result<TextureHandle, RenderError> {
+        let data = TextureData {
+            image,
+            color_space,
+            sampling: Sampling {
+                filter,
+                ..Default::default()
+            },
+        };
+        self.renderer.add_texture(&self.gpu, data)
+    }
+
+    fn color_texture(&mut self, image: &RgbaImage, filter: Filter) -> Option<TextureHandle> {
+        Some(self.try_texture(image, ColorSpace::Srgb, filter).unwrap())
+    }
+}
+
+/// One meter wide, facing `+Z`, with the whole image upright on it.
+fn quad() -> MeshData {
+    let vertices = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)]
+        .map(|(u, v)| Vertex {
+            position: Vec3::new(u - 0.5, 0.5 - v, 0.0),
+            normal: Vec3::Z,
+            uv: Vec2::new(u, v),
+        })
+        .to_vec();
+    MeshData {
+        vertices,
+        indices: vec![0, 1, 2, 0, 2, 3],
+    }
+}
+
+/// Seen from `+Z`, `height` meters fit in the image and everything receives a
+/// white light of strength 1, so surfaces show exactly their own color.
+fn evenly_lit(height: f32) -> Scene {
+    Scene {
+        camera: Camera {
+            position: Vec3::new(0.0, 0.0, 5.0),
+            projection: Projection::Orthographic {
+                height,
+                far: 1000.0,
+            },
+            ..Default::default()
+        },
+        sun: Sun {
+            color: Vec3::ZERO,
+            ..Default::default()
+        },
+        sky: Sky {
+            zenith: Vec3::splat(1.25),
+            horizon: Vec3::splat(1.25),
+            ground: Vec3::ONE,
+        },
+        ..Default::default()
+    }
+}
+
+/// Dark, except for a sun of strength 1 in the direction of `to_sun`.
+fn sunlit(to_sun: Vec3) -> Scene {
+    Scene {
+        sun: Sun {
+            direction: -to_sun,
+            color: Vec3::splat(PI),
+        },
+        sky: Sky {
+            zenith: Vec3::ZERO,
+            horizon: Vec3::ZERO,
+            ground: Vec3::ZERO,
+        },
+        ..evenly_lit(2.0)
+    }
+}
+
+fn instance(mesh: MeshHandle, material: MaterialHandle, transform: Mat4) -> MeshInstance {
+    MeshInstance {
+        mesh,
+        material,
+        transform,
+    }
+}
+
+/// The byte the shader writes for a linear value.
+fn shown(linear: f32) -> u8 {
+    let mapped = linear * (2.51 * linear + 0.03) / (linear * (2.43 * linear + 0.59) + 0.14);
+    let mapped = mapped.clamp(0.0, 1.0);
+    let encoded = if mapped <= 0.003_130_8 {
+        mapped * 12.92
+    } else {
+        1.055 * mapped.powf(1.0 / 2.4) - 0.055
+    };
+    (encoded * 255.0).round() as u8
+}
+
+fn srgb_to_linear(byte: u8) -> f32 {
+    let value = f32::from(byte) / 255.0;
+    if value <= 0.04045 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+#[track_caller]
+fn assert_color(image: &RgbaImage, (x, y): (u32, u32), linear: [f32; 3]) {
+    let expected = linear.map(shown);
+    let actual = image.get_pixel(x, y).0;
+    let close = (0..3).all(|i| actual[i].abs_diff(expected[i]) <= TOLERANCE);
+    assert!(close, "({x}, {y}): {actual:?}, expected {expected:?}");
+}
+
+const CENTER: (u32, u32) = (SIZE / 2, SIZE / 2);
+const CORNER: (u32, u32) = (1, 1);
+
+#[test]
+fn textures_appear_upright_with_their_colors() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let corners = [
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+        [0, 0, 0, 255],
+    ];
+    let image = RgbaImage::from_fn(2, 2, |x, y| Rgba(corners[(y * 2 + x) as usize]));
+    let base_color_texture = studio.color_texture(&image, Filter::Nearest);
+    let material = studio.material(MaterialData {
+        base_color_texture,
+        ..Default::default()
+    });
+    let mut scene = evenly_lit(1.0);
+    let mesh = studio.quad();
+    scene.meshes.push(instance(mesh, material, Mat4::IDENTITY));
+    let picture = studio.draw(&scene);
+    for (index, color) in corners.into_iter().enumerate() {
+        let (x, y) = (index as u32 % 2, index as u32 / 2);
+        let linear = [0, 1, 2].map(|i| srgb_to_linear(color[i]));
+        // Next to the outer corner and next to the center of the image.
+        for (x, y) in [
+            (x * (SIZE - 5) + 2, y * (SIZE - 5) + 2),
+            (SIZE / 2 - 3 + x * 5, SIZE / 2 - 3 + y * 5),
+        ] {
+            assert_color(&picture, (x, y), linear);
+        }
+    }
+}
+
+#[test]
+fn color_textures_are_srgb_and_multiply_the_factor() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let gray = RgbaImage::from_pixel(4, 4, Rgba([128, 200, 40, 255]));
+    let texture = studio.color_texture(&gray, Filter::Linear);
+    let linear = [128, 200, 40].map(srgb_to_linear);
+    let factor = Vec3::new(1.0, 0.5, 0.8);
+    let expected = [0, 1, 2].map(|i| linear[i] * factor[i]);
+    let base = MaterialData {
+        base_color: factor.extend(1.0),
+        base_color_texture: texture,
+        ..Default::default()
+    };
+    let emissive = MaterialData {
+        base_color: Vec3::ZERO.extend(1.0),
+        emissive: factor,
+        emissive_texture: texture,
+        ..Default::default()
+    };
+    let mesh = studio.quad();
+    for data in [base, emissive] {
+        let material = studio.material(data);
+        let mut scene = evenly_lit(1.0);
+        scene.meshes.push(instance(mesh, material, Mat4::IDENTITY));
+        assert_color(&studio.draw(&scene), CENTER, expected);
+    }
+}
+
+#[test]
+fn distant_textures_use_mipmaps_averaged_in_linear_space() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mesh = studio.quad();
+    let checker = RgbaImage::from_fn(256, 256, |x, y| {
+        let value = if (x + y) % 2 == 0 { 255 } else { 0 };
+        Rgba([value, value, value, 255])
+    });
+    for filter in [Filter::Linear, Filter::Nearest] {
+        let base_color_texture = studio.color_texture(&checker, filter);
+        let material = studio.material(MaterialData {
+            base_color_texture,
+            ..Default::default()
+        });
+        // Each pixel of the image covers 16 x 16 texels.
+        let mut scene = evenly_lit(4.0);
+        scene.meshes.push(instance(mesh, material, Mat4::IDENTITY));
+        let picture = studio.draw(&scene);
+        for x in SIZE / 2 - 7..SIZE / 2 + 7 {
+            for y in SIZE / 2 - 7..SIZE / 2 + 7 {
+                assert_color(&picture, (x, y), [0.5; 3]);
+            }
+        }
+    }
+}
+
+/// Halving an odd size by taking one sample per pixel would skip texels.
+#[test]
+fn mipmaps_of_odd_sizes_use_every_texel() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let image = RgbaImage::from_fn(3, 3, |x, y| {
+        let value = if (x, y) == (1, 1) { 255 } else { 0 };
+        Rgba([value, value, value, 255])
+    });
+    let base_color_texture = studio.color_texture(&image, Filter::Linear);
+    let material = studio.material(MaterialData {
+        base_color_texture,
+        ..Default::default()
+    });
+    // The mesh covers exactly the pixel in the middle.
+    let mut scene = evenly_lit(65.0);
+    let mesh = studio.quad();
+    scene.meshes.push(instance(mesh, material, Mat4::IDENTITY));
+    assert_color(&studio.draw_sized(&scene, 65), (32, 32), [0.0625; 3]);
+}
+
+#[test]
+fn alpha_cutoff_removes_only_what_is_below_it() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mesh = studio.quad();
+    let image = RgbaImage::from_fn(2, 1, |x, _| Rgba([0, 0, 0, [100, 200][x as usize]]));
+    let base_color_texture = studio.color_texture(&image, Filter::Nearest);
+    let (left, right) = ((SIZE / 4, SIZE / 2), (SIZE * 3 / 4, SIZE / 2));
+    // Opacities are about 0.39 and 0.78, times the factor.
+    for (factor, alpha_cutoff, left_visible, right_visible) in [
+        (1.0, None, true, true),
+        (1.0, Some(0.3), true, true),
+        (1.0, Some(0.5), false, true),
+        (0.5, Some(0.5), false, false),
+        (0.0, None, true, true),
+    ] {
+        let material = studio.material(MaterialData {
+            base_color: Vec4::new(1.0, 1.0, 1.0, factor),
+            base_color_texture,
+            alpha_cutoff,
+            ..Default::default()
+        });
+        let mut scene = evenly_lit(1.0);
+        scene.meshes.push(instance(mesh, material, Mat4::IDENTITY));
+        let picture = studio.draw(&scene);
+        for (point, visible) in [(left, left_visible), (right, right_visible)] {
+            // The mesh is black in front of a bright sky.
+            let dark = picture.get_pixel(point.0, point.1).0[0] < 50;
+            assert_eq!(dark, visible, "{factor}, {alpha_cutoff:?}, {point:?}");
+        }
+    }
+}
+
+#[test]
+fn back_faces_appear_and_take_light_only_when_double_sided() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mesh = studio.quad();
+    // Facing away from the camera, turned or mirrored. The sun is behind the
+    // camera, so it only lights normals that point to the camera.
+    for transform in [
+        Mat4::from_rotation_y(PI),
+        Mat4::from_rotation_y(PI) * Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0)),
+    ] {
+        for (double_sided, expected) in [(false, 0.0), (true, 0.5)] {
+            let material = studio.material(MaterialData {
+                base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
+                double_sided,
+                ..Default::default()
+            });
+            let mut scene = sunlit(Vec3::Z);
+            scene.meshes.push(instance(mesh, material, transform));
+            assert_color(&studio.draw(&scene), CENTER, [expected; 3]);
+        }
+    }
+}
+
+#[test]
+fn mirrored_transforms_still_show_the_outside() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mirror = Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0));
+    let mesh = studio.quad();
+    for double_sided in [false, true] {
+        let material = studio.material(MaterialData {
+            base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
+            double_sided,
+            ..Default::default()
+        });
+        for transform in [Mat4::IDENTITY, mirror] {
+            let mut scene = sunlit(Vec3::Z);
+            scene.meshes.push(instance(mesh, material, transform));
+            assert_color(&studio.draw(&scene), CENTER, [0.5; 3]);
+        }
+    }
+    for transform in [Mat4::IDENTITY, mirror] {
+        let mut scene = sunlit(Vec3::Z);
+        scene.objects.push(Object {
+            shape: Shape::Cube,
+            transform,
+            material: Material {
+                color: Vec3::splat(0.5),
+                roughness: 1.0,
+                grid: false,
+            },
+        });
+        assert_color(&studio.draw(&scene), CENTER, [0.5; 3]);
+    }
+}
+
+#[test]
+fn invalid_resources_return_errors() {
+    let (Some(mut studio), Some(mut other)) = (Studio::new(), Studio::new()) else {
+        return;
+    };
+    let mut mesh = quad();
+    mesh.indices[0] = 99;
+    let error = studio.renderer.add_mesh(&studio.gpu, &mesh).unwrap_err();
+    assert!(matches!(error, RenderError::InvalidMesh(_)), "{error}");
+
+    for (width, height) in [(0, 0), (0, 4), (1 << 17, 1)] {
+        let image = RgbaImage::new(width, height);
+        let error = studio
+            .try_texture(&image, ColorSpace::Srgb, Filter::Linear)
+            .unwrap_err();
+        assert!(matches!(error, RenderError::InvalidSize { .. }), "{error}");
+    }
+
+    let image = RgbaImage::new(1, 1);
+    let texture = |studio: &mut Studio, color_space| {
+        Some(
+            studio
+                .try_texture(&image, color_space, Filter::Linear)
+                .unwrap(),
+        )
+    };
+    let srgb = texture(&mut studio, ColorSpace::Srgb);
+    let linear = texture(&mut studio, ColorSpace::Linear);
+    let foreign = texture(&mut other, ColorSpace::Srgb);
+    let plain = MaterialData::default();
+    let slots = |srgb, linear| {
+        [
+            MaterialData {
+                base_color_texture: srgb,
+                ..plain
+            },
+            MaterialData {
+                emissive_texture: srgb,
+                ..plain
+            },
+            MaterialData {
+                normal_texture: linear,
+                ..plain
+            },
+            MaterialData {
+                metallic_roughness_texture: linear,
+                ..plain
+            },
+        ]
+    };
+    for data in slots(srgb, linear) {
+        studio.material(data);
+    }
+    for data in slots(linear, srgb) {
+        let error = studio.renderer.add_material(&studio.gpu, data).unwrap_err();
+        assert!(
+            matches!(error, RenderError::WrongColorSpace { .. }),
+            "{error}"
+        );
+    }
+    for data in slots(foreign, foreign) {
+        let error = studio.renderer.add_material(&studio.gpu, data).unwrap_err();
+        assert!(matches!(error, RenderError::ForeignTexture(_)), "{error}");
+    }
+    let data = MaterialData {
+        roughness: f32::NAN,
+        ..plain
+    };
+    let error = studio.renderer.add_material(&studio.gpu, data).unwrap_err();
+    assert!(
+        matches!(error, RenderError::InvalidMaterial("roughness")),
+        "{error}"
+    );
+}
+
+#[test]
+fn handles_from_another_renderer_are_left_out() {
+    let (Some(mut studio), Some(mut other)) = (Studio::new(), Studio::new()) else {
+        return;
+    };
+    let gray = |value| MaterialData {
+        base_color: Vec3::splat(value).extend(1.0),
+        ..Default::default()
+    };
+    let (mesh, material) = (studio.quad(), studio.material(gray(0.5)));
+    // The same positions in the lists of both renderers.
+    let (foreign_mesh, foreign_material) = (other.quad(), other.material(gray(0.1)));
+    assert_ne!(mesh, foreign_mesh);
+
+    let mut scene = evenly_lit(1.0);
+    let left = Mat4::from_translation(Vec3::new(-0.5, 0.0, 0.0));
+    let right = Mat4::from_translation(Vec3::new(0.5, 0.0, 0.0));
+    scene.meshes = vec![
+        instance(foreign_mesh, material, left),
+        instance(mesh, foreign_material, left),
+        instance(mesh, material, right),
+    ];
+    let picture = studio.draw(&scene);
+    let sky = [1.25; 3];
+    assert_color(&picture, (SIZE / 4, SIZE / 2), sky);
+    // The ones left out must not shift the transforms of the others.
+    assert_color(&picture, (SIZE * 3 / 4, SIZE / 2), [0.5; 3]);
+}
+
+#[test]
+fn orthographic_size_and_color_ignore_the_distance() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mesh = studio.quad();
+    let material = studio.material(MaterialData {
+        base_color: Vec4::new(0.1, 0.1, 0.1, 1.0),
+        ..Default::default()
+    });
+    let mut pictures = [0.0, -500.0].map(|z| {
+        let mut scene = evenly_lit(2.0);
+        let transform = Mat4::from_translation(Vec3::new(0.0, 0.0, z));
+        scene.meshes.push(instance(mesh, material, transform));
+        studio.draw(&scene)
+    });
+    for picture in &mut pictures {
+        assert_color(picture, CENTER, [0.1; 3]);
+        // One meter out of two takes half of the image on each axis.
+        let dark = picture.pixels().filter(|pixel| pixel.0[0] < 150).count() as u32;
+        assert_eq!(dark, (SIZE / 2).pow(2));
+    }
+    assert!(pictures[0] == pictures[1]);
+}
+
+/// All rays of an orthographic camera are parallel, so a flat polished surface
+/// reflects the sun evenly.
+#[test]
+fn orthographic_highlight_is_even_on_flat_surfaces() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mesh = studio.quad();
+    let material = studio.material(MaterialData {
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        roughness: 0.2,
+        ..Default::default()
+    });
+    let mut scene = sunlit(Vec3::new(0.3, 0.2, 1.0));
+    scene.camera.position.z = 1.0;
+    let scale = Mat4::from_scale(Vec3::splat(4.0));
+    scene.meshes.push(instance(mesh, material, scale));
+    let picture = studio.draw(&scene);
+    let center = *picture.get_pixel(CENTER.0, CENTER.1);
+    assert!(center.0[0] > 20, "no highlight: {center:?}");
+    for pixel in picture.pixels() {
+        assert!(
+            pixel.0[0].abs_diff(center.0[0]) <= 1,
+            "{pixel:?}, {center:?}"
+        );
+    }
+}
+
+#[test]
+fn orthographic_camera_shows_the_sky_behind_everything() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mesh = studio.quad();
+    let material = studio.material(MaterialData {
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        ..Default::default()
+    });
+    let mut scene = evenly_lit(4.0);
+    scene.sky.zenith = Vec3::new(0.0, 0.0, 1.0);
+    scene.sky.horizon = Vec3::new(1.0, 0.0, 0.0);
+    // Almost at the far limit, where the depth is nearly that of the sky.
+    let transform = Mat4::from_translation(Vec3::new(0.0, 0.0, -994.9));
+    scene.meshes.push(instance(mesh, material, transform));
+    let picture = studio.draw(&scene);
+    assert_color(&picture, CENTER, [0.0; 3]);
+    let [top, middle] = [0, SIZE / 2 - 1].map(|y| picture.get_pixel(CORNER.0, y).0);
+    assert!(top[2] > middle[2] + 50, "no gradient: {top:?}, {middle:?}");
+    assert!(middle[0] > 200, "{middle:?}");
+
+    // The same sky as in perspective, whatever the height of the image.
+    scene.meshes.clear();
+    let orthographic = studio.draw(&scene);
+    scene.camera.projection = Projection::Perspective;
+    assert!(orthographic == studio.draw(&scene));
+}
+
+/// Each axis of a texture has its own rule outside the 0 to 1 range.
+#[test]
+fn textures_wrap_independently_on_each_axis() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    // Values unlike each other after the tone curve, left to right.
+    let image = RgbaImage::from_fn(4, 4, |x, y| {
+        Rgba([40 + x as u8 * 60, 40 + y as u8 * 60, 0, 255])
+    });
+    let mut data = quad();
+    for vertex in &mut data.vertices {
+        vertex.uv = vertex.uv * 4.0 - 1.0;
+    }
+    let mesh = studio.renderer.add_mesh(&studio.gpu, &data).unwrap();
+    // Texel seen at texel `position` of the 16 that cover -1 to 3.
+    let expected = |wrap, position: i32| {
+        let texel = position - 4;
+        match wrap {
+            Wrap::Repeat => texel.rem_euclid(4),
+            Wrap::Clamp => texel.clamp(0, 3),
+            Wrap::Mirror => [0, 1, 2, 3, 3, 2, 1, 0][texel.rem_euclid(8) as usize],
+        }
+    };
+    for (wrap_u, wrap_v) in [
+        (Wrap::Repeat, Wrap::Mirror),
+        (Wrap::Mirror, Wrap::Clamp),
+        (Wrap::Clamp, Wrap::Repeat),
+    ] {
+        let texture = TextureData {
+            image: &image,
+            color_space: ColorSpace::Srgb,
+            sampling: Sampling {
+                wrap_u,
+                wrap_v,
+                filter: Filter::Nearest,
+            },
+        };
+        let texture = studio.renderer.add_texture(&studio.gpu, texture).unwrap();
+        let material = studio.material(MaterialData {
+            base_color_texture: Some(texture),
+            ..Default::default()
+        });
+        let mut scene = evenly_lit(1.0);
+        scene.meshes.push(instance(mesh, material, Mat4::IDENTITY));
+        let picture = studio.draw(&scene);
+        for x in 0..16 {
+            for y in 0..16 {
+                let [r, g, ..] = picture.get_pixel(x * 4 + 2, y * 4 + 2).0;
+                for (found, wrap, position) in [(r, wrap_u, x), (g, wrap_v, y)] {
+                    let texel = 40 + expected(wrap, position as i32) as u8 * 60;
+                    let wanted = shown(srgb_to_linear(texel));
+                    assert!(
+                        found.abs_diff(wanted) <= TOLERANCE,
+                        "{wrap:?} at {position}: {found}, not {wanted}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Haze follows the scale of the scene, so a large model is as clear as a small
+/// one.
+#[test]
+fn haze_distance_scales() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mut picture = |distance: f32, haze_distance| {
+        let mut scene = sunlit(Vec3::Z);
+        scene.haze_distance = haze_distance;
+        scene.sky.horizon = Vec3::new(0.0, 0.0, 1.0);
+        scene.camera.projection = Projection::Perspective;
+        scene.camera.position = Vec3::Z * distance;
+        scene.objects.push(Object {
+            shape: Shape::Cube,
+            transform: Mat4::from_scale(Vec3::splat(distance)),
+            material: Material {
+                color: Vec3::new(1.0, 0.0, 0.0),
+                roughness: 1.0,
+                grid: false,
+            },
+        });
+        studio.draw(&scene).get_pixel(SIZE / 2, SIZE / 2).0
+    };
+    let near = picture(2.0, 90.0);
+    let far = picture(2000.0, 90.0);
+    assert!(
+        near[0] > 150 && far[0] < 10 && far[2] > 150,
+        "{near:?} {far:?}"
+    );
+    for (a, b) in near.into_iter().zip(picture(2000.0, 90_000.0)) {
+        assert!(a.abs_diff(b) <= TOLERANCE);
+    }
+}
