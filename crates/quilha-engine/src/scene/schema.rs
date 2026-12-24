@@ -21,7 +21,7 @@ pub struct ComponentSchema {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct FieldSchema {
     pub name: &'static str,
-    /// `number`, `boolean` or `vec3`.
+    /// `number`, `boolean`, `vec3` or `string`.
     #[serde(rename = "type")]
     pub kind: &'static str,
     pub description: String,
@@ -37,12 +37,13 @@ pub struct VariantSchema {
     pub description: String,
 }
 
-#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(untagged)]
 pub enum FieldValue {
     Number(f32),
     Bool(bool),
     Vec3([f32; 3]),
+    Text(String),
 }
 
 impl FieldValue {
@@ -51,6 +52,8 @@ impl FieldValue {
             Some(Self::Number(number))
         } else if let Some(&flag) = value.try_downcast_ref::<bool>() {
             Some(Self::Bool(flag))
+        } else if let Some(text) = value.try_downcast_ref::<String>() {
+            Some(Self::Text(text.clone()))
         } else {
             value
                 .try_downcast_ref::<[f32; 3]>()
@@ -59,11 +62,12 @@ impl FieldValue {
         }
     }
 
-    fn type_name(self) -> &'static str {
+    fn type_name(&self) -> &'static str {
         match self {
             Self::Number(_) => "number",
             Self::Bool(_) => "boolean",
             Self::Vec3(_) => "vec3",
+            Self::Text(_) => "string",
         }
     }
 }

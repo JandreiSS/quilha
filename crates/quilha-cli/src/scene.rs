@@ -4,13 +4,15 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use quilha_engine::scene::{Document, SCENE_VERSION, parse_commands, schemas};
+use quilha_engine::scene::{Document, SCENE_VERSION, check_models, parse_commands, schemas};
 use serde::Serialize;
 
 use crate::{CliError, print};
 
 pub fn check(path: &Path) -> Result<(), CliError> {
-    let count = Document::open(path)?.entities().len();
+    let document = Document::open(path)?;
+    check_models(&document)?;
+    let count = document.entities().len();
     let noun = if count == 1 { "entity" } else { "entities" };
     print(&format!("{}: ok, {count} {noun}", path.display()))
 }

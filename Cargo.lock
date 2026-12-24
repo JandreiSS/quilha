@@ -666,7 +666,6 @@ name = "demo-model"
 version = "0.1.0"
 dependencies = [
  "image",
- "quilha-assets",
  "quilha-engine",
  "serde_json",
 ]
@@ -1992,6 +1991,7 @@ dependencies = [
  "bevy_ecs",
  "bevy_reflect",
  "glam 0.34.4",
+ "quilha-assets",
  "quilha-core",
  "quilha-render",
  "ron",

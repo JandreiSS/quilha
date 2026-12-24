@@ -176,9 +176,28 @@ impl Document {
         }
         let text = self.to_ron()?;
         write_atomic(&path, &text).map_err(|error| io_error(&path, "write", &error))?;
+        self.warn_about_missing_models(&path);
         self.saved = self.entities.clone();
         self.path = Some(path.clone());
         Ok(path)
+    }
+
+    /// Saving to another folder changes what the paths of models mean.
+    fn warn_about_missing_models(&self, scene: &Path) {
+        let folder = scene.parent().unwrap_or(Path::new(""));
+        for entity in &self.entities {
+            for data in &entity.components {
+                if let ComponentData::Model(model) = data
+                    && !folder.join(&model.path).is_file()
+                {
+                    tracing::warn!(
+                        "entity \"{}\": no model at {}. Model.path is relative to the scene file",
+                        entity.id,
+                        folder.join(&model.path).display()
+                    );
+                }
+            }
+        }
     }
 
     /// Edits a copy and commits it only if the whole scene is still valid.

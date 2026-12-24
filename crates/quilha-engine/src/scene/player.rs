@@ -2,16 +2,18 @@
 //! headless, and a game changes it through its `World`.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use bevy_ecs::entity::Entity;
 use bevy_ecs::query::With;
 use bevy_ecs::world::World;
 use glam::Vec3;
-use quilha_render::{self as render, View};
+use quilha_render::{self as render, Gpu, Renderer, View};
 
+use super::models::load_models;
 use super::world::{FallbackCamera, active_camera};
-use super::{Camera, EntityRecord, Transform, extract, spawn};
-use crate::{App, FlyCamera, Input};
+use super::{Camera, Document, EntityRecord, Model, Models, Transform, extract, spawn};
+use crate::{App, EngineError, FlyCamera, Input};
 
 pub struct SceneApp {
     title: String,
@@ -19,23 +21,40 @@ pub struct SceneApp {
     ids: HashMap<String, Entity>,
     fly: FlyCamera,
     scene: render::Scene,
+    /// Where the paths of `Model` start.
+    folder: PathBuf,
+    models: Models,
 }
 
 impl SceneApp {
+    /// Plays the document. Its models are read from the folder of its file.
+    pub fn from_document(title: impl Into<String>, document: &Document) -> Self {
+        let mut app = Self::new(title, document.entities());
+        if let Some(folder) = document.path().and_then(Path::parent) {
+            app.folder = folder.to_owned();
+        }
+        app
+    }
+
+    /// The paths of models are relative to the folder of the process.
     pub fn new(title: impl Into<String>, entities: &[EntityRecord]) -> Self {
         let mut world = World::new();
         let ids = spawn(&mut world, entities);
-        let scene = extract(&mut world);
+        let models = Models::new();
+        let scene = extract(&mut world, &models);
         Self {
             title: title.into(),
             world,
             ids,
             fly: FlyCamera::default(),
             scene,
+            folder: PathBuf::new(),
+            models,
         }
     }
 
-    /// Changes show in [`App::view`] after the next update.
+    /// Changes show in [`App::view`] after the next update. A [`Model`] added
+    /// after [`App::load`] only shows if its file was already in the scene.
     ///
     /// Each update ends with [`World::clear_trackers`], so between updates
     /// `Changed`, `Added` and removal queries report what happened since the
@@ -47,6 +66,21 @@ impl SceneApp {
     /// The entity spawned from the record with this id.
     pub fn entity(&self, id: &str) -> Option<Entity> {
         self.ids.get(id).copied()
+    }
+
+    /// Says once that a model added while running is not on the GPU.
+    fn warn_about_missing_models(&mut self) {
+        let mut query = self.world.query::<&Model>();
+        for model in query.iter(&self.world) {
+            if !self.models.contains_key(&model.path) {
+                tracing::warn!(
+                    "model {:?} was added after loading and is not drawn. Put it in the scene \
+                     from the start",
+                    model.path
+                );
+                self.models.insert(model.path.clone(), Vec::new());
+            }
+        }
     }
 
     /// Flies the local transform of the camera. Under a parent, movement and
@@ -98,9 +132,16 @@ impl App for SceneApp {
         &self.title
     }
 
+    fn load(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<(), EngineError> {
+        self.models = load_models(&mut self.world, &self.folder, gpu, renderer)?;
+        self.scene = extract(&mut self.world, &self.models);
+        Ok(())
+    }
+
     fn update(&mut self, input: &Input, dt: f32) {
         self.fly_camera(input, dt);
-        self.scene = extract(&mut self.world);
+        self.warn_about_missing_models();
+        self.scene = extract(&mut self.world, &self.models);
         self.world.clear_trackers();
     }
 

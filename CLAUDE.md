@@ -14,7 +14,7 @@ cargo run -- shot demo --out out/demo.png   desenha sem janela e salva a imagem
 cargo run -- info                           mostra a GPU em uso
 
 cargo run -- run cena.ron                   abre um arquivo de cena (`shot` também aceita)
-cargo run -- check cena.ron                 valida e lista todos os erros
+cargo run -- check cena.ron                 valida a cena e seus modelos e lista os erros
 cargo run -- inspect cena.ron --json        mostra a cena em JSON; sem `--json`, em árvore
 cargo run -- schema                         componentes, campos, limites e descrições em JSON
 cargo run -- apply comandos.ron             executa uma lista de comandos
@@ -50,15 +50,15 @@ QUILHA_REQUIRE_GPU=1 cargo test --workspace
 quilha-core    log e tempo
 quilha-render  GPU, malhas, texturas, materiais, shaders e cena a desenhar; não conhece janela, entrada nem jogo
 quilha-assets  importa glTF e GLB para dados de CPU; não conhece a GPU
-quilha-engine  trait App, janela, entrada, câmera livre, captura sem janela e cenas
+quilha-engine  trait App, janela, entrada, câmera livre, captura sem janela, cenas e envio de modelos à GPU
 quilha-cli     comando `quilha`
 demos/basic   ambiente inicial e exemplo de uso
-demos/model   mostra um glTF e leva o modelo importado ao renderer
+demos/model   mostra um glTF, sozinho ou em uma cena (`scenes/harbor.ron`)
 ```
 
 Um `App` tem `load` (opcional: envia recursos à GPU uma vez), `update` (entrada e tempo) e `view` (o que desenhar). `run` o executa em uma janela e `capture`, sem janela, com passo fixo. O mesmo `Renderer` atende aos dois.
 
-`Renderer::add_mesh`, `add_texture` e `add_material` devolvem identificadores tipados, usados em `Scene::meshes`. Os recursos duram tanto quanto o renderer. O barco da demo é gerado por `cargo run -p demo-model --example make_boat`.
+`Renderer::add_mesh`, `add_texture` e `add_material` devolvem identificadores tipados, usados em `Scene::meshes`. Os recursos duram tanto quanto o renderer. `upload_model` envia um modelo importado e devolve o que pôr em `Scene::meshes`. O barco da demo é gerado por `cargo run -p demo-model --example make_boat`.
 
 ## Cenas
 
@@ -84,6 +84,7 @@ O código fica em `quilha-engine/src/scene`. Exemplo completo: `demos/basic/scen
 - `id` é único, legível (`a-z`, `0-9` e `-`) e nunca muda. `parent` e os comandos usam o `id`; renomear altera só `name`.
 - Rotação em graus: X inclina, Y gira, Z rola. A câmera inclina de -90 a 90 e não rola. Há no máximo uma `Camera`, um `Sun` e um `Sky` por cena; o que faltar usa o padrão do renderer.
 - Campo omitido assume o padrão. Ao salvar, todos os campos são escritos em ordem fixa e **os comentários se perdem**.
+- `Model(path: "../assets/boat.glb")` coloca um glTF na cena. O caminho parte da pasta do arquivo de cena e usa `/`; salvar a cena em outra pasta não o corrige, só avisa. Os modelos são carregados em `App::load`: um arquivo que surge depois disso não aparece e gera um aviso.
 
 Fluxo: `texto ↔ Document → spawn → World → extract → render::Scene`.
 

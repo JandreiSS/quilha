@@ -6,6 +6,7 @@ use std::path::Path;
 
 use demo_model::ModelDemo;
 use quilha_engine::render::{RenderError, RgbaImage};
+use quilha_engine::scene::{Document, SceneApp, check_models};
 use quilha_engine::{App, CaptureOptions, EngineError, capture};
 
 const SIZE: (u32, u32) = (480, 270);
@@ -115,6 +116,31 @@ fn every_part_of_the_boat_arrives_on_screen() {
         net.len()
     );
     assert_golden("model", &image);
+}
+
+/// Models come from the folder of the scene, and follow their parents.
+#[test]
+fn a_scene_file_places_models() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes/harbor.ron");
+    let document = Document::open(&path).expect("the scene is valid");
+    check_models(&document).expect("its models load");
+    let Some(image) = draw(&mut SceneApp::from_document("Harbor", &document)) else {
+        return;
+    };
+    assert_golden("harbor", &image);
+}
+
+#[test]
+fn a_missing_model_is_reported_by_entity_and_file() {
+    let text = r#"(version: 1, entities: [
+        (id: "ship", components: [Model(path: "missing.glb")]),
+    ])"#;
+    let document = Document::from_ron(text, Path::new("test.ron")).unwrap();
+    let error = check_models(&document).unwrap_err().to_string();
+    assert!(
+        error.contains("ship") && error.contains("missing.glb"),
+        "{error}"
+    );
 }
 
 #[test]

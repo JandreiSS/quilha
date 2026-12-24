@@ -1,3 +1,4 @@
+use quilha_assets::AssetError;
 use quilha_render::RenderError;
 use thiserror::Error;
 use winit::error::{EventLoopError, OsError};
@@ -7,6 +8,9 @@ use winit::error::{EventLoopError, OsError};
 pub enum EngineError {
     #[error(transparent)]
     Render(#[from] RenderError),
+
+    #[error(transparent)]
+    Asset(#[from] AssetError),
 
     #[error("the window system failed: {0}. A graphical session is required to open a window")]
     EventLoop(#[from] EventLoopError),

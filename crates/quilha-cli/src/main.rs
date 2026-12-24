@@ -101,7 +101,7 @@ fn open_scene(path: &Path) -> Result<Box<dyn App>, CliError> {
     let document = Document::open(path)?;
     let file = path.file_name().unwrap_or_default().to_string_lossy();
     let title = format!("Quilha - {file}");
-    Ok(Box::new(SceneApp::new(title, document.entities())))
+    Ok(Box::new(SceneApp::from_document(title, &document)))
 }
 
 #[derive(Clone, Copy, ValueEnum)]

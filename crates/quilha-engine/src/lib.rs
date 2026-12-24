@@ -6,6 +6,7 @@ mod camera;
 mod capture;
 mod error;
 mod input;
+mod model;
 pub mod scene;
 mod window;
 
@@ -14,8 +15,10 @@ pub use camera::FlyCamera;
 pub use capture::{CaptureOptions, capture};
 pub use error::EngineError;
 pub use input::{Input, Key};
+pub use model::upload_model;
 pub use window::{RunOptions, run};
 
 pub use bevy_ecs as ecs;
 pub use glam;
+pub use quilha_assets as assets;
 pub use quilha_render as render;

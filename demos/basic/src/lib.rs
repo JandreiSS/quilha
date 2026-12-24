@@ -6,9 +6,9 @@
 use std::path::Path;
 
 use quilha_engine::ecs::entity::Entity;
-use quilha_engine::render::View;
+use quilha_engine::render::{Gpu, Renderer, View};
 use quilha_engine::scene::{Document, SceneApp, Transform};
-use quilha_engine::{App, Input};
+use quilha_engine::{App, EngineError, Input};
 
 const SCENE: &str = include_str!("../scenes/demo.ron");
 
@@ -26,7 +26,7 @@ impl Default for BasicDemo {
         // A test loads the embedded file, so a broken one never ships.
         let scene = Document::from_ron(SCENE, Path::new("demos/basic/scenes/demo.ron"))
             .unwrap_or_else(|errors| panic!("the demo scene is invalid, fix it:\n{errors}"));
-        let app = SceneApp::new("Quilha", scene.entities());
+        let app = SceneApp::from_document("Quilha", &scene);
         Self {
             cube: app.entity("cube"),
             app,
@@ -38,6 +38,10 @@ impl Default for BasicDemo {
 impl App for BasicDemo {
     fn title(&self) -> &str {
         self.app.title()
+    }
+
+    fn load(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<(), EngineError> {
+        self.app.load(gpu, renderer)
     }
 
     fn update(&mut self, input: &Input, dt: f32) {

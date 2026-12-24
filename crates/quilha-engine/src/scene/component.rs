@@ -130,6 +130,16 @@ pub enum Shape {
     Plane,
 }
 
+/// A 3D model from a file, with its own materials. `Material` does not affect it.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[require(Transform)]
+#[serde(default, deny_unknown_fields)]
+pub struct Model {
+    /// Required. A `.gltf` or `.glb` file, relative to the folder of the scene
+    /// file and written with `/`, such as `models/boat.glb`.
+    pub path: String,
+}
+
 /// How the surface of a shape looks.
 #[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -215,7 +225,7 @@ macro_rules! components {
     };
 }
 
-components!(Transform, Camera, Sun, Sky, Shape, Material);
+components!(Transform, Camera, Sun, Sky, Shape, Material, Model);
 
 impl fmt::Display for ComponentKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

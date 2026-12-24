@@ -9,7 +9,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-quilha-assets.workspace = true
 quilha-engine.workspace = true
 
 [dev-dependencies]

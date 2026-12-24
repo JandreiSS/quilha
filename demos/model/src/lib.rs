@@ -1,17 +1,15 @@
-//! Shows a glTF model on a floor, with a free camera. It is also the example of
-//! how to turn an imported model into renderer resources.
+//! Shows a glTF model on a floor, with a free camera. `scenes/harbor.ron` shows
+//! the same model placed by a scene file.
 
 use std::path::Path;
 
-pub use quilha_assets::AssetError;
-use quilha_assets::Model;
+pub use quilha_engine::assets::AssetError;
+use quilha_engine::assets::{self, Model};
 use quilha_engine::glam::{Mat4, Vec3};
 use quilha_engine::render::{
-    Camera, ColorSpace, Filter, Gpu, Material, MaterialData, MeshData, MeshInstance, Object,
-    Projection, RenderError, Renderer, Sampling, Scene, Shape, TextureData, TextureHandle, Vertex,
-    View, Wrap,
+    Camera, Gpu, Material, Object, Projection, Renderer, Scene, Shape, View,
 };
-use quilha_engine::{App, FlyCamera, Input};
+use quilha_engine::{App, EngineError, FlyCamera, Input, upload_model};
 
 /// Made by `cargo run -p demo-model --example make_boat`.
 const BOAT: &[u8] = include_bytes!("../assets/boat.glb");
@@ -25,12 +23,12 @@ pub struct ModelDemo {
 impl ModelDemo {
     /// The model that comes with the demo.
     pub fn boat() -> Result<Self, AssetError> {
-        Ok(Self::new(quilha_assets::parse_gltf(BOAT, None)?))
+        Ok(Self::new(assets::parse_gltf(BOAT, None)?))
     }
 
     /// Any `.gltf` or `.glb` file.
     pub fn open(path: &Path) -> Result<Self, AssetError> {
-        Ok(Self::new(quilha_assets::load_gltf(path)?))
+        Ok(Self::new(assets::load_gltf(path)?))
     }
 
     /// Places the floor under `model` and frames it from the side the sun lights.
@@ -111,8 +109,8 @@ impl App for ModelDemo {
         "Quilha - model"
     }
 
-    fn load(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<(), RenderError> {
-        self.scene.meshes = upload(&self.model, gpu, renderer)?;
+    fn load(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<(), EngineError> {
+        self.scene.meshes = upload_model(&self.model, gpu, renderer)?;
         Ok(())
     }
 
@@ -122,100 +120,5 @@ impl App for ModelDemo {
 
     fn view(&self) -> View<'_> {
         View::Scene(&self.scene)
-    }
-}
-
-/// Sends `model` to the GPU and returns what to put in [`Scene::meshes`].
-pub fn upload(
-    model: &Model,
-    gpu: &Gpu,
-    renderer: &mut Renderer,
-) -> Result<Vec<MeshInstance>, RenderError> {
-    let mut meshes = Vec::with_capacity(model.primitives.len());
-    for primitive in &model.primitives {
-        let vertices = primitive
-            .positions
-            .iter()
-            .zip(&primitive.normals)
-            .zip(&primitive.uvs)
-            .map(|((&position, &normal), &uv)| Vertex {
-                position,
-                normal,
-                uv,
-            })
-            .collect();
-        let indices = primitive.indices.clone();
-        meshes.push(renderer.add_mesh(gpu, &MeshData { vertices, indices })?);
-    }
-
-    // The same image can hold colors for one material and data for another, so
-    // a texture is identified by its color space too.
-    let mut uploaded: Vec<(usize, ColorSpace, TextureHandle)> = Vec::new();
-    let mut texture = |renderer: &mut Renderer, index: Option<usize>, color_space| {
-        let Some(index) = index else {
-            return Ok(None);
-        };
-        if let Some(&(.., handle)) = uploaded
-            .iter()
-            .find(|&&(i, space, _)| i == index && space == color_space)
-        {
-            return Ok(Some(handle));
-        }
-        let texture = &model.textures[index];
-        let data = TextureData {
-            image: &model.images[texture.image],
-            color_space,
-            sampling: Sampling {
-                wrap_u: wrap(texture.wrap_u),
-                wrap_v: wrap(texture.wrap_v),
-                filter: match texture.filter {
-                    quilha_assets::Filter::Linear => Filter::Linear,
-                    quilha_assets::Filter::Nearest => Filter::Nearest,
-                },
-            },
-        };
-        let handle = renderer.add_texture(gpu, data)?;
-        uploaded.push((index, color_space, handle));
-        Ok::<_, RenderError>(Some(handle))
-    };
-
-    let mut materials = Vec::with_capacity(model.materials.len());
-    for material in &model.materials {
-        let data = MaterialData {
-            base_color: material.base_color,
-            base_color_texture: texture(renderer, material.base_color_texture, ColorSpace::Srgb)?,
-            metallic: material.metallic,
-            roughness: material.roughness,
-            metallic_roughness_texture: texture(
-                renderer,
-                material.metallic_roughness_texture,
-                ColorSpace::Linear,
-            )?,
-            normal_texture: texture(renderer, material.normal_texture, ColorSpace::Linear)?,
-            normal_scale: material.normal_scale,
-            emissive: material.emissive,
-            emissive_texture: texture(renderer, material.emissive_texture, ColorSpace::Srgb)?,
-            alpha_cutoff: material.alpha_cutoff,
-            double_sided: material.double_sided,
-        };
-        materials.push(renderer.add_material(gpu, data)?);
-    }
-
-    Ok(model
-        .instances
-        .iter()
-        .map(|instance| MeshInstance {
-            mesh: meshes[instance.primitive],
-            material: materials[instance.material],
-            transform: instance.transform,
-        })
-        .collect())
-}
-
-fn wrap(wrap: quilha_assets::Wrap) -> Wrap {
-    match wrap {
-        quilha_assets::Wrap::Repeat => Wrap::Repeat,
-        quilha_assets::Wrap::Mirror => Wrap::Mirror,
-        quilha_assets::Wrap::Clamp => Wrap::Clamp,
     }
 }

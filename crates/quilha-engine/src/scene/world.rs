@@ -12,7 +12,7 @@ use bevy_ecs::world::World;
 use glam::{Mat4, Vec3};
 use quilha_render as render;
 
-use super::{Camera, EntityRecord, Material, Shape, Sky, Sun, Transform};
+use super::{Camera, EntityRecord, Material, Model, Models, Shape, Sky, Sun, Transform};
 
 /// The id the entity has in its scene.
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
@@ -95,11 +95,20 @@ pub(crate) fn active_camera(world: &mut World) -> Option<Entity> {
 }
 
 /// What the renderer draws for `world`. A missing camera, sun or sky takes the
-/// renderer's default, so the scene is never black.
-pub fn extract(world: &mut World) -> render::Scene {
+/// renderer's default, so the scene is never black. A `Model` that is not in
+/// `models` is not drawn.
+pub fn extract(world: &mut World, models: &Models) -> render::Scene {
     let placed = walk(world);
     let mut scene = render::Scene::default();
     for &(entity, matrix) in &placed {
+        let model = world.get::<Model>(entity);
+        if let Some(parts) = model.and_then(|model| models.get(&model.path)) {
+            scene.meshes.extend(parts.iter().map(|part| {
+                let mut part = *part;
+                part.transform = matrix * part.transform;
+                part
+            }));
+        }
         let Some(&shape) = world.get::<Shape>(entity) else {
             continue;
         };
@@ -203,7 +212,7 @@ pub(super) mod tests {
     fn extracted(entities: &[EntityRecord]) -> render::Scene {
         let mut world = World::new();
         spawn(&mut world, entities);
-        extract(&mut world)
+        extract(&mut world, &Models::new())
     }
 
     fn position(object: &render::Object) -> Vec3 {
@@ -303,7 +312,7 @@ pub(super) mod tests {
         };
         let real = world.spawn(lens).id();
         assert_eq!(active_camera(&mut world), Some(real));
-        assert_eq!(extract(&mut world).camera.near, 0.5);
+        assert_eq!(extract(&mut world, &Models::new()).camera.near, 0.5);
     }
 
     #[test]

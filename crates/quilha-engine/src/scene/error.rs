@@ -100,6 +100,13 @@ pub enum Problem {
         "Sun.direction cannot be normalized: it is zero, too small or too large. Point it the way the light travels, such as (0, -1, 0)"
     )]
     BadDirection,
+    #[error(
+        "Model.path is {path:?}. Use a .gltf or .glb file relative to the scene file and written with /, such as \"models/boat.glb\""
+    )]
+    BadModelPath { path: String },
+    /// The file of a `Model` is missing or broken. The text names it.
+    #[error("{0}")]
+    BadModel(String),
     #[error("a camera cannot have roll. Set the third value of Transform.rotation to 0")]
     CameraRoll,
     #[error(

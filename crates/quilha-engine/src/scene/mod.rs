@@ -6,6 +6,7 @@ mod document;
 mod entity;
 mod error;
 mod format;
+mod models;
 mod player;
 mod schema;
 mod validate;
@@ -17,7 +18,7 @@ pub use error::*;
 pub use schema::*;
 // Some of these have nothing public to re-export at times.
 #[allow(unused_imports)]
-pub use {command::*, document::*, format::*, player::*, validate::*, world::*};
+pub use {command::*, document::*, format::*, models::*, player::*, validate::*, world::*};
 
 /// The one RON dialect of scenes and command lists: `Material(color: ...)`
 /// without doubled parentheses and `parent: "lamp"` without `Some`.

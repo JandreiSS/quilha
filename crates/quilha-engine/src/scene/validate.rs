@@ -89,6 +89,12 @@ pub(crate) fn validate(entities: &[EntityRecord]) -> Vec<Issue> {
                     issue(Place::Field(kind, field.name()), problem);
                 }
             }
+            if let ComponentData::Model(model) = data
+                && !is_model_path(&model.path)
+            {
+                let path = model.path.clone();
+                issue(Place::Field(kind, "path"), Problem::BadModelPath { path });
+            }
             if let ComponentData::Sun(sun) = data
                 && sun.direction.iter().all(|value| value.is_finite())
                 && Vec3::from_array(sun.direction).try_normalize().is_none()
@@ -140,6 +146,16 @@ pub(crate) fn validate(entities: &[EntityRecord]) -> Vec<Issue> {
     issues
 }
 
+/// Whether the path means the same file on every computer and system.
+fn is_model_path(path: &str) -> bool {
+    let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
+    let is_model = ["gltf", "glb"]
+        .iter()
+        .any(|known| extension.eq_ignore_ascii_case(known));
+    let foreign = |c: char| c == '\\' || c == ':' || c.is_control();
+    is_model && !path.starts_with('/') && !path.contains(foreign)
+}
+
 /// The highest ancestor of each entity, `usize::MAX` for those in or below a
 /// cycle. Visits every entity once.
 fn tops(entities: &[EntityRecord], ids: &HashMap<&str, usize>) -> Vec<usize> {
@@ -170,7 +186,7 @@ fn number_problem(kind: ComponentKind, field: &NamedField, value: FieldValue) ->
     let numbers = match value {
         FieldValue::Number(number) => vec![number],
         FieldValue::Vec3(numbers) => numbers.to_vec(),
-        FieldValue::Bool(_) => return None,
+        FieldValue::Bool(_) | FieldValue::Text(_) => return None,
     };
     let name = field.name();
     numbers.into_iter().find_map(|value| {
@@ -248,7 +264,7 @@ fn report_cycle(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::{Camera, Material, Sun, Transform, schemas};
+    use crate::scene::{Camera, Material, Model, Sun, Transform, schemas};
 
     fn entity(id: &str, components: Vec<ComponentData>) -> EntityRecord {
         EntityRecord {
@@ -383,6 +399,31 @@ mod tests {
                     _ => panic!("element {element}: {found:?}"),
                 }
             }
+        }
+    }
+
+    #[test]
+    fn model_paths_are_portable() {
+        let model = |path: &str| {
+            problems(vec![ComponentData::Model(Model {
+                path: path.to_owned(),
+            })])
+        };
+        for path in ["boat.glb", "../assets/Boat 2.GLTF"] {
+            assert_eq!(model(path), [], "{path}");
+        }
+        for path in [
+            "",
+            "boat",
+            "boat.obj",
+            "/boat.glb",
+            "//server/boat.glb",
+            "C:/boat.glb",
+            "models\\boat.glb",
+            "a\nb.glb",
+        ] {
+            let path = path.to_owned();
+            assert_eq!(model(&path), [Problem::BadModelPath { path }]);
         }
     }
 

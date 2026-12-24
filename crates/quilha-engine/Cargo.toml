@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 quilha-core.workspace = true
+quilha-assets.workspace = true
 quilha-render.workspace = true
 bevy_ecs.workspace = true
 bevy_reflect.workspace = true
