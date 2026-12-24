@@ -1,5 +1,7 @@
 mod common;
 
+use std::path::Path;
+
 use common::*;
 use image::ImageFormat;
 use quilha_assets::{Filter, Model, Vec2, Vec3, Vec4, Wrap, load_gltf, parse_gltf};
@@ -428,4 +430,47 @@ fn ignored_parts_do_not_refuse_the_file() {
     assert_eq!(model.materials.len(), 1);
     assert_eq!(model.materials[0].normal_texture, None);
     assert!(model.materials[0].base_color_texture.is_some());
+}
+
+#[test]
+fn the_fingerprint_of_a_file_is_fixed() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../demos/model/assets/boat.glb");
+    let boat = load_gltf(&path).expect("the demo boat loads");
+    assert_eq!(boat.fingerprint(), 0xd8dd_7fd2_39b8_a636);
+}
+
+#[test]
+fn the_fingerprint_follows_the_content() {
+    let model = parse(&textured().glb());
+    let number = model.fingerprint();
+    let changed = |change: fn(&mut Model)| {
+        let mut other = model.clone();
+        change(&mut other);
+        other.fingerprint() != number
+    };
+    assert!(changed(|m| m.primitives[0].positions[0].x += 0.5), "vertex");
+    assert!(
+        changed(|m| m.images[0].get_pixel_mut(1, 2).0[3] ^= 1),
+        "texel"
+    );
+    assert!(changed(|m| m.materials[0].roughness *= 0.5), "material");
+    assert!(
+        changed(|m| m.instances[0].transform.w_axis.y += 1.0),
+        "place"
+    );
+    assert!(!changed(|m| m.materials[0].name = Some("other".into())));
+}
+
+/// The second float of a pair holds the top bit of its word, and a product only
+/// carries upwards: two signs flipped there must not cancel out.
+#[test]
+fn flipped_signs_do_not_cancel_in_the_fingerprint() {
+    let mut model = parse(&textured().glb());
+    let number = |model: &mut Model, v: f32| {
+        for uv in &mut model.primitives[0].uvs[..2] {
+            uv.y = v;
+        }
+        model.fingerprint()
+    };
+    assert_ne!(number(&mut model, 1.0), number(&mut model, -1.0));
 }

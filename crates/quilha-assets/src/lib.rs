@@ -6,6 +6,7 @@
 
 mod accessor;
 mod error;
+mod fingerprint;
 mod gltf_import;
 mod material;
 mod mesh;
