@@ -13,6 +13,7 @@
                 Camera(
                     fov_y: 60.0,
                     near: 0.05,
+                    exposure: 0.0,
                 ),
             ],
         ),
@@ -23,6 +24,7 @@
                 Sun(
                     direction: (0.7, -1.0, -0.4),
                     color: (4.4, 4.0, 3.4),
+                    shadow_distance: 60.0,
                 ),
             ],
         ),
@@ -50,6 +52,8 @@
                 Material(
                     color: (0.2, 0.2, 0.2),
                     roughness: 0.9,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
                     grid: true,
                 ),
             ],

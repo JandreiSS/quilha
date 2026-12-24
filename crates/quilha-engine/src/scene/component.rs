@@ -56,6 +56,9 @@ pub struct Camera {
     /// Distance to the near plane in meters.
     #[reflect(@0.001..=10.0_f32)]
     pub near: f32,
+    /// Brightness of the picture in EV: each unit up doubles the light.
+    #[reflect(@-16.0..=16.0_f32)]
+    pub exposure: f32,
 }
 
 impl Default for Camera {
@@ -63,6 +66,7 @@ impl Default for Camera {
         Self {
             fov_y: 60.0,
             near: 0.05,
+            exposure: 0.0,
         }
     }
 }
@@ -77,6 +81,9 @@ pub struct Sun {
     /// Light intensity in linear RGB.
     #[reflect(@0.0..=1000.0_f32)]
     pub color: [f32; 3],
+    /// Meters from the camera that have shadows; 0 turns them off.
+    #[reflect(@0.0..=10000.0_f32)]
+    pub shadow_distance: f32,
 }
 
 impl Default for Sun {
@@ -85,6 +92,7 @@ impl Default for Sun {
         Self {
             direction: sun.direction.to_array(),
             color: sun.color.to_array(),
+            shadow_distance: sun.shadow_distance,
         }
     }
 }
@@ -111,6 +119,74 @@ impl Default for Sky {
             zenith: sky.zenith.to_array(),
             horizon: sky.horizon.to_array(),
             ground: sky.ground.to_array(),
+        }
+    }
+}
+
+/// A lamp that shines in every direction and fades with the square of the
+/// distance.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[require(Transform)]
+#[serde(default, deny_unknown_fields)]
+pub struct PointLight {
+    /// Irradiance at one meter in linear RGB, in the same unit as `Sun.color`.
+    #[reflect(@0.0..=100000.0_f32)]
+    pub color: [f32; 3],
+    /// Meters at which the light has faded to nothing. `Transform.scale` does
+    /// not change it.
+    #[reflect(@0.01..=1000.0_f32)]
+    pub range: f32,
+    /// Whether things block this light. Only a limited number of lights can.
+    pub shadows: bool,
+}
+
+impl Default for PointLight {
+    fn default() -> Self {
+        Self {
+            color: [10.0; 3],
+            range: 10.0,
+            shadows: false,
+        }
+    }
+}
+
+/// A lamp that shines in a cone towards its local `-Z`, and fades with the
+/// square of the distance.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[require(Transform)]
+#[serde(default, deny_unknown_fields)]
+pub struct SpotLight {
+    /// Irradiance at one meter in linear RGB, in the same unit as `Sun.color`.
+    #[reflect(@0.0..=100000.0_f32)]
+    pub color: [f32; 3],
+    /// Meters at which the light has faded to nothing. `Transform.scale` does
+    /// not change it.
+    #[reflect(@0.01..=1000.0_f32)]
+    pub range: f32,
+    /// Whether things block this light. Only a limited number of lights can.
+    pub shadows: bool,
+    /// Degrees from the axis inside of which the light has full strength. At
+    /// most `outer_angle`.
+    #[reflect(@0.0..=80.0_f32)]
+    pub inner_angle: f32,
+    /// Degrees from the axis outside of which there is no light.
+    #[reflect(@1.0..=80.0_f32)]
+    pub outer_angle: f32,
+}
+
+impl Default for SpotLight {
+    fn default() -> Self {
+        let PointLight {
+            color,
+            range,
+            shadows,
+        } = PointLight::default();
+        Self {
+            color,
+            range,
+            shadows,
+            inner_angle: 20.0,
+            outer_angle: 30.0,
         }
     }
 }
@@ -150,6 +226,13 @@ pub struct Material {
     /// 0 is a mirror-like highlight, 1 is fully matte.
     #[reflect(@0.0..=1.0_f32)]
     pub roughness: f32,
+    /// 0 is plastic, wood or stone; 1 is bare metal.
+    #[reflect(@0.0..=1.0_f32)]
+    pub metallic: f32,
+    /// Light the surface gives off by itself, in linear RGB. It does not light
+    /// what is around: add a `PointLight` for that.
+    #[reflect(@0.0..=1000.0_f32)]
+    pub emissive: [f32; 3],
     /// Draws a one-meter grid in world space, useful as a ruler on floors.
     pub grid: bool,
 }
@@ -160,6 +243,8 @@ impl Default for Material {
         Self {
             color: material.color.to_array(),
             roughness: material.roughness,
+            metallic: material.metallic,
+            emissive: material.emissive.to_array(),
             grid: material.grid,
         }
     }
@@ -225,7 +310,9 @@ macro_rules! components {
     };
 }
 
-components!(Transform, Camera, Sun, Sky, Shape, Material, Model);
+components!(
+    Transform, Camera, Sun, Sky, PointLight, SpotLight, Shape, Material, Model
+);
 
 impl fmt::Display for ComponentKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -244,10 +331,12 @@ mod tests {
         let ours = Camera::default();
         assert_eq!(ours.fov_y.to_radians(), camera.fov_y);
         assert_eq!(ours.near, camera.near);
+        assert_eq!(ours.exposure, camera.exposure);
 
         let sun = render::Sun::default();
         assert_eq!(Sun::default().direction, sun.direction.to_array());
         assert_eq!(Sun::default().color, sun.color.to_array());
+        assert_eq!(Sun::default().shadow_distance, sun.shadow_distance);
 
         let sky = render::Sky::default();
         assert_eq!(Sky::default().zenith, sky.zenith.to_array());
@@ -258,6 +347,8 @@ mod tests {
         assert_eq!(Material::default().color, material.color.to_array());
         assert_eq!(Material::default().roughness, material.roughness);
         assert_eq!(Material::default().grid, material.grid);
+        assert_eq!(Material::default().metallic, material.metallic);
+        assert_eq!(Material::default().emissive, material.emissive.to_array());
     }
 
     #[test]

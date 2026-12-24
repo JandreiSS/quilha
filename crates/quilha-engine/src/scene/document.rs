@@ -555,6 +555,7 @@ mod tests {
                         color: [0.1, 0.2, 0.3],
                         roughness: 1e-7,
                         grid: true,
+                        ..Material::default()
                     }),
                 ),
                 set("b", ComponentData::Shape(Shape::Sphere)),

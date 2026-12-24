@@ -12,7 +12,10 @@ use bevy_ecs::world::World;
 use glam::{Mat4, Vec3};
 use quilha_render as render;
 
-use super::{Camera, EntityRecord, Material, Model, Models, Shape, Sky, Sun, Transform};
+use super::{
+    Camera, EntityRecord, Material, Model, Models, PointLight, Shape, Sky, SpotLight, Sun,
+    Transform,
+};
 
 /// The id the entity has in its scene.
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
@@ -109,6 +112,28 @@ pub fn extract(world: &mut World, models: &Models) -> render::Scene {
                 part
             }));
         }
+        if let Some(light) = world.get::<PointLight>(entity) {
+            scene.lights.push(render::Light {
+                position: matrix.transform_point3(Vec3::ZERO),
+                color: Vec3::from_array(light.color),
+                range: light.range,
+                kind: render::LightKind::Point,
+                shadows: light.shadows,
+            });
+        }
+        if let Some(light) = world.get::<SpotLight>(entity) {
+            scene.lights.push(render::Light {
+                position: matrix.transform_point3(Vec3::ZERO),
+                color: Vec3::from_array(light.color),
+                range: light.range,
+                kind: render::LightKind::Spot {
+                    direction: forward(matrix),
+                    inner_angle: light.inner_angle.to_radians(),
+                    outer_angle: light.outer_angle.to_radians(),
+                },
+                shadows: light.shadows,
+            });
+        }
         let Some(&shape) = world.get::<Shape>(entity) else {
             continue;
         };
@@ -124,8 +149,9 @@ pub fn extract(world: &mut World, models: &Models) -> render::Scene {
             material: material.map_or_else(Default::default, |material| render::Material {
                 color: Vec3::from_array(material.color),
                 roughness: material.roughness,
+                metallic: material.metallic,
+                emissive: Vec3::from_array(material.emissive),
                 grid: material.grid,
-                ..Default::default()
             }),
         });
     }
@@ -141,7 +167,7 @@ pub fn extract(world: &mut World, models: &Models) -> render::Scene {
         scene.sun = render::Sun {
             direction: Vec3::from_array(sun.direction),
             color: Vec3::from_array(sun.color),
-            ..Default::default()
+            shadow_distance: sun.shadow_distance,
         };
     }
     if let Some(sky) = placed
@@ -157,12 +183,17 @@ pub fn extract(world: &mut World, models: &Models) -> render::Scene {
     scene
 }
 
+/// Where the local `-Z` of `matrix` points, in the world.
+fn forward(matrix: Mat4) -> Vec3 {
+    matrix
+        .transform_vector3(Vec3::NEG_Z)
+        .normalize_or(Vec3::NEG_Z)
+}
+
 /// The renderer's camera has no roll or scale, so only the position and the
 /// direction of `matrix` are kept.
 fn place_camera(camera: &mut render::Camera, lens: &Camera, matrix: Mat4) {
-    let forward = matrix
-        .transform_vector3(Vec3::NEG_Z)
-        .normalize_or(Vec3::NEG_Z);
+    let forward = forward(matrix);
     let level = forward.x * forward.x + forward.z * forward.z;
     camera.position = matrix.transform_point3(Vec3::ZERO);
     // `asin(y)` would lose precision close to straight up or down.
@@ -176,6 +207,7 @@ fn place_camera(camera: &mut render::Camera, lens: &Camera, matrix: Mat4) {
     };
     camera.fov_y = lens.fov_y.to_radians();
     camera.near = lens.near;
+    camera.exposure = lens.exposure;
 }
 
 #[cfg(test)]
@@ -376,6 +408,8 @@ pub(super) mod tests {
                     ComponentData::Material(Material {
                         color: [0.1, 0.2, 0.3],
                         roughness: 0.4,
+                        metallic: 0.7,
+                        emissive: [2.0, 0.5, 0.25],
                         grid: true,
                     }),
                 ],
@@ -386,6 +420,7 @@ pub(super) mod tests {
                 vec![ComponentData::Camera(Camera {
                     fov_y: 90.0,
                     near: 0.5,
+                    exposure: -1.5,
                 })],
             ),
             record(
@@ -394,6 +429,7 @@ pub(super) mod tests {
                 vec![ComponentData::Sun(Sun {
                     direction: [1.0, -2.0, 3.0],
                     color: [4.0, 5.0, 6.0],
+                    shadow_distance: 25.0,
                 })],
             ),
             record(
@@ -411,6 +447,10 @@ pub(super) mod tests {
         assert_eq!(floor.material.color, Vec3::new(0.1, 0.2, 0.3));
         assert_eq!(floor.material.roughness, 0.4);
         assert!(floor.material.grid);
+        assert_eq!(floor.material.metallic, 0.7);
+        assert_eq!(floor.material.emissive, Vec3::new(2.0, 0.5, 0.25));
+        assert_eq!(scene.camera.exposure, -1.5);
+        assert_eq!(scene.sun.shadow_distance, 25.0);
         assert_eq!(scene.camera.fov_y, 90_f32.to_radians());
         assert_eq!(scene.camera.near, 0.5);
         assert_eq!(scene.sun.direction, Vec3::new(1.0, -2.0, 3.0));
@@ -418,6 +458,70 @@ pub(super) mod tests {
         assert_eq!(scene.sky.zenith, Vec3::new(0.1, 0.0, 0.0));
         assert_eq!(scene.sky.horizon, Vec3::new(0.0, 0.2, 0.0));
         assert_eq!(scene.sky.ground, Vec3::new(0.0, 0.0, 0.3));
+    }
+
+    #[test]
+    fn lights_follow_their_parents_and_keep_their_range() {
+        let rig = ComponentData::Transform(Transform {
+            position: [10.0, 2.0, 0.0],
+            rotation: [0.0, 90.0, 0.0],
+            scale: [3.0; 3],
+        });
+        let point = ComponentData::PointLight(PointLight {
+            color: [1.0, 2.0, 3.0],
+            range: 4.0,
+            shadows: true,
+        });
+        let spot = ComponentData::SpotLight(SpotLight {
+            color: [4.0, 5.0, 6.0],
+            range: 7.0,
+            shadows: false,
+            inner_angle: 15.0,
+            outer_angle: 45.0,
+        });
+        // Listed child first: a light does not depend on the order.
+        let scene = extracted(&[
+            record(
+                "point",
+                Some("rig"),
+                vec![placed([0.0, 0.0, -1.0], [0.0; 3]), point],
+            ),
+            record(
+                "spot",
+                Some("rig"),
+                vec![placed([0.0; 3], [-90.0, 0.0, 0.0]), spot.clone()],
+            ),
+            record("level", Some("rig"), vec![spot]),
+            record("rig", None, vec![rig]),
+        ]);
+        let [point, down, level] = scene.lights[..] else {
+            panic!("{:?}", scene.lights);
+        };
+        assert_eq!(point.kind, render::LightKind::Point);
+        assert!(
+            point.position.abs_diff_eq(Vec3::new(7.0, 2.0, 0.0), 1e-5),
+            "{}",
+            point.position
+        );
+        assert_eq!(point.color, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!((point.range, point.shadows), (4.0, true));
+
+        assert_eq!(down.color, Vec3::new(4.0, 5.0, 6.0));
+        assert_eq!((down.range, down.shadows), (7.0, false));
+        // Pitched down by itself, and turned with the rig.
+        for (light, expected) in [(down, Vec3::NEG_Y), (level, Vec3::NEG_X)] {
+            let render::LightKind::Spot {
+                direction,
+                inner_angle,
+                outer_angle,
+            } = light.kind
+            else {
+                panic!("{light:?}");
+            };
+            assert!(direction.abs_diff_eq(expected, 1e-5), "{direction}");
+            assert_eq!(inner_angle, 15_f32.to_radians());
+            assert_eq!(outer_angle, 45_f32.to_radians());
+        }
     }
 
     #[test]

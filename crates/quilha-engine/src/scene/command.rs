@@ -251,7 +251,7 @@ mod tests {
         );
         assert_eq!(
             lines[2],
-            r#"c.ron:5:51: Material has no field "colour". Did you mean "color"? Fields: color, roughness, grid"#
+            r#"c.ron:5:51: Material has no field "colour". Did you mean "color"? Fields: color, roughness, metallic, emissive, grid"#
         );
         assert_eq!(
             lines[3],

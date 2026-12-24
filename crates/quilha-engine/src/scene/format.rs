@@ -477,7 +477,7 @@ mod tests {
             Material(colour: (1.0, 0.0, 0.0)),
         ]),"#,
             &[
-                r#"t.ron:7:22: entity "cube": Material has no field "colour". Did you mean "color"? Fields: color, roughness, grid"#,
+                r#"t.ron:7:22: entity "cube": Material has no field "colour". Did you mean "color"? Fields: color, roughness, metallic, emissive, grid"#,
             ],
         );
         check(

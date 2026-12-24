@@ -104,6 +104,10 @@ pub enum Problem {
         "Model.path is {path:?}. Use a .gltf or .glb file relative to the scene file and written with /, such as \"models/boat.glb\""
     )]
     BadModelPath { path: String },
+    #[error(
+        "SpotLight.inner_angle is {inner} degrees, wider than outer_angle ({outer}). Make inner_angle at most outer_angle"
+    )]
+    SpotAngles { inner: f32, outer: f32 },
     /// The file of a `Model` is missing or broken. The text names it.
     #[error("{0}")]
     BadModel(String),

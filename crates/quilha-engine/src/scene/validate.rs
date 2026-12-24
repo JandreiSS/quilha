@@ -95,6 +95,18 @@ pub(crate) fn validate(entities: &[EntityRecord]) -> Vec<Issue> {
                 let path = model.path.clone();
                 issue(Place::Field(kind, "path"), Problem::BadModelPath { path });
             }
+            // Non-finite angles are already reported.
+            if let ComponentData::SpotLight(spot) = data
+                && spot.inner_angle.is_finite()
+                && spot.outer_angle.is_finite()
+                && spot.inner_angle > spot.outer_angle
+            {
+                let problem = Problem::SpotAngles {
+                    inner: spot.inner_angle,
+                    outer: spot.outer_angle,
+                };
+                issue(Place::Field(kind, "inner_angle"), problem);
+            }
             if let ComponentData::Sun(sun) = data
                 && sun.direction.iter().all(|value| value.is_finite())
                 && Vec3::from_array(sun.direction).try_normalize().is_none()
@@ -265,7 +277,7 @@ fn report_cycle(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::{Camera, Material, Model, Sun, Transform, schemas};
+    use crate::scene::{Camera, Material, Model, SpotLight, Sun, Transform, schemas};
 
     fn entity(id: &str, components: Vec<ComponentData>) -> EntityRecord {
         EntityRecord {
@@ -344,12 +356,35 @@ mod tests {
                         .from_str::<ComponentData>(&text)
                         .unwrap();
                     assert_eq!(data.kind(), kind);
-                    assert_eq!(problems(vec![data]).is_empty(), valid, "{text}");
+                    // One angle at its limit may pass the other's default,
+                    // which `spot_angles_are_ordered` covers.
+                    let mut found = problems(vec![data]);
+                    found.retain(|problem| !matches!(problem, Problem::SpotAngles { .. }));
+                    assert_eq!(found.is_empty(), valid, "{text}");
                     checked += 1;
                 }
             }
         }
         assert!(checked > 20);
+    }
+
+    #[test]
+    fn spot_angles_are_ordered() {
+        let spot = |inner_angle, outer_angle| {
+            problems(vec![ComponentData::SpotLight(SpotLight {
+                inner_angle,
+                outer_angle,
+                ..SpotLight::default()
+            })])
+        };
+        assert_eq!(spot(0.0, 1.0), []);
+        assert_eq!(spot(30.0, 30.0), []);
+        let (inner, outer) = (30.5, 30.0);
+        assert_eq!(spot(inner, outer), [Problem::SpotAngles { inner, outer }]);
+        assert!(matches!(
+            spot(f32::INFINITY, 30.0)[..],
+            [Problem::NotFinite { .. }]
+        ));
     }
 
     #[test]

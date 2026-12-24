@@ -5,7 +5,8 @@
 //!
 //! The boat exercises the importer: node hierarchy, a hull half reused with a
 //! negative scale, shared meshes, embedded textures, a double-sided sail, an
-//! alpha-masked net and an emissive lantern.
+//! alpha-masked net, an emissive lantern, a normal map on the wood and a
+//! metallic-roughness texture on the brass.
 
 use std::error::Error;
 use std::f32::consts::{FRAC_PI_2, TAU};
@@ -22,14 +23,26 @@ fn main() -> Result<(), Box<dyn Error>> {
     let wood = glb.texture(&planks())?;
     let canvas = glb.texture(&canvas())?;
     let net = glb.texture(&net())?;
+    let relief = glb.texture(&plank_relief())?;
+    let brushed = glb.texture(&brushed_brass())?;
+    let brass = glb.material(json!({
+        "name": "brass",
+        // The texture has the roughness in green and the metalness in blue.
+        "pbrMetallicRoughness": {
+            "baseColorFactor": [0.78, 0.55, 0.22, 1.0], "metallicFactor": 1.0, "roughnessFactor": 1.0,
+            "metallicRoughnessTexture": { "index": brushed },
+        },
+    }));
     let hull = glb.material(json!({
         "name": "hull", "doubleSided": true,
+        "normalTexture": { "index": relief },
         "pbrMetallicRoughness": {
             "baseColorTexture": { "index": wood }, "metallicFactor": 0.0, "roughnessFactor": 0.45,
         },
     }));
     let deck = glb.material(json!({
         "name": "deck",
+        "normalTexture": { "index": relief },
         "pbrMetallicRoughness": {
             "baseColorTexture": { "index": wood }, "baseColorFactor": [1.0, 0.85, 0.65, 1.0],
             "metallicFactor": 0.0, "roughnessFactor": 0.8,
@@ -68,6 +81,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let block = glb.mesh("block", &[(stand, Surface::cuboid())]);
     let lantern = glb.mesh("lantern", &[(light, Surface::cuboid())]);
     let pole = glb.mesh("pole", &[(spar, Surface::cylinder(24))]);
+    let band = glb.mesh("band", &[(brass, Surface::cylinder(24))]);
     let sail = glb.mesh("sail", &[(sail, Surface::grid(16, 16, sail_point))]);
     let net = glb.mesh("net", &[(rope, Surface::grid(8, 8, net_point))]);
 
@@ -80,7 +94,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         { "name": "starboard", "mesh": half, "children": [8] },
         { "name": "port", "mesh": half, "scale": [-1, 1, 1], "children": [9] },
         { "name": "keel", "mesh": keel, "translation": [0, -0.06, -0.15], "scale": [0.09, 0.34, 2.9] },
-        { "name": "rig", "translation": [0, 0.6, 0.35], "children": [10, 11, 12, 13] },
+        { "name": "rig", "translation": [0, 0.6, 0.35], "children": [10, 11, 12, 13, 14, 15] },
         { "name": "net starboard", "mesh": net },
         { "name": "net port", "mesh": net },
         { "name": "mast", "mesh": pole, "scale": [0.09, 3.3, 0.09] },
@@ -89,6 +103,8 @@ fn main() -> Result<(), Box<dyn Error>> {
           "scale": [0.07, 1.9, 0.07] },
         { "name": "sail", "mesh": sail, "translation": [0, 0.72, -0.06] },
         { "name": "lantern", "mesh": lantern, "translation": [0, 3.36, 0], "scale": [0.16, 0.2, 0.16] },
+        { "name": "mast collar", "mesh": band, "translation": [0, 0.42, 0], "scale": [0.16, 0.14, 0.16] },
+        { "name": "lantern cap", "mesh": band, "translation": [0, 3.46, 0], "scale": [0.22, 0.04, 0.22] },
     ]);
 
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/boat.glb");
@@ -262,18 +278,89 @@ fn color(rgb: [f32; 3], shade: f32) -> Rgba<u8> {
     Rgba([r, g, b, 255])
 }
 
+/// Width of a plank and length of the wood textures, in pixels.
+const PLANK: u32 = 32;
+const LENGTH: u32 = 256;
+
+/// The plank of a pixel, how far across it is and how far past its end joint.
+fn plank_at(x: u32, y: u32) -> (u32, u32, u32) {
+    let plank = y / PLANK;
+    (plank, y % PLANK, (x + plank * 97) % LENGTH)
+}
+
 /// Eight planks along `u`, each with its own tone, grain and end joint.
 fn planks() -> RgbaImage {
-    const PLANK: u32 = 32;
-    RgbaImage::from_fn(256, PLANK * 8, |x, y| {
-        let (plank, across) = (y / PLANK, y % PLANK);
-        let joint = (x + plank * 97) % 256;
+    RgbaImage::from_fn(LENGTH, PLANK * 8, |x, y| {
+        let (plank, across, joint) = plank_at(x, y);
         if across < 2 || joint < 2 {
             return color([38.0, 22.0, 12.0], 1.0);
         }
         let tone = 0.82 + 0.3 * noise(plank, 7);
         let grain = 0.9 + 0.2 * noise(x / 24 + plank * 31, y);
         color([168.0, 108.0, 58.0], tone * grain)
+    })
+}
+
+/// Noise that changes smoothly, over cells of `cell` pixels, and repeats with
+/// the wood textures.
+fn smooth_noise(x: u32, y: u32, cell: (u32, u32)) -> f32 {
+    let (columns, rows) = (LENGTH / cell.0, PLANK * 8 / cell.1);
+    let at = |column: u32, row: u32| noise(column % columns, row % rows);
+    let (column, row) = (x / cell.0, y / cell.1);
+    let ease = |t: f32| t * t * (3.0 - 2.0 * t);
+    let tx = ease((x % cell.0) as f32 / cell.0 as f32);
+    let ty = ease((y % cell.1) as f32 / cell.1 as f32);
+    let top = at(column, row) * (1.0 - tx) + at(column + 1, row) * tx;
+    let bottom = at(column, row + 1) * (1.0 - tx) + at(column + 1, row + 1) * tx;
+    top * (1.0 - ty) + bottom * ty
+}
+
+/// Height of the wood, in pixels: rounded edges around each plank and a faint
+/// grain along it.
+fn plank_height(x: u32, y: u32) -> f32 {
+    let (_, across, joint) = plank_at(x, y);
+    // Pixels from the groove, which takes the first two of each side.
+    let from_groove = |at: u32, side: u32| at.saturating_sub(1).min(side - at);
+    let edge = from_groove(across, PLANK).min(from_groove(joint, LENGTH));
+    let bevel = (edge as f32 / 4.0).min(1.0);
+    let grain = smooth_noise(x, y, (32, 4));
+    1.4 * bevel * (2.0 - bevel) + 0.5 * bevel * grain
+}
+
+/// The normal map of [`planks`]: `+X` is towards `+u` and `+Y`, the green of
+/// glTF, towards the top of the image.
+fn plank_relief() -> RgbaImage {
+    let (width, height) = (LENGTH, PLANK * 8);
+    RgbaImage::from_fn(width, height, |x, y| {
+        let slope = |after: f32, before: f32| (after - before) * 0.5;
+        let right = slope(
+            plank_height((x + 1) % width, y),
+            plank_height((x + width - 1) % width, y),
+        );
+        // Rows grow downwards, so this is the slope towards the bottom.
+        let down = slope(
+            plank_height(x, (y + 1) % height),
+            plank_height(x, (y + height - 1) % height),
+        );
+        let normal = Vec3::new(-right, down, 1.0).normalize();
+        // 128 is zero, so that flat wood stays flat.
+        let [r, g, b] = normal.to_array().map(|c| (c * 127.5 + 127.5).round() as u8);
+        Rgba([r, g, b, 255])
+    })
+}
+
+/// Roughness in green and metalness in blue: brass brushed around, with dull
+/// spots of tarnish.
+fn brushed_brass() -> RgbaImage {
+    RgbaImage::from_fn(64, 64, |x, y| {
+        let tarnished = noise(x / 8, y / 8 + 101) > 0.82;
+        let (roughness, metallic) = if tarnished {
+            (0.7, 0.5)
+        } else {
+            (0.22 + 0.16 * noise(3, y), 1.0)
+        };
+        let [g, b] = [roughness, metallic].map(|value| (value * 255.0_f32).round() as u8);
+        Rgba([255, g, b, 255])
     })
 }
 
