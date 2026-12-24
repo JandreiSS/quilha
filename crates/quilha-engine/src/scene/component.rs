@@ -313,6 +313,182 @@ impl Default for Material {
     }
 }
 
+/// How physics moves the entity. Its colliders are its own and those below it.
+#[derive(
+    Component, Reflect, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq,
+)]
+#[require(Transform)]
+pub enum Body {
+    /// Stays where it is: floors and walls. The same as no `Body` at all.
+    #[default]
+    Fixed,
+    /// Falls, is pushed and bumps into things.
+    Dynamic,
+    /// Moved by the game, such as a door: pushes others and nothing pushes it.
+    Kinematic,
+}
+
+/// A solid box for physics. `BoxCollider()` covers `Shape(Cube)`.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[require(Transform)]
+#[serde(default, deny_unknown_fields)]
+pub struct BoxCollider {
+    /// Meters, before `Transform.scale`.
+    #[reflect(@0.001..=1000.0_f32)]
+    pub size: [f32; 3],
+    /// From the entity to the center of the box, in local meters.
+    pub offset: [f32; 3],
+    /// 0 is ice; larger values slide less.
+    #[reflect(@0.0..=2.0_f32)]
+    pub friction: f32,
+    /// Kilograms. Only counts in a moving body.
+    #[reflect(@0.01..=10000.0_f32)]
+    pub mass: f32,
+    /// Blocks nothing and only tells what is inside of it.
+    pub sensor: bool,
+}
+
+impl Default for BoxCollider {
+    fn default() -> Self {
+        Self {
+            size: [1.0; 3],
+            offset: [0.0; 3],
+            friction: 0.6,
+            mass: 10.0,
+            sensor: false,
+        }
+    }
+}
+
+/// A solid ball for physics. `BallCollider()` covers `Shape(Sphere)`.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[require(Transform)]
+#[serde(default, deny_unknown_fields)]
+pub struct BallCollider {
+    /// Meters, times the largest axis of `Transform.scale`.
+    #[reflect(@0.001..=500.0_f32)]
+    pub radius: f32,
+    /// From the entity to the center of the ball, in local meters.
+    pub offset: [f32; 3],
+    /// 0 is ice; larger values slide less.
+    #[reflect(@0.0..=2.0_f32)]
+    pub friction: f32,
+    /// Kilograms. Only counts in a moving body.
+    #[reflect(@0.01..=10000.0_f32)]
+    pub mass: f32,
+    /// Blocks nothing and only tells what is inside of it.
+    pub sensor: bool,
+}
+
+impl Default for BallCollider {
+    fn default() -> Self {
+        let BoxCollider {
+            size: _,
+            offset,
+            friction,
+            mass,
+            sensor,
+        } = BoxCollider::default();
+        Self {
+            radius: 0.5,
+            offset,
+            friction,
+            mass,
+            sensor,
+        }
+    }
+}
+
+/// The triangles of the `Model` of the same entity, as a solid. For what does
+/// not move.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[require(Transform)]
+#[serde(default, deny_unknown_fields)]
+pub struct MeshCollider {
+    /// 0 is ice; larger values slide less.
+    #[reflect(@0.0..=2.0_f32)]
+    pub friction: f32,
+}
+
+impl Default for MeshCollider {
+    fn default() -> Self {
+        Self {
+            friction: BoxCollider::default().friction,
+        }
+    }
+}
+
+/// A character that walks on what is solid. The entity is at its feet, and a
+/// child `Camera` is at the height of its eyes.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[require(Transform)]
+#[serde(default, deny_unknown_fields)]
+pub struct Walker {
+    /// Meters from the feet to the top of the head.
+    #[reflect(@0.2..=10.0_f32)]
+    pub height: f32,
+    /// Meters around its axis.
+    #[reflect(@0.05..=5.0_f32)]
+    pub radius: f32,
+    /// Meters per second.
+    #[reflect(@0.0..=100.0_f32)]
+    pub speed: f32,
+    /// How many times faster it runs.
+    #[reflect(@1.0..=10.0_f32)]
+    pub run: f32,
+    /// Meters a jump rises; 0 does not jump.
+    #[reflect(@0.0..=10.0_f32)]
+    pub jump: f32,
+    /// Meters of the highest step it climbs without jumping.
+    #[reflect(@0.0..=2.0_f32)]
+    pub step: f32,
+    /// Degrees of the steepest ramp it climbs.
+    #[reflect(@0.0..=89.0_f32)]
+    pub slope: f32,
+}
+
+impl Default for Walker {
+    fn default() -> Self {
+        Self {
+            height: 1.8,
+            radius: 0.3,
+            speed: 3.0,
+            run: 1.7,
+            jump: 0.9,
+            step: 0.3,
+            slope: 45.0,
+        }
+    }
+}
+
+/// Plays a clip of the `Model` of the same entity.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[require(Transform)]
+#[serde(default, deny_unknown_fields)]
+pub struct Animation {
+    /// Name of the clip in the model; empty plays the first one.
+    pub clip: String,
+    /// Times the speed of the clip; 0 stops it.
+    #[reflect(@0.0..=10.0_f32)]
+    pub speed: f32,
+    /// Seconds to pass from a clip to the next.
+    #[reflect(@0.0..=5.0_f32)]
+    pub fade: f32,
+    /// Starts over at the end, instead of holding the last pose.
+    pub repeat: bool,
+}
+
+impl Default for Animation {
+    fn default() -> Self {
+        Self {
+            clip: String::new(),
+            speed: 1.0,
+            fade: 0.25,
+            repeat: true,
+        }
+    }
+}
+
 macro_rules! components {
     ($($name:ident),+ $(,)?) => {
         /// One component with its values.
@@ -386,6 +562,12 @@ components!(
     Shape,
     Material,
     Model,
+    Body,
+    BoxCollider,
+    BallCollider,
+    MeshCollider,
+    Walker,
+    Animation,
 );
 
 impl fmt::Display for ComponentKind {
