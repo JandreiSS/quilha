@@ -1,4 +1,5 @@
-// Turns what a probe sees to its six sides into what `baked.wgsl` reads.
+// Turns what a probe sees to its six sides into what `baked.wgsl` reads: the
+// light and distances of a volume, and the blurred pictures of reflections.
 
 // These must match `light.rs`.
 const IRRADIANCE_TILE: i32 = 8;
@@ -19,6 +20,9 @@ struct Task {
 // The faces of a cube map.
 @group(0) @binding(1) var colors: texture_2d_array<f32>;
 @group(0) @binding(2) var depths: texture_depth_2d_array;
+// For the next two, what they shrink or blur.
+@group(0) @binding(3) var picture: texture_cube<f32>;
+@group(0) @binding(4) var picture_sampler: sampler;
 
 // Towards a place on a face, from -1 to 1 to the right and down. Not of length 1.
 fn cube_direction(face: u32, place: vec2f) -> vec3f {
@@ -100,4 +104,69 @@ fn fs_distances(@builtin(position) position: vec4f) -> @location(0) vec4f {
         }
     }
     return vec4f(sum / total, 0.0, 1.0);
+}
+
+// These must match `light.rs` and `bake.rs`.
+const PICTURE_SIZE: f32 = 512.0;
+const PICTURE_LODS: f32 = 10.0;
+const REFLECTION_SIZE: f32 = 128.0;
+const REFLECTION_LODS: f32 = 5.0;
+const BLUR_SAMPLES: u32 = 1024u;
+
+struct FaceVaryings {
+    @builtin(position) position: vec4f,
+    @location(0) @interpolate(flat) face: u32,
+    @location(1) @interpolate(flat) lod: f32,
+}
+
+// Each instance is a face of a mip of a cube map, the ones of a mip together.
+@vertex
+fn vs_face(@builtin(vertex_index) index: u32, @builtin(instance_index) instance: u32) -> FaceVaryings {
+    return FaceVaryings(corner(index), instance % 6u, f32(instance / 6u));
+}
+
+// `picture` is a mip and this is the next, with half the size: right between
+// 4 pixels, the linear filter gives their average.
+@fragment
+fn fs_shrink(in: FaceVaryings) -> @location(0) vec4f {
+    let size = PICTURE_SIZE / exp2(in.lod);
+    let direction = cube_direction(in.face, in.position.xy / size * 2.0 - 1.0);
+    return textureSampleLevel(picture, picture_sampler, direction, 0.0);
+}
+
+// What a surface of a roughness reflects of a picture, when seen from where it
+// reflects to.
+@fragment
+fn fs_blur(in: FaceVaryings) -> @location(0) vec4f {
+    let size = REFLECTION_SIZE / exp2(in.lod);
+    let normal = normalize(cube_direction(in.face, in.position.xy / size * 2.0 - 1.0));
+    // The mip with pixels as large as these.
+    let own_lod = log2(PICTURE_SIZE / size);
+    if in.lod == 0.0 {
+        return vec4f(textureSampleLevel(picture, picture_sampler, normal, own_lod).rgb, 1.0);
+    }
+    let roughness = in.lod / REFLECTION_LODS;
+    let alpha = roughness * roughness;
+    let helper = select(vec3f(0.0, 0.0, 1.0), vec3f(1.0, 0.0, 0.0), abs(normal.z) > 0.9);
+    let right = normalize(cross(helper, normal));
+    let up = cross(normal, right);
+    let pixel = 4.0 * PI / (6.0 * PICTURE_SIZE * PICTURE_SIZE);
+    var sum = vec3f(0.0);
+    var total = 0.0;
+    for (var i = 0u; i < BLUR_SAMPLES; i++) {
+        let facet = sample_microfacet(i, BLUR_SAMPLES, alpha);
+        let light = 2.0 * facet.z * facet - vec3f(0.0, 0.0, 1.0);
+        if light.z <= 0.0 {
+            continue;
+        }
+        // Each sample stands for the light of all the directions closest to it,
+        // so a small lamp leaves no dots. From Krivanek and Colbert 2008.
+        let chance = distribution(vec3f(0.0, 0.0, 1.0), facet, alpha) * 0.25;
+        let share = 1.0 / (f32(BLUR_SAMPLES) * chance);
+        let lod = clamp(0.5 * log2(share / pixel) + 1.0, 0.0, PICTURE_LODS - 1.0);
+        let direction = right * light.x + up * light.y + normal * light.z;
+        sum += textureSampleLevel(picture, picture_sampler, direction, lod).rgb * light.z;
+        total += light.z;
+    }
+    return vec4f(min(sum / total, vec3f(65000.0)), 1.0);
 }

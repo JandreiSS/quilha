@@ -1,7 +1,7 @@
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
 
-use crate::baked::{BakedUniform, DISTANCE_FORMAT, IRRADIANCE_FORMAT};
+use crate::baked::{BakedUniform, DISTANCE_FORMAT, IRRADIANCE_FORMAT, REFLECTION_FORMAT};
 use crate::clusters::{CLUSTERS, MAX_LIGHTS, Mask};
 use crate::environment::{BRDF_FORMAT, SKY_FORMAT};
 use crate::material::create_material_layout;
@@ -45,6 +45,9 @@ pub(crate) struct Layouts {
     /// A [`ProbeTask`], and the colors and depths of the six sides of a probe.
     pub probe: wgpu::BindGroupLayout,
     probe_pipeline: wgpu::PipelineLayout,
+    /// A cube map and its sampler.
+    pub picture: wgpu::BindGroupLayout,
+    picture_pipeline: wgpu::PipelineLayout,
     environment_pipeline: wgpu::PipelineLayout,
 }
 
@@ -206,7 +209,26 @@ impl Layouts {
                 fragment(2, sides(wgpu::TextureSampleType::Depth)),
             ],
         });
+        let picture = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("picture"),
+            entries: &[
+                fragment(
+                    3,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::Cube,
+                        multisampled: false,
+                    },
+                ),
+                fragment(
+                    4,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
+            ],
+        });
         Self {
+            picture_pipeline: pipeline_layout(&[Some(&picture)]),
+            picture,
             probe_pipeline: pipeline_layout(&[Some(&probe)]),
             probe,
             empty_pipeline: pipeline_layout(&[]),
@@ -484,6 +506,8 @@ pub(crate) struct BakePipelines {
     pub sky: wgpu::RenderPipeline,
     pub irradiance: wgpu::RenderPipeline,
     pub distances: wgpu::RenderPipeline,
+    pub shrink: wgpu::RenderPipeline,
+    pub blur: wgpu::RenderPipeline,
     /// Indexed by [`Faces`].
     meshes: [wgpu::RenderPipeline; 4],
 }
@@ -525,12 +549,12 @@ impl BakePipelines {
             }
             .build(device)
         };
-        let kept = |label, entry, format: wgpu::TextureFormat| {
+        let kept = |label, layout, entries: (_, _), format: wgpu::TextureFormat| {
             PipelineSpec {
                 label,
-                layout: &layouts.probe_pipeline,
+                layout,
                 shader: &probes,
-                entries: ("vs_main", Some(entry)),
+                entries: (entries.0, Some(entries.1)),
                 buffers: &[],
                 primitive: Default::default(),
                 depth: None,
@@ -539,11 +563,18 @@ impl BakePipelines {
             }
             .build(device)
         };
+        let probe =
+            |label, entry, format| kept(label, &layouts.probe_pipeline, ("vs_main", entry), format);
+        let face = |label, entry, format| {
+            kept(label, &layouts.picture_pipeline, ("vs_face", entry), format)
+        };
         let (single, double) = ("fs_capture", "fs_capture_double");
         Self {
             sky: seen.build(device),
-            irradiance: kept("irradiance", "fs_irradiance", IRRADIANCE_FORMAT),
-            distances: kept("distances", "fs_distances", DISTANCE_FORMAT),
+            irradiance: probe("irradiance", "fs_irradiance", IRRADIANCE_FORMAT),
+            distances: probe("distances", "fs_distances", DISTANCE_FORMAT),
+            shrink: face("shrink", "fs_shrink", HDR_FORMAT),
+            blur: face("blur", "fs_blur", REFLECTION_FORMAT),
             meshes: [
                 mesh(false, single),
                 mesh(true, single),

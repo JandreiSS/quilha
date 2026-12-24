@@ -229,13 +229,14 @@ impl MapArray {
         Self::of(&texture)
     }
 
-    /// The views of a texture of many layers.
+    /// The views of a texture of many layers. Only the first mip is drawn.
     pub fn of(texture: &wgpu::Texture) -> Self {
         let layer = |layer| {
             texture.create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2),
                 base_array_layer: layer,
                 array_layer_count: Some(1),
+                mip_level_count: Some(1),
                 ..Default::default()
             })
         };

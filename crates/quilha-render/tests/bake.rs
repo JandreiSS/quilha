@@ -8,8 +8,8 @@
 use glam::{Mat4, Vec2, Vec3};
 use quilha_render::{
     BakeSettings, BakedLight, BakedProbe, BakedVolume, Camera, Effects, Gpu, LightHandle,
-    LightVolume, Material, Object, OffscreenTarget, Projection, RenderError, Renderer, RgbaImage,
-    Scene, Shape, Sky, Sun, View,
+    LightVolume, Material, Object, OffscreenTarget, Projection, ReflectionProbe, RenderError,
+    Renderer, RgbaImage, Scene, Shape, Sky, Sun, View,
 };
 
 /// Side of the images, in pixels.
@@ -603,6 +603,126 @@ fn light_from_a_window_takes_the_color_of_what_it_finds() {
         assert!(gray.min_element() > 0.05, "{y}: {gray}");
         assert!(red.x > red.y * 1.3, "{y}: {red}");
         assert!((gray.x - gray.y).abs() < 0.01 * gray.x, "{y}: {gray}");
+    }
+}
+
+/// The colors of a mip of a baked picture, face by face.
+fn mip_colors(probe: &BakedProbe, mip: u32) -> Vec<Vec3> {
+    let texels = |mip: u32| (BakedLight::PROBE_SIZE >> mip).pow(2) as usize * 6;
+    let start = (0..mip).map(texels).sum::<usize>();
+    let numbers = probe.texels.as_chunks::<4>().0;
+    let colors = numbers[start..start + texels(mip)].iter();
+    colors
+        .map(|texel| Vec3::from_slice(&texel.map(whole)[..3]))
+        .collect()
+}
+
+/// Each wall shines in the color of its side, and nothing else does.
+#[test]
+fn baked_reflections_show_the_walls_around() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let size = Vec3::splat(4.0);
+    let mut walls = room(size);
+    for (wall, side) in walls.iter_mut().zip([
+        Vec3::NEG_X,
+        Vec3::X,
+        Vec3::NEG_Y,
+        Vec3::Y,
+        Vec3::NEG_Z,
+        Vec3::Z,
+    ]) {
+        wall.material.color = Vec3::ZERO;
+        wall.material.emissive = side_color(side);
+    }
+    let settings = BakeSettings {
+        volume: None,
+        probes: vec![ReflectionProbe {
+            transform: Mat4::from_scale(size),
+            position: Vec3::new(0.4, -0.3, 0.2),
+        }],
+    };
+    let light = studio
+        .renderer
+        .bake(&studio.gpu, &scene(Vec3::ZERO, walls), &settings)
+        .unwrap();
+    light.validate().unwrap();
+
+    let mut big = sphere(Vec3::ZERO, 1.0, 0.0);
+    big.transform = Mat4::from_scale(Vec3::splat(3.0));
+    // Without the walls, which are in front of the camera.
+    let mut lit = scene(Vec3::ZERO, vec![big]);
+    lit.light = studio.light(&light);
+    let image = studio.draw(&lit);
+    let side = 1.5 * 0.5_f32.sqrt();
+    for ((x, y), expected) in [
+        ((0.0, 0.0), [false, false, true]),
+        ((side, 0.0), [true, false, false]),
+        ((-side, 0.0), [false, true, true]),
+        ((0.0, side), [false, true, false]),
+        ((0.0, -side), [true, false, true]),
+        ((1.47, 0.0), [true, true, false]),
+    ] {
+        let found = pixel(&image, x, y);
+        assert_eq!(bright(found), expected, "({x}, {y}): {found:?}");
+    }
+
+    // The middle of +Z takes the color of the other sides as it gets rougher.
+    let middle = |mip| {
+        let side = (BakedLight::PROBE_SIZE >> mip) as usize;
+        mip_colors(&light.probes[0], mip)[side * side * 4 + side * side / 2 + side / 2]
+    };
+    let mut last = 0.0;
+    for mip in 0..BakedLight::PROBE_MIPS {
+        let red = middle(mip).x;
+        assert!(red >= last - 1e-3, "{mip}: {red} after {last}");
+        last = red;
+    }
+    assert!(middle(0).x < 0.03 && last > 0.1, "{last}");
+
+    // From +Z to +X, no step is larger than those inside of the faces.
+    let (mip, side) = (3, 16);
+    let colors = mip_colors(&light.probes[0], mip);
+    let row = side * side / 2;
+    let across: Vec<_> = (0..side)
+        .map(|x| colors[side * side * 4 + row + x])
+        .chain((0..side).map(|x| colors[row + x]))
+        .collect();
+    let steps: Vec<_> = across.windows(2).map(|w| w[0].distance(w[1])).collect();
+    let seam = steps[side - 1];
+    let around = steps[side - 2].max(steps[side]);
+    assert!(seam < around * 1.5, "{seam} next to {around}");
+}
+
+/// The walls of the picture are lit by the volume, and blurring keeps the light.
+#[test]
+fn baked_reflections_have_the_light_of_the_volume() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let size = Vec3::new(2.0, 1.5, 1.0);
+    let mut walls = room(size);
+    for wall in &mut walls {
+        wall.material.emissive = Vec3::new(1.0, 0.5, 0.0);
+    }
+    let settings = BakeSettings {
+        volume: Some(inside(size, 0.5)),
+        probes: vec![ReflectionProbe {
+            transform: Mat4::from_scale(size),
+            position: Vec3::ZERO,
+        }],
+    };
+    let light = studio
+        .renderer
+        .bake(&studio.gpu, &scene(Vec3::ZERO, walls), &settings)
+        .unwrap();
+    let expected = Vec3::new(2.0, 1.0, 0.0);
+    for mip in 0..BakedLight::PROBE_MIPS {
+        for color in mip_colors(&light.probes[0], mip) {
+            let error = (color - expected).abs().max_element();
+            assert!(error < 0.2, "{mip}: {color}");
+        }
     }
 }
 
