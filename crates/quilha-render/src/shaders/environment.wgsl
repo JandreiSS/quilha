@@ -4,12 +4,6 @@
 
 const SAMPLES: u32 = 1024u;
 
-@vertex
-fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
-    let ndc = vec2f(f32(index & 1u) * 4.0 - 1.0, f32(index >> 1u) * 4.0 - 1.0);
-    return vec4f(ndc, 0.0, 1.0);
-}
-
 // Part of a white sky a surface reflects, by the cosine of the view angle (x)
 // and roughness (y). Red multiplies f0 and green multiplies f90.
 @fragment

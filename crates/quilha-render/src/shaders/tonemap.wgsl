@@ -1,12 +1,9 @@
 // Turns the HDR picture into display colors.
 
-@group(0) @binding(0) var hdr: texture_2d<f32>;
-
-@vertex
-fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
-    let ndc = vec2f(f32(index & 1u) * 4.0 - 1.0, f32(index >> 1u) * 4.0 - 1.0);
-    return vec4f(ndc, 0.0, 1.0);
-}
+@group(1) @binding(0) var linear_sampler: sampler;
+@group(1) @binding(1) var hdr: texture_2d<f32>;
+// Light to spread, smaller than the picture.
+@group(1) @binding(2) var bloom: texture_2d<f32>;
 
 // AgX by Troy Sobotka, with Benjamin Wrensch's fit of its curve. Very bright
 // colors fade to white without changing hue: strong lamps keep their color,
@@ -50,7 +47,10 @@ fn dither(position: vec2f) -> f32 {
 
 @fragment
 fn fs_main(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    let color = tonemap(textureLoad(hdr, vec2i(position.xy), 0).rgb);
+    let sharp = textureLoad(hdr, vec2i(position.xy), 0).rgb;
+    let uv = position.xy / vec2f(textureDimensions(hdr));
+    let spread = textureSampleLevel(bloom, linear_sampler, uv, 0.0).rgb;
+    let color = tonemap(mix(sharp, spread, globals.temporal.w));
     // Up to half a step of an 8-bit screen, which hides bands in smooth skies.
     let encoded = color + dither(position.xy) / 255.0;
     return vec4f(pow(saturate(encoded), vec3f(GAMMA)), 1.0);

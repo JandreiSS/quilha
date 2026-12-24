@@ -116,7 +116,7 @@ impl Globals {
             previous_view_projection: viewpoint.view_projection,
             previous_sky: viewpoint.sky,
             jitter: Vec4::ZERO,
-            temporal: Vec4::ZERO,
+            temporal: Vec4::W * scene.effects.bloom.clamp(0.0, 1.0),
         }
     }
 
@@ -133,7 +133,7 @@ impl Globals {
                 self.to_sun.w / moment.previous.exposure,
                 moment.count as f32,
                 f32::from(u8::from(moment.is_still)),
-                0.0,
+                self.temporal.w,
             ),
             ..*self
         }

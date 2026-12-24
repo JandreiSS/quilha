@@ -4,10 +4,11 @@ use std::time::{Duration, Instant};
 use glam::Mat4;
 use image::{Rgba, RgbaImage};
 
+use crate::bloom;
 use crate::bounds::{Aabb, visible};
 use crate::clusters::{self, CLUSTERS, MAX_LIGHTS, Mask};
 use crate::environment::Environment;
-use crate::graph::{ColorOutput, Graph, GraphError, PassSpec, TextureId, TexturePool, TextureSpec};
+use crate::graph::{ColorOutput, Graph, GraphError, PassSpec, TexturePool, TextureSpec};
 use crate::handle::RendererId;
 use crate::material::Material;
 use crate::mesh::Mesh;
@@ -15,6 +16,7 @@ use crate::pipelines::{
     DEPTH_FORMAT, Faces, HDR_FORMAT, Layouts, MOTION_FORMAT, NORMAL_FORMAT, Pipelines, SAMPLES,
 };
 use crate::profiler::Profiler;
+use crate::screen::Screen;
 use crate::shaders::{ShaderSources, ShaderWatch};
 use crate::shadows::{
     CASCADES, LOCAL_MAPS, MapArray, ShadowMaps, ShadowView, cascades, local_views,
@@ -521,92 +523,32 @@ impl Renderer {
                         self.draw_scene(pass, |faces| pipelines.mesh(faces), &pipelines.sky);
                     },
                 );
-                let joined = self.join_pictures(&mut graph, gpu, hdr, depth, motion);
+                let screen = Screen {
+                    gpu,
+                    globals: &self.globals_bind_group,
+                    sampler: self.environment.sampler(),
+                };
+                let pipelines = &self.pipelines;
+                let [history, joined] = self.temporal.textures();
+                let history = graph.import_filled("history", history);
+                let joined = graph.import("joined", joined);
+                let inputs = [hdr, history, depth, motion];
+                let temporal = &pipelines.temporal;
+                screen.pass(&mut graph, "temporal", temporal, &inputs, joined);
                 if order.is_last {
-                    self.tonemap(&mut graph, gpu, joined, target);
+                    let mut spread = None;
+                    if scene.effects.bloom > 0.0 {
+                        let pyramid = self.temporal.pyramid();
+                        let levels = bloom::halve(&mut graph, screen, pipelines, joined, pyramid);
+                        spread = bloom::join(&mut graph, screen, pipelines, &levels, size);
+                    }
+                    // Without bloom, its part is 0 and any picture will do.
+                    let inputs = [joined, spread.unwrap_or(joined)];
+                    screen.pass(&mut graph, "tonemap", &pipelines.tonemap, &inputs, target);
                 }
             }
         }
         graph
-    }
-
-    /// Adds the pass that joins `hdr` to the pictures before it, and returns
-    /// the result.
-    fn join_pictures<'f>(
-        &'f self,
-        graph: &mut Graph<'f>,
-        gpu: &'f Gpu,
-        hdr: TextureId,
-        depth: TextureId,
-        motion: TextureId,
-    ) -> TextureId {
-        let [history, joined] = self.temporal.textures();
-        let history = graph.import_filled("history", history);
-        let joined = graph.import("joined", joined);
-        graph.pass(
-            PassSpec {
-                label: "temporal",
-                colors: vec![ColorOutput::new(joined)],
-                depth: None,
-                reads: vec![hdr, history, depth, motion],
-            },
-            move |pass, views| {
-                let texture = |binding, id| wgpu::BindGroupEntry {
-                    binding,
-                    resource: wgpu::BindingResource::TextureView(views.get(id)),
-                };
-                let input = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("temporal"),
-                    layout: &self.layouts.temporal,
-                    entries: &[
-                        texture(0, hdr),
-                        texture(1, history),
-                        texture(2, depth),
-                        texture(3, motion),
-                        wgpu::BindGroupEntry {
-                            binding: 4,
-                            resource: wgpu::BindingResource::Sampler(self.environment.sampler()),
-                        },
-                    ],
-                });
-                pass.set_pipeline(&self.pipelines.temporal);
-                pass.set_bind_group(0, &self.globals_bind_group, &[]);
-                pass.set_bind_group(1, &input, &[]);
-                pass.draw(0..3, 0..1);
-            },
-        );
-        joined
-    }
-
-    /// Adds the pass that turns `hdr` into the final image.
-    fn tonemap<'f>(
-        &'f self,
-        graph: &mut Graph<'f>,
-        gpu: &'f Gpu,
-        hdr: TextureId,
-        target: TextureId,
-    ) {
-        graph.pass(
-            PassSpec {
-                label: "tonemap",
-                colors: vec![ColorOutput::new(target)],
-                depth: None,
-                reads: vec![hdr],
-            },
-            move |pass, views| {
-                let input = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("tonemap"),
-                    layout: &self.layouts.tonemap,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(views.get(hdr)),
-                    }],
-                });
-                pass.set_pipeline(&self.pipelines.tonemap);
-                pass.set_bind_group(0, &input, &[]);
-                pass.draw(0..3, 0..1);
-            },
-        );
     }
 
     /// Sends everything about the scene but the globals, which it returns.
@@ -982,7 +924,9 @@ mod tests {
                 ("shadow_map.wgsl", SHADOW_MAP),
                 ("prepass.wgsl", PREPASS),
                 ("scene.wgsl", SCENE),
+                ("screen.wgsl", include_str!("shaders/screen.wgsl")),
                 ("temporal.wgsl", TEMPORAL),
+                ("bloom.wgsl", BLOOM),
                 ("tonemap.wgsl", TONEMAP),
                 ("triangle.wgsl", include_str!("shaders/triangle.wgsl")),
             ] {
@@ -1011,6 +955,7 @@ mod tests {
     const SHADOW_MAP: &str = include_str!("shaders/shadow_map.wgsl");
     const PREPASS: &str = include_str!("shaders/prepass.wgsl");
     const TEMPORAL: &str = include_str!("shaders/temporal.wgsl");
+    const BLOOM: &str = include_str!("shaders/bloom.wgsl");
     const SCENE: &str = include_str!("shaders/scene.wgsl");
     const TONEMAP: &str = include_str!("shaders/tonemap.wgsl");
 
@@ -1120,6 +1065,13 @@ mod tests {
                 ),
             ),
             (
+                "bloom entry",
+                (
+                    "bloom.wgsl",
+                    edited(BLOOM, "fn fs_up(", "fn renamed(").into_bytes(),
+                ),
+            ),
+            (
                 "environment entry",
                 (
                     "environment.wgsl",
@@ -1141,7 +1093,10 @@ mod tests {
             ("tonemap syntax", tonemap("fn fs_main(", "fn fs_main((")),
             (
                 "tonemap input",
-                tonemap("texture_2d<f32>", "texture_multisampled_2d<f32>"),
+                tonemap(
+                    "var hdr: texture_2d<f32>",
+                    "var hdr: texture_multisampled_2d<f32>",
+                ),
             ),
         ] {
             let good = std::fs::read(folder.0.join(file)).unwrap();
@@ -1206,15 +1161,16 @@ mod tests {
         let mut textures = |side, view| {
             OffscreenTarget::new(&gpu, side, side)
                 .unwrap()
-                .capture(&gpu, &mut renderer, view)
+                .frame(&gpu, &mut renderer, view)
                 .unwrap();
             renderer.pool.views()
         };
         let first = textures(32, View::Scene(&scene));
-        assert_eq!(first.len(), 4, "depth, normals, motion and light");
+        // Depth, normals, motion, light, and 4 blurs that are not the widest.
+        assert_eq!(first.len(), 8);
         assert!(textures(32, View::Scene(&scene)) == first);
         for side in 33..40 {
-            assert_eq!(textures(side, View::Scene(&scene)).len(), 4);
+            assert_eq!(textures(side, View::Scene(&scene)).len(), 8);
         }
         assert_eq!(textures(39, View::Triangle).len(), 1);
     }
@@ -1330,6 +1286,8 @@ mod tests {
                 "prepass",
                 "scene",
                 "temporal",
+                "bloom down",
+                "bloom up",
                 "tonemap",
             ];
             for (view, names) in [

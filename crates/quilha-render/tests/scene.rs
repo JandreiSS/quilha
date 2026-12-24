@@ -54,7 +54,11 @@ impl Studio {
     }
 
     fn draw_sized(&mut self, scene: &Scene, size: u32) -> RgbaImage {
-        OffscreenTarget::new(&self.gpu, size, size)
+        self.draw_rectangle(scene, (size, size))
+    }
+
+    fn draw_rectangle(&mut self, scene: &Scene, (width, height): (u32, u32)) -> RgbaImage {
+        OffscreenTarget::new(&self.gpu, width, height)
             .unwrap()
             .capture(&self.gpu, &mut self.renderer, View::Scene(scene))
             .unwrap()
@@ -1993,4 +1997,78 @@ fn lamps_without_room_for_shadows_still_shine() {
     // Far more than fit.
     scene.lights = vec![light; 300];
     studio.draw(&scene);
+}
+
+/// The same scene with only the light spread around bright things.
+fn with_bloom(scene: &Scene, bloom: f32) -> Scene {
+    Scene {
+        effects: Effects {
+            bloom,
+            ..Effects::NONE
+        },
+        ..scene.clone()
+    }
+}
+
+#[test]
+fn bloom_leaves_even_light_alone() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mut scene = evenly_lit(1.0);
+    scene.objects.push(gray_shape(
+        Shape::Cube,
+        Mat4::from_scale(Vec3::new(1000.0, 1000.0, 1.0)),
+    ));
+    for size in [(1, 1), (1, 64), (64, 1), (33, 17), (127, 64)] {
+        let plain = studio.draw_rectangle(&scene, size);
+        let spread = studio.draw_rectangle(&with_bloom(&scene, 1.0), size);
+        for (a, b) in plain.iter().zip(spread.iter()) {
+            assert!(a.abs_diff(*b) <= 1, "{size:?}: {a} {b}");
+        }
+    }
+}
+
+#[test]
+fn bloom_spreads_the_same_to_every_side() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mut scene = evenly_lit(16.0);
+    scene.sky = Sky {
+        zenith: Vec3::ZERO,
+        horizon: Vec3::ZERO,
+        ground: Vec3::ZERO,
+    };
+    scene.objects.push(Object {
+        shape: Shape::Cube,
+        material: Material {
+            emissive: Vec3::splat(200.0),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    // Odd sizes lose a line or a column each time they are halved.
+    for (size, tolerance) in [(64, 2), (128, 2), (125, 4)] {
+        let plain = studio.draw_sized(&scene, size);
+        let spread = studio.draw_sized(&with_bloom(&scene, 0.1), size);
+        let last = size - 1;
+        for (x, y, pixel) in spread.enumerate_pixels() {
+            for mirrored in [(last - x, y), (x, last - y), (y, x)] {
+                let other = spread.get_pixel(mirrored.0, mirrored.1);
+                assert!(
+                    pixel[0].abs_diff(other[0]) <= tolerance,
+                    "{size}: {x} {y} {pixel:?} {other:?}"
+                );
+            }
+        }
+        // From the edge of the cube on, there is less and less light, but for the
+        // noise that hides bands.
+        let row: Vec<_> = (size * 5 / 8..size)
+            .map(|x| spread.get_pixel(x, size / 2)[0])
+            .collect();
+        assert!(row.is_sorted_by(|a, b| a + 2 >= *b), "{row:?}");
+        assert!(row[0] > 60 && row[0] > row[row.len() - 1] + 20, "{row:?}");
+        assert_eq!(plain.get_pixel(size * 5 / 8, size / 2)[0], 0);
+    }
 }

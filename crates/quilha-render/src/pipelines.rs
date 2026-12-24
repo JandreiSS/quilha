@@ -24,13 +24,13 @@ pub(crate) struct Layouts {
     pub material: wgpu::BindGroupLayout,
     /// What a light sees and the instances.
     pub shadow: wgpu::BindGroupLayout,
-    /// The new picture, the history, what tells where to read it, and how.
-    pub temporal: wgpu::BindGroupLayout,
-    pub tonemap: wgpu::BindGroupLayout,
     pub globals: wgpu::BindGroupLayout,
     empty_pipeline: wgpu::PipelineLayout,
     scene_pipeline: wgpu::PipelineLayout,
+    /// See [`crate::screen::Screen::pass`].
     temporal_pipeline: wgpu::PipelineLayout,
+    bloom_down_pipeline: wgpu::PipelineLayout,
+    bloom_up_pipeline: wgpu::PipelineLayout,
     tonemap_pipeline: wgpu::PipelineLayout,
     shadow_pipeline: wgpu::PipelineLayout,
     environment_pipeline: wgpu::PipelineLayout,
@@ -124,48 +124,45 @@ impl Layouts {
             )],
         });
         let material = create_material_layout(device);
-        let tonemap = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("tonemap"),
-            entries: &[fragment(0, texture_binding())],
-        });
-        let temporal = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("temporal"),
-            entries: &[
-                fragment(0, texture_binding()),
-                fragment(1, texture_binding()),
-                fragment(
-                    2,
-                    wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                ),
-                fragment(3, texture_binding()),
-                fragment(
-                    4,
-                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                ),
-            ],
-        });
-        let pipeline_layout = |bind_group_layouts: &[_]| {
+        let pipeline_layout = |bind_group_layouts: &[Option<&wgpu::BindGroupLayout>]| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 bind_group_layouts,
                 ..Default::default()
             })
         };
+        // The globals, a sampler and textures.
+        let screen = |label, textures: &[wgpu::BindingType]| {
+            let sampler = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
+            let entries: Vec<_> = [sampler]
+                .iter()
+                .chain(textures)
+                .zip(0..)
+                .map(|(ty, binding)| fragment(binding, *ty))
+                .collect();
+            let inputs = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries: &entries,
+            });
+            pipeline_layout(&[Some(&globals), Some(&inputs)])
+        };
+        let color = texture_binding();
+        let depth = wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Depth,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        };
         Self {
             empty_pipeline: pipeline_layout(&[]),
             scene_pipeline: pipeline_layout(&[Some(&scene), Some(&material)]),
             shadow_pipeline: pipeline_layout(&[Some(&shadow), Some(&material)]),
-            temporal_pipeline: pipeline_layout(&[Some(&globals), Some(&temporal)]),
-            tonemap_pipeline: pipeline_layout(&[Some(&tonemap)]),
+            temporal_pipeline: screen("temporal", &[color, color, depth, color]),
+            bloom_down_pipeline: screen("bloom down", &[color]),
+            bloom_up_pipeline: screen("bloom up", &[color, color]),
+            tonemap_pipeline: screen("tonemap", &[color, color]),
             environment_pipeline: pipeline_layout(&[Some(&globals)]),
             scene,
             shadow,
             material,
-            temporal,
-            tonemap,
             globals,
         }
     }
@@ -225,6 +222,8 @@ pub(crate) struct Pipelines {
     pub sky: wgpu::RenderPipeline,
     pub sky_prepass: wgpu::RenderPipeline,
     pub temporal: wgpu::RenderPipeline,
+    pub bloom_down: wgpu::RenderPipeline,
+    pub bloom_up: wgpu::RenderPipeline,
     pub tonemap: wgpu::RenderPipeline,
     pub brdf_table: wgpu::RenderPipeline,
     pub sky_table: wgpu::RenderPipeline,
@@ -248,6 +247,7 @@ impl Pipelines {
         let scene = sources.scene().compile(device);
         let shadow_map = sources.shadow_map().compile(device);
         let temporal = sources.temporal().compile(device);
+        let bloom = sources.bloom().compile(device);
         let tonemap = sources.tonemap().compile(device);
         let environment = sources.environment().compile(device);
         let vertex_layout = wgpu::VertexBufferLayout {
@@ -297,17 +297,21 @@ impl Pipelines {
             samples: SAMPLES,
             formats: &[format],
         };
-        let table = |label, fragment_entry, format: wgpu::TextureFormat| {
+        let screen = |label, (layout, shader, entry), format: wgpu::TextureFormat| {
             PipelineSpec {
                 label,
-                layout: &layouts.environment_pipeline,
-                shader: &environment,
-                entries: ("vs_main", Some(fragment_entry)),
+                layout,
+                shader,
+                entries: ("vs_main", Some(entry)),
                 samples: 1,
                 formats: &[format],
                 ..generated
             }
             .build(device)
+        };
+        let table = |label, entry, format| {
+            let source = (&layouts.environment_pipeline, &environment, entry);
+            screen(label, source, format)
         };
         let shadow = |label, fragment_entry| {
             PipelineSpec {
@@ -348,23 +352,26 @@ impl Pipelines {
             triangle: generated.build(device),
             sky: sky("sky", "fs_sky", lit),
             sky_prepass: sky("sky prepass", "fs_sky_prepass", prepass),
-            temporal: PipelineSpec {
-                label: "temporal",
-                layout: &layouts.temporal_pipeline,
-                shader: &temporal,
-                samples: 1,
-                formats: &[HDR_FORMAT],
-                ..generated
-            }
-            .build(device),
-            tonemap: PipelineSpec {
-                label: "tonemap",
-                layout: &layouts.tonemap_pipeline,
-                shader: &tonemap,
-                samples: 1,
-                ..generated
-            }
-            .build(device),
+            temporal: screen(
+                "temporal",
+                (&layouts.temporal_pipeline, &temporal, "fs_main"),
+                HDR_FORMAT,
+            ),
+            bloom_down: screen(
+                "bloom down",
+                (&layouts.bloom_down_pipeline, &bloom, "fs_down"),
+                HDR_FORMAT,
+            ),
+            bloom_up: screen(
+                "bloom up",
+                (&layouts.bloom_up_pipeline, &bloom, "fs_up"),
+                HDR_FORMAT,
+            ),
+            tonemap: screen(
+                "tonemap",
+                (&layouts.tonemap_pipeline, &tonemap, "fs_main"),
+                format,
+            ),
             meshes: meshes("meshes", "fs_main", lit),
             mesh_prepass: meshes("mesh prepass", "fs_prepass", prepass),
         }

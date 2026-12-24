@@ -21,7 +21,9 @@ pub(crate) struct ShaderSources {
     shadow_map: Cow<'static, str>,
     prepass: Cow<'static, str>,
     scene: Cow<'static, str>,
+    screen: Cow<'static, str>,
     temporal: Cow<'static, str>,
+    bloom: Cow<'static, str>,
     tonemap: Cow<'static, str>,
     triangle: Cow<'static, str>,
 }
@@ -38,7 +40,9 @@ impl ShaderSources {
         shadow_map: Cow::Borrowed(include_str!("shaders/shadow_map.wgsl")),
         prepass: Cow::Borrowed(include_str!("shaders/prepass.wgsl")),
         scene: Cow::Borrowed(include_str!("shaders/scene.wgsl")),
+        screen: Cow::Borrowed(include_str!("shaders/screen.wgsl")),
         temporal: Cow::Borrowed(include_str!("shaders/temporal.wgsl")),
+        bloom: Cow::Borrowed(include_str!("shaders/bloom.wgsl")),
         tonemap: Cow::Borrowed(include_str!("shaders/tonemap.wgsl")),
         triangle: Cow::Borrowed(include_str!("shaders/triangle.wgsl")),
     };
@@ -63,7 +67,9 @@ impl ShaderSources {
             shadow_map: file("shadow_map.wgsl")?,
             prepass: file("prepass.wgsl")?,
             scene: file("scene.wgsl")?,
+            screen: file("screen.wgsl")?,
             temporal: file("temporal.wgsl")?,
+            bloom: file("bloom.wgsl")?,
             tonemap: file("tonemap.wgsl")?,
             triangle: file("triangle.wgsl")?,
         })
@@ -106,6 +112,7 @@ impl ShaderSources {
                 ("common.wgsl", &self.common),
                 ("sky.wgsl", &self.sky),
                 ("brdf.wgsl", &self.brdf),
+                ("screen.wgsl", &self.screen),
                 ("environment.wgsl", &self.environment),
             ],
         }
@@ -117,15 +124,28 @@ impl ShaderSources {
             label: "temporal",
             files: vec![
                 ("common.wgsl", &self.common),
+                ("screen.wgsl", &self.screen),
                 ("temporal.wgsl", &self.temporal),
             ],
+        }
+    }
+
+    /// Light spread around bright things.
+    pub fn bloom(&self) -> ShaderModule<'_> {
+        ShaderModule {
+            label: "bloom",
+            files: vec![("screen.wgsl", &self.screen), ("bloom.wgsl", &self.bloom)],
         }
     }
 
     pub fn tonemap(&self) -> ShaderModule<'_> {
         ShaderModule {
             label: "tonemap",
-            files: vec![("tonemap.wgsl", &self.tonemap)],
+            files: vec![
+                ("common.wgsl", &self.common),
+                ("screen.wgsl", &self.screen),
+                ("tonemap.wgsl", &self.tonemap),
+            ],
         }
     }
 
@@ -144,6 +164,8 @@ impl ShaderSources {
             self.shadow_map(),
             self.environment(),
             self.temporal(),
+            self.bloom(),
+            self.tonemap(),
         ]
         .map(|module| module.line_guide())
         .join("\n")

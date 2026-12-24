@@ -34,7 +34,8 @@ struct Globals {
     // matrices of the camera include it.
     jitter: vec4f,
     // x: exposure / the one of the history, y: pictures in the history,
-    // z: 1 while joining the pictures of a still one
+    // z: 1 while joining the pictures of a still one, w: part of the light
+    // that bloom spreads
     temporal: vec4f,
 }
 

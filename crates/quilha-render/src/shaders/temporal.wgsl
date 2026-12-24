@@ -1,11 +1,11 @@
 // Adds the new picture to the ones before it. Each is drawn a fraction of a
 // pixel apart, so together they have smooth edges.
 
-@group(1) @binding(0) var hdr: texture_2d<f32>;
-@group(1) @binding(1) var history: texture_2d<f32>;
-@group(1) @binding(2) var depth: texture_depth_2d;
-@group(1) @binding(3) var motion: texture_2d<f32>;
-@group(1) @binding(4) var history_sampler: sampler;
+@group(1) @binding(0) var linear_sampler: sampler;
+@group(1) @binding(1) var hdr: texture_2d<f32>;
+@group(1) @binding(2) var history: texture_2d<f32>;
+@group(1) @binding(3) var depth: texture_depth_2d;
+@group(1) @binding(4) var motion: texture_2d<f32>;
 
 // Part of the new picture in what a window shows, where nothing moves and from
 // one pixel per frame on. What stands still needs a steady picture. In what
@@ -15,12 +15,6 @@ const NEW_PART_MOVING = 0.2;
 // How far from the colors around a pixel its history may be, in standard
 // deviations. Less brings flicker back, more leaves trails.
 const SPREAD = 1.25;
-
-@vertex
-fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
-    let ndc = vec2f(f32(index & 1u) * 4.0 - 1.0, f32(index >> 1u) * 4.0 - 1.0);
-    return vec4f(ndc, 0.0, 1.0);
-}
 
 // Very bright samples count less, or the edges around them would be jagged:
 // the tone curve only comes after the average.
@@ -78,7 +72,7 @@ fn read_history(uv: vec2f, size: vec2f) -> vec3f {
     var sum = vec4f(0.0);
     for (var i = 0u; i < 5u; i++) {
         let reading = readings[i];
-        let color = textureSampleLevel(history, history_sampler, reading.xy, 0.0).rgb;
+        let color = textureSampleLevel(history, linear_sampler, reading.xy, 0.0).rgb;
         sum += vec4f(color, 1.0) * reading.z;
     }
     // Some weights are negative, so the result could be too.

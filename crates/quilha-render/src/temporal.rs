@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use glam::{Mat4, Vec2, Vec3};
 
+use crate::bloom::pyramid_sizes;
 use crate::offscreen::extent;
 use crate::pipelines::HDR_FORMAT;
 use crate::{Camera, Projection};
@@ -83,6 +84,8 @@ pub(crate) struct Temporal {
     size: (u32, u32),
     /// The last result and the one being drawn, which change places.
     history: [wgpu::TextureView; 2],
+    /// The last result halved many times, for effects that blur it.
+    pyramid: Vec<wgpu::TextureView>,
     /// The last frame, if the next one continues it.
     last: Option<Viewpoint>,
     /// Drawn since the last cut.
@@ -98,24 +101,35 @@ impl Temporal {
     }
 
     fn sized(device: &wgpu::Device, size: (u32, u32)) -> Self {
-        let texture = || {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some("history"),
-                    size: extent(size.0, size.1),
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: HDR_FORMAT,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
+        let texture = |label, (width, height), levels| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: extent(width, height),
+                mip_level_count: levels,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: HDR_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        };
+        let history = || texture("history", size, 1).create_view(&Default::default());
+        let sizes = pyramid_sizes(size);
+        let levels = sizes.len() as u32;
+        let pyramid = texture("pyramid", sizes[0], levels);
+        // Each is read while the next one is drawn.
+        let level = |level| {
+            pyramid.create_view(&wgpu::TextureViewDescriptor {
+                base_mip_level: level,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
         };
         Self {
             size,
-            history: [texture(), texture()],
+            history: [history(), history()],
+            pyramid: (0..levels).map(level).collect(),
             last: None,
             frames: 0,
             transforms: HashMap::new(),
@@ -177,6 +191,11 @@ impl Temporal {
         self.history.each_ref()
     }
 
+    /// Where to halve the joined picture, from half of its size down.
+    pub fn pyramid(&self) -> &[wgpu::TextureView] {
+        &self.pyramid
+    }
+
     /// The picture was drawn.
     pub fn advance(&mut self, step: Step, viewpoint: &Viewpoint) {
         self.history.swap(0, 1);
@@ -190,6 +209,7 @@ impl Temporal {
     #[cfg(test)]
     pub fn replace_views(&mut self, view: &wgpu::TextureView) {
         self.history = [view.clone(), view.clone()];
+        self.pyramid.fill(view.clone());
     }
 }
 
