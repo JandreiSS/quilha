@@ -24,11 +24,11 @@ fn table(profile: &Profile) -> String {
         .passes
         .iter()
         .map(|pass| pass.name.len())
-        .fold("total".len(), usize::max);
+        .fold("update".len(), usize::max);
     let line = |name: &str, [frames, a, b, c, d]: [String; 5]| {
         format!("{name:widest$}  {frames:>6}  {a:>10}  {b:>8}  {c:>10}  {d:>8}")
     };
-    let row = |name: &str, frames: u32, times: &Times| {
+    let row = |name: &str, frames: u32, times: Times| {
         let number = |value: f64| format!("{value:.3}");
         let gpu = |value: Option<f64>| value.map_or_else(|| "-".to_owned(), number);
         let columns = [
@@ -54,9 +54,15 @@ fn table(profile: &Profile) -> String {
         profile
             .passes
             .iter()
-            .map(|pass| row(pass.name, pass.frames, &pass.times)),
+            .map(|pass| row(pass.name, pass.frames, pass.times)),
     );
-    lines.push(row("total", profile.frames, &profile.total));
+    // The rules of the game, physics and animation: before the frame.
+    let update = Times {
+        cpu: profile.update,
+        gpu: None,
+    };
+    lines.push(row("update", profile.frames, update));
+    lines.push(row("total", profile.frames, profile.total));
     lines.join("\n")
 }
 
@@ -108,6 +114,7 @@ mod tests {
              \n\
              pass         frames  CPU median   CPU p95  GPU median   GPU p95\n\
              a long pass       7       0.500     1.000       1.500     2.000\n\
+             update          120       0.250     0.500           -         -\n\
              total           120      10.000    20.000      30.000    40.000"
         );
         assert!(table(&measured(false)).ends_with("20.000           -         -"));

@@ -10,8 +10,12 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use demo_basic::{BasicDemo, TriangleDemo};
 use demo_model::{AssetError, ModelDemo};
+use demo_workshop::Workshop;
 use quilha_engine::scene::{BatchError, Document, LightFileError, SceneApp, SceneErrors};
-use quilha_engine::{App, CaptureOptions, EngineError, ProfileOptions, RunOptions, render};
+use quilha_engine::{
+    App, CaptureOptions, EngineError, GameApp, Input, InputScript, ProfileOptions, RunOptions,
+    render,
+};
 
 #[derive(Parser)]
 #[command(name = "quilha", version, about = "Quilha game engine")]
@@ -29,6 +33,30 @@ enum Command {
         /// Close after this many frames
         #[arg(long)]
         frames: Option<u64>,
+        /// Save what the player does as a script for `play`, when it closes.
+        /// Only for a game, as workshop
+        #[arg(long, value_name = "SCRIPT", value_parser = parse_ron)]
+        record: Option<PathBuf>,
+    },
+    /// Play a game from a script, without a window, and print where it ended
+    ///
+    /// The report is JSON: the player, everything that moves, the texts on the
+    /// screen and the sounds played. The same script always gives the same
+    /// report. Without --out it needs no GPU.
+    Play {
+        game: GameName,
+        /// Script of inputs, as saved by `run --record`
+        #[arg(long, value_name = "SCRIPT")]
+        input: PathBuf,
+        /// Stop after this many steps, of 1/60 s
+        #[arg(long)]
+        steps: Option<usize>,
+        /// Also draw the last step and save it as PNG
+        #[arg(long, short, value_parser = parse_png)]
+        out: Option<PathBuf>,
+        /// Size of the image in pixels, as WIDTHxHEIGHT
+        #[arg(long, default_value = "1280x720", value_parser = parse_size)]
+        size: (u32, u32),
     },
     /// Draw a scene without a window and save it as PNG
     Shot {
@@ -46,15 +74,20 @@ enum Command {
     /// Prints the median and the 95th percentile, in milliseconds, of each pass
     /// and of the whole frame, after 30 frames of warm-up. The CPU time of a
     /// pass only covers recording its commands, so the passes add up to less
-    /// than the total. GPU times are missing if this GPU cannot measure them.
+    /// than the total. GPU times are missing if this GPU cannot measure them. The
+    /// update is what comes before the frame and is not in the total: rules,
+    /// physics and animation.
     #[command(mut_arg("size", |arg| arg.default_value("2560x1440")))]
     Profile {
         #[command(flatten)]
         view: ViewArgs,
-        /// Frames to measure
-        #[arg(long, default_value_t = ProfileOptions::default().frames,
-              value_parser = clap::value_parser!(u32).range(1..))]
-        frames: u32,
+        /// Frames to measure [default: 120, or up to the end of --input]
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        frames: Option<u32>,
+        /// Script of inputs to play while measuring, one step per frame, warm-up
+        /// included
+        #[arg(long, value_name = "SCRIPT")]
+        input: Option<PathBuf>,
         /// Print the measurements as JSON
         #[arg(long)]
         json: bool,
@@ -121,8 +154,18 @@ impl ViewArgs {
             _ if self.file.is_some() => return Err(CliError::FileWithoutModel),
             SceneName::Demo => Box::new(BasicDemo::default()),
             SceneName::Triangle => Box::new(TriangleDemo),
+            SceneName::Workshop => Box::new(open_workshop(Path::new(demo_workshop::SCENE))?),
         })
     }
+}
+
+fn open_workshop(scene: &Path) -> Result<GameApp<Workshop>, CliError> {
+    if !scene.is_file() {
+        return Err(CliError::NoWorkshop {
+            path: scene.to_owned(),
+        });
+    }
+    Ok(demo_workshop::open(&Document::open(scene)?)?)
 }
 
 fn open_scene(path: &Path) -> Result<Box<dyn App>, CliError> {
@@ -142,6 +185,23 @@ enum SceneName {
     Model,
     /// The same model, without perspective
     ModelOrtho,
+    /// A game: a workshop with a door and things to push and carry
+    Workshop,
+}
+
+/// The scenes with rules of their own.
+#[derive(Clone, Copy, ValueEnum)]
+enum GameName {
+    /// A workshop with a door and things to push and carry
+    Workshop,
+}
+
+impl GameName {
+    fn open(self) -> Result<GameApp<Workshop>, CliError> {
+        match self {
+            Self::Workshop => open_workshop(Path::new(demo_workshop::SCENE)),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -202,6 +262,15 @@ fn parse_png(text: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// Checked before playing, so a bad name never costs the recording.
+fn parse_ron(text: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(text);
+    match path.extension() {
+        Some(extension) if extension.eq_ignore_ascii_case("ron") => Ok(path),
+        _ => Err("a script is a RON file, use a name ending in .ron".to_owned()),
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 enum CliError {
     #[error(transparent)]
@@ -210,6 +279,14 @@ enum CliError {
     Asset(#[from] AssetError),
     #[error("--file only works with a model scene, for example: run model --file boat.glb")]
     FileWithoutModel,
+    #[error(
+        "the workshop is not in {}. Its scene and models are read from the repository: run this \
+         from its root folder",
+        path.display()
+    )]
+    NoWorkshop { path: PathBuf },
+    #[error("--record only works with a game, for example: run workshop --record out/tour.ron")]
+    RecordWithoutGame,
     #[error("could not save {path}: {reason}. Check the folder and its permissions")]
     Save { path: PathBuf, reason: String },
     #[error(transparent)]
@@ -248,12 +325,37 @@ fn main() -> ExitCode {
 fn execute(command: Option<Command>) -> Result<(), CliError> {
     match command {
         None => quilha_engine::run(&mut BasicDemo::default(), RunOptions::default())?,
-        Some(Command::Run { view, frames }) => {
+        Some(Command::Run {
+            view,
+            frames,
+            record,
+        }) => {
             let options = RunOptions {
                 size: view.size,
                 frames,
             };
-            quilha_engine::run(view.open()?.as_mut(), options)?;
+            match record {
+                None => quilha_engine::run(view.open()?.as_mut(), options)?,
+                Some(path) => run_recording(&view, options, &path)?,
+            }
+        }
+        Some(Command::Play {
+            game,
+            input,
+            steps,
+            out,
+            size,
+        }) => {
+            let script = read_script(&input)?;
+            let inputs = script.inputs().take(steps.unwrap_or(usize::MAX));
+            let mut app = game.open()?;
+            if let Some(out) = out {
+                let image = quilha_engine::capture_after(&mut app, inputs, size)?;
+                save(&image, &out)?;
+            } else {
+                quilha_engine::simulate(&mut app, inputs);
+            }
+            print(&serde_json::to_string_pretty(&app.report())?)?;
         }
         Some(Command::Shot { view, frames, out }) => {
             let options = CaptureOptions {
@@ -264,13 +366,25 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
             save(&image, &out)?;
             print(&out.display().to_string())?;
         }
-        Some(Command::Profile { view, frames, json }) => {
+        Some(Command::Profile {
+            view,
+            frames,
+            input,
+            json,
+        }) => {
+            let script = input.map(|path| read_script(&path)).transpose()?;
+            let inputs: Vec<Input> = script.iter().flat_map(InputScript::inputs).collect();
+            let defaults = ProfileOptions::default();
             let options = ProfileOptions {
                 size: view.size,
-                frames,
-                ..Default::default()
+                frames: frames.unwrap_or(if script.is_some() {
+                    (inputs.len() as u32).saturating_sub(defaults.warmup).max(1)
+                } else {
+                    defaults.frames
+                }),
+                ..defaults
             };
-            let measured = quilha_engine::profile(view.open()?.as_mut(), options)?;
+            let measured = quilha_engine::profile_with(view.open()?.as_mut(), inputs, options)?;
             profile::report(&measured, json)?;
         }
         Some(Command::Check { file }) => scene::check(&file)?,
@@ -284,6 +398,39 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
         }
     }
     Ok(())
+}
+
+fn run_recording(view: &ViewArgs, options: RunOptions, path: &Path) -> Result<(), CliError> {
+    if !matches!(view.scene, SceneSource::Named(SceneName::Workshop)) {
+        return Err(CliError::RecordWithoutGame);
+    }
+    if view.file.is_some() {
+        return Err(CliError::FileWithoutModel);
+    }
+    let mut app = GameName::Workshop.open()?;
+    app.record();
+    let ended = quilha_engine::run(&mut app, options);
+    // Also after an error: it may be what shows how to repeat it.
+    if let Some(script) = app.recording() {
+        let failed = |error: io::Error| CliError::Save {
+            path: path.to_owned(),
+            reason: error.to_string(),
+        };
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder).map_err(failed)?;
+        }
+        std::fs::write(path, script.to_ron()).map_err(failed)?;
+        print(&path.display().to_string())?;
+    }
+    Ok(ended?)
+}
+
+fn read_script(path: &Path) -> Result<InputScript, CliError> {
+    let text = std::fs::read_to_string(path).map_err(|source| CliError::Read {
+        path: path.to_owned(),
+        source,
+    })?;
+    Ok(InputScript::from_ron(&text, path).map_err(EngineError::from)?)
 }
 
 /// Writes data to stdout. A reader that stops early, as `head` does, is not
@@ -322,21 +469,53 @@ mod tests {
     #[test]
     fn profile_has_its_own_default_size_and_needs_frames() {
         let parse = |args: &[&str]| Cli::try_parse_from(args).map(|cli| cli.command);
-        let Ok(Some(Command::Profile { view, frames, json })) = parse(&["quilha", "profile"])
-        else {
+        let Ok(Some(Command::Profile { view, json, .. })) = parse(&["quilha", "profile"]) else {
             panic!("profile takes no arguments");
         };
-        let defaults = ProfileOptions::default();
-        assert_eq!(
-            (view.size, frames, json),
-            (defaults.size, defaults.frames, false)
-        );
+        assert_eq!((view.size, json), (ProfileOptions::default().size, false));
         let Ok(Some(Command::Shot { view, .. })) = parse(&["quilha", "shot"]) else {
             panic!("shot takes no arguments");
         };
         assert_eq!(view.size, (1280, 720));
         assert!(parse(&["quilha", "profile", "--frames", "0"]).is_err());
         assert!(parse(&["quilha", "profile", "--frames", "1"]).is_ok());
+    }
+
+    #[test]
+    fn playing_needs_a_game_and_a_script() {
+        let parse = |args: &[&str]| Cli::try_parse_from(args).map(|cli| cli.command);
+        let play = ["quilha", "play", "workshop", "--input", "a.ron"];
+        let Ok(Some(Command::Play { steps, out, .. })) = parse(&play) else {
+            panic!("play needs nothing else");
+        };
+        assert_eq!((steps, out), (None, None));
+        assert!(parse(&play[..3]).is_err());
+        assert!(parse(&["quilha", "play", "demo", "--input", "a.ron"]).is_err());
+        assert!(parse(&["quilha", "run", "workshop", "--record", "a.png"]).is_err());
+
+        let view = ViewArgs {
+            scene: SceneSource::Named(SceneName::Demo),
+            size: (1, 1),
+            file: None,
+        };
+        let error = run_recording(&view, RunOptions::default(), Path::new("a.ron")).unwrap_err();
+        assert!(
+            error.to_string().contains("run workshop --record"),
+            "{error}"
+        );
+        let error = read_script(Path::new("missing.ron")).unwrap_err();
+        assert!(error.to_string().contains("missing.ron"), "{error}");
+    }
+
+    /// The tests run in the folder of this crate.
+    #[test]
+    fn the_workshop_opens_from_the_root_of_the_repository() {
+        let error = GameName::Workshop.open().err().unwrap().to_string();
+        assert!(error.contains(demo_workshop::SCENE), "{error}");
+        assert!(error.contains("root folder"), "{error}");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let app = open_workshop(&root.join(demo_workshop::SCENE)).unwrap();
+        assert_eq!(app.report().step, 0);
     }
 
     #[test]
