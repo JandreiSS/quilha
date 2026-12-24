@@ -9,9 +9,9 @@ use gltf::json::accessor::{Accessor, ComponentType, Type};
 use gltf::json::mesh::{Mode, Semantic};
 use gltf::json::validation::Checked;
 
-use crate::Primitive;
 use crate::accessor::{Buffers, unsigned};
 use crate::error::{Fail, malformed, unsupported};
+use crate::{Influence, Primitive};
 
 /// Reads primitives and limits how much they take in total.
 pub(crate) struct Loader {
@@ -26,6 +26,8 @@ pub(crate) struct Loader {
     positions: HashMap<usize, Rc<[Vec3]>>,
     normals: HashMap<usize, Rc<[Vec3]>>,
     uvs: HashMap<usize, Rc<[Vec2]>>,
+    /// By the accessors of the joints and of the weights.
+    influences: HashMap<(usize, usize), Rc<[Influence]>>,
 }
 
 impl Default for Loader {
@@ -37,6 +39,7 @@ impl Default for Loader {
             positions: HashMap::new(),
             normals: HashMap::new(),
             uvs: HashMap::new(),
+            influences: HashMap::new(),
         }
     }
 }
@@ -58,13 +61,20 @@ fn floats<const N: usize>(bytes: &[u8]) -> impl Iterator<Item = [f32; N]> {
     })
 }
 
-const F32_ONLY: [ComponentType; 1] = [ComponentType::F32];
+pub(crate) const F32_ONLY: [ComponentType; 1] = [ComponentType::F32];
+const FRACTIONS: [ComponentType; 3] = [ComponentType::F32, ComponentType::U8, ComponentType::U16];
+
+fn pick<T: Copy>(vertices: &[u32], values: &[T]) -> Vec<T> {
+    vertices.iter().map(|&i| values[i as usize]).collect()
+}
 
 impl Loader {
+    /// `skinned` is whether to read what bends the mesh.
     pub(crate) fn build(
         &mut self,
         buffers: &mut Buffers,
         primitive: &gltf::json::mesh::Primitive,
+        skinned: bool,
     ) -> Result<Primitive, Fail> {
         let Checked::Valid(mode) = primitive.mode else {
             return Err(malformed("a primitive has an unknown mode"));
@@ -105,6 +115,17 @@ impl Loader {
         if let Some(uvs) = &uvs {
             same_count(uvs.len(), "TEXCOORD_0")?;
         }
+        let joints = attribute(Semantic::Joints(0)).filter(|_| skinned);
+        let influences = joints
+            .map(|joints| {
+                let weights = attribute(Semantic::Weights(0))
+                    .ok_or_else(|| malformed("a primitive has JOINTS_0 but no WEIGHTS_0"))?;
+                self.influences(buffers, joints, weights)
+            })
+            .transpose()?;
+        if let Some(influences) = &influences {
+            same_count(influences.len(), "JOINTS_0")?;
+        }
 
         let source: Vec<u32> = match primitive.indices {
             Some(index) => {
@@ -123,12 +144,13 @@ impl Loader {
         let mut indices = triangles(mode, source, self.indices)?;
         take(&mut self.indices, indices.len())?;
 
-        let pick = |vertices: &[u32], values: &[Vec3]| -> Vec<Vec3> {
-            vertices.iter().map(|&i| values[i as usize]).collect()
-        };
         let pick_uvs = |vertices: &[u32]| match &uvs {
-            Some(uvs) => vertices.iter().map(|&i| uvs[i as usize]).collect(),
+            Some(uvs) => pick(vertices, uvs),
             None => vec![Vec2::ZERO; vertices.len()],
+        };
+        let pick_influences = |vertices: &[u32]| match &influences {
+            Some(influences) => pick(vertices, influences),
+            None => Vec::new(),
         };
         if let Some(normals) = normals {
             // Only the vertices in use, in their original order.
@@ -146,6 +168,7 @@ impl Loader {
                 positions: pick(&used, &positions),
                 normals: pick(&used, &normals),
                 uvs: pick_uvs(&used),
+                influences: pick_influences(&used),
                 indices,
             });
         }
@@ -165,6 +188,7 @@ impl Loader {
             positions: pick(&indices, &positions),
             normals,
             uvs: pick_uvs(&indices),
+            influences: pick_influences(&indices),
             indices: (0..indices.len() as u32).collect(),
         })
     }
@@ -208,29 +232,65 @@ impl Loader {
         if let Some(found) = self.uvs.get(&index.value()) {
             return Ok(Rc::clone(found));
         }
-        let allowed = [ComponentType::F32, ComponentType::U8, ComponentType::U16];
-        let data = buffers.read(index, "TEXCOORD_0", Type::Vec2, &allowed, self.attributes)?;
-        let normalized = buffers.accessor(index)?.normalized;
-        let uvs: Rc<[Vec2]> = match data.component {
-            ComponentType::F32 => floats::<2>(&data.bytes).map(Vec2::from).collect(),
-            component if normalized => {
-                let width = component.size();
-                let max = if width == 1 { 255.0 } else { 65535.0 };
-                data.bytes
-                    .chunks_exact(2 * width)
-                    .map(|c| {
-                        Vec2::new(unsigned(&c[..width]) as f32, unsigned(&c[width..]) as f32) / max
-                    })
-                    .collect()
-            }
-            _ => return Err(malformed("integer TEXCOORD_0 must be normalized")),
-        };
-        if !uvs.iter().all(|uv| uv.is_finite()) {
-            return Err(malformed("a UV is infinite or not a number"));
-        }
+        let what = "TEXCOORD_0";
+        let uvs = buffers.floats::<2>(index, what, Type::Vec2, &FRACTIONS, self.attributes)?;
+        let uvs: Rc<[Vec2]> = uvs.into_iter().map(Vec2::from).collect();
         take(&mut self.attributes, uvs.len())?;
         self.uvs.insert(index.value(), Rc::clone(&uvs));
         Ok(uvs)
+    }
+
+    fn influences(
+        &mut self,
+        buffers: &mut Buffers,
+        joints: Index<Accessor>,
+        weights: Index<Accessor>,
+    ) -> Result<Rc<[Influence]>, Fail> {
+        let key = (joints.value(), weights.value());
+        if let Some(found) = self.influences.get(&key) {
+            return Ok(Rc::clone(found));
+        }
+        let max = self.attributes;
+        let allowed = [ComponentType::U8, ComponentType::U16];
+        let joints = buffers.read(joints, "JOINTS_0", Type::Vec4, &allowed, max)?;
+        let weights = buffers.floats::<4>(weights, "WEIGHTS_0", Type::Vec4, &FRACTIONS, max)?;
+        let width = joints.component.size();
+        let count = joints.bytes.len() / (4 * width);
+        if weights.len() != count {
+            return Err(malformed(format!(
+                "WEIGHTS_0 has {} elements but JOINTS_0 has {count}",
+                weights.len()
+            )));
+        }
+        let influences: Rc<[Influence]> = joints
+            .bytes
+            .chunks_exact(4 * width)
+            .zip(weights)
+            .map(|(joints, weights)| {
+                // In 64 bits, large weights cannot overflow.
+                let sum: f64 = weights.iter().map(|&w| f64::from(w)).sum();
+                if weights.iter().any(|&w| w < 0.0) || sum == 0.0 {
+                    return Err(malformed(
+                        "a vertex has a negative weight or no weight in any joint",
+                    ));
+                }
+                let weights = weights.map(|w| (f64::from(w) / sum) as f32);
+                Ok(Influence {
+                    // Exporters leave anything in a joint without weight.
+                    joints: std::array::from_fn(|i| {
+                        if weights[i] > 0.0 {
+                            unsigned(&joints[i * width..][..width]) as u16
+                        } else {
+                            0
+                        }
+                    }),
+                    weights,
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        take(&mut self.attributes, influences.len())?;
+        self.influences.insert(key, Rc::clone(&influences));
+        Ok(influences)
     }
 }
 
@@ -293,7 +353,7 @@ mod tests {
                 r#"{{"attributes": {{"POSITION": {position}, "NORMAL": {normal}}}, "indices": 4}}"#
             ))
             .unwrap();
-            loader.build(&mut buffers, &primitive)?;
+            loader.build(&mut buffers, &primitive, false)?;
         }
         Ok(())
     }

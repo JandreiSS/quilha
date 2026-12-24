@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
+use glam::Mat4;
 use gltf::json::Root;
 use gltf::json::mesh::Semantic;
 use gltf::json::validation::Checked;
@@ -13,8 +14,9 @@ use crate::accessor::Buffers;
 use crate::error::{Fail, malformed, unsupported};
 use crate::material::{Materials, default_material};
 use crate::mesh::Loader;
+use crate::skin::{Skeleton, has_joints, joint_count, worlds};
 use crate::source::Resolver;
-use crate::{Bounds, Instance, Model, bounds, corners, scene};
+use crate::{Bounds, Instance, Model, animation, bounds, corners, scene};
 
 const MAX_INSTANCES: usize = 1 << 20;
 const MAX_NAME: usize = 256;
@@ -23,9 +25,18 @@ const MAX_NAME: usize = 256;
 const MAX_JSON: usize = 128 << 20;
 const MAX_FILES: usize = 1 << 16;
 
+/// A primitive already in the model.
+#[derive(Clone, Copy)]
+struct Loaded {
+    index: usize,
+    bounds: Option<Bounds>,
+    /// How many joints its skin must have.
+    joints: usize,
+}
+
 pub(crate) fn import(bytes: &[u8], base: Option<&Path>) -> Result<Model, Fail> {
     let (json, bin) = container(bytes)?;
-    let (json, animated) = prepare(json)?;
+    let (json, animations) = prepare(json)?;
     let root = Root::from_slice(&json).map_err(bad_json)?;
     check_header(&root)?;
 
@@ -36,11 +47,14 @@ pub(crate) fn import(bytes: &[u8], base: Option<&Path>) -> Result<Model, Fail> {
     let mut loaded_materials: HashMap<usize, usize> = HashMap::new();
 
     let mut loader = Loader::default();
-    // Loaded primitives by (mesh, primitive), with their local bounds.
-    let mut loaded: HashMap<(usize, usize), (usize, Option<Bounds>)> = HashMap::new();
+    // By mesh, primitive and whether a skin bends it.
+    let mut loaded: HashMap<(usize, usize, bool), Loaded> = HashMap::new();
     let mut default = None;
-    let (mut morphs, mut colors) = (false, false);
-    for placed in scene::flatten(&root)? {
+    let (mut morphs, mut colors, mut more_joints) = (false, false, false);
+    let placed = scene::flatten(&root)?;
+    let skeleton = Skeleton::load(&root, &mut buffers, &placed)?;
+    let worlds = worlds(&skeleton.nodes);
+    for placed in placed {
         let Some(mesh_index) = placed.node.mesh else {
             continue;
         };
@@ -53,8 +67,13 @@ pub(crate) fn import(bytes: &[u8], base: Option<&Path>) -> Result<Model, Fail> {
             if model.instances.len() == MAX_INSTANCES {
                 return Err(unsupported("the scene has too many mesh instances"));
             }
-            let key = (mesh_index.value(), i);
-            let (index, local) = match loaded.get(&key) {
+            let skin = placed
+                .node
+                .skin
+                .filter(|_| has_joints(primitive))
+                .and_then(|skin| skeleton.skin_of.get(&skin.value()).copied());
+            let key = (mesh_index.value(), i, skin.is_some());
+            let found = match loaded.get(&key) {
                 Some(&found) => found,
                 None => {
                     morphs |= primitive.targets.is_some();
@@ -62,20 +81,42 @@ pub(crate) fn import(bytes: &[u8], base: Option<&Path>) -> Result<Model, Fail> {
                         .attributes
                         .keys()
                         .any(|k| matches!(k, Checked::Valid(Semantic::Colors(_))));
-                    let built = loader.build(&mut buffers, primitive)?;
-                    let local = bounds(built.positions.iter().copied());
+                    more_joints |= skin.is_some()
+                        && primitive
+                            .attributes
+                            .contains_key(&Checked::Valid(Semantic::Joints(1)));
+                    let built = loader.build(&mut buffers, primitive, skin.is_some())?;
+                    let entry = Loaded {
+                        index: model.primitives.len(),
+                        bounds: bounds(built.positions.iter().copied()),
+                        joints: joint_count(&built.influences),
+                    };
                     model.primitives.push(built);
-                    let entry = (model.primitives.len() - 1, local);
                     loaded.insert(key, entry);
                     entry
                 }
             };
+            // A skin already places the mesh: its node does not count.
+            let (transform, bones) = match skin.map(|skin| &skeleton.skins[skin]) {
+                Some(skin) => {
+                    if found.joints > skin.joints.len() {
+                        return Err(malformed(format!(
+                            "a vertex uses joint {} of a skin with {}",
+                            found.joints - 1,
+                            skin.joints.len()
+                        )));
+                    }
+                    let bones = (0..skin.joints.len()).map(|joint| skin.joint(joint, &worlds));
+                    (Mat4::IDENTITY, bones.collect())
+                }
+                None => (placed.world, vec![placed.world]),
+            };
             // Large but finite values can still overflow once transformed.
-            let overflows = local
-                .into_iter()
-                .flat_map(corners)
-                .any(|corner| !placed.world.transform_point3(corner).is_finite());
-            if overflows {
+            let overflows = |matrix: &Mat4| {
+                let mut corners = found.bounds.into_iter().flat_map(corners);
+                corners.any(|corner| !matrix.transform_point3(corner).is_finite())
+            };
+            if bones.iter().any(overflows) {
                 return Err(malformed("a transformed position overflows"));
             }
             let material = match primitive.material {
@@ -98,18 +139,30 @@ pub(crate) fn import(bytes: &[u8], base: Option<&Path>) -> Result<Model, Fail> {
             };
             model.instances.push(Instance {
                 name: name.clone(),
-                primitive: index,
+                primitive: found.index,
                 material,
-                transform: placed.world,
+                transform,
+                skin,
             });
         }
     }
 
+    if let Some(animations) = animations {
+        if skeleton.nodes.is_empty() {
+            tracing::warn!(
+                "only skeletons can be animated: the animations of this model are ignored"
+            );
+        } else {
+            model.clips = animation::load(&mut buffers, animations, &skeleton.node_of, MAX_NAME)?;
+        }
+    }
+    model.nodes = skeleton.nodes;
+    model.skins = skeleton.skins;
+
     for (present, what) in [
-        (!root.skins.is_empty(), "skins"),
-        (animated, "animations"),
         (morphs, "morph targets"),
         (colors, "vertex colors"),
+        (more_joints, "vertices with more than 4 joints"),
     ] {
         if present {
             tracing::warn!("this model has {what}, which are not supported yet and are ignored");
@@ -132,9 +185,9 @@ fn bad_json(error: impl std::fmt::Display) -> Fail {
 }
 
 /// Limits the document and works around valid files that the gltf crate
-/// refuses: animations of extensions, which are not used anyway, and scenes
-/// without nodes. Also tells whether there are animations.
-fn prepare(json: &[u8]) -> Result<(Cow<'_, [u8]>, bool), Fail> {
+/// refuses: scenes without nodes, and animations of extensions. The animations
+/// are taken out, to be read one by one.
+fn prepare(json: &[u8]) -> Result<(Cow<'_, [u8]>, Option<&RawValue>), Fail> {
     let mut parts: BTreeMap<String, &RawValue> = serde_json::from_slice(json).map_err(bad_json)?;
     let mut size = 0;
     for (name, part) in &parts {
@@ -154,7 +207,7 @@ fn prepare(json: &[u8]) -> Result<(Cow<'_, [u8]>, bool), Fail> {
         ));
     }
 
-    let animated = parts.remove("animations").is_some();
+    let animations = parts.remove("animations");
     let mut scenes = None;
     if let Some(part) = parts.get("scenes")
         && let Ok(mut list) =
@@ -168,14 +221,16 @@ fn prepare(json: &[u8]) -> Result<(Cow<'_, [u8]>, bool), Fail> {
         }
         scenes = Some(serde_json::value::to_raw_value(&list).map_err(bad_json)?);
     }
+    if animations.is_none() && scenes.is_none() {
+        return Ok((Cow::Borrowed(json), None));
+    }
+    // Another variable, for it lives less than what `animations` borrows from.
+    let mut rewritten = parts;
     if let Some(scenes) = &scenes {
-        parts.insert("scenes".into(), scenes);
+        rewritten.insert("scenes".into(), scenes);
     }
-    if !animated && scenes.is_none() {
-        return Ok((Cow::Borrowed(json), false));
-    }
-    let rewritten = serde_json::to_vec(&parts).map_err(bad_json)?;
-    Ok((Cow::Owned(rewritten), animated))
+    let rewritten = serde_json::to_vec(&rewritten).map_err(bad_json)?;
+    Ok((Cow::Owned(rewritten), animations))
 }
 
 /// Splits a GLB into JSON and binary chunk; a `.gltf` is all JSON.

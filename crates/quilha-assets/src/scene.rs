@@ -5,14 +5,18 @@ use gltf::json::{Index, Root, scene};
 
 use crate::error::{Fail, malformed};
 
-/// A node that has a mesh, with its world transform.
+/// A node of the scene, with its world transform.
 pub(crate) struct Placed<'a> {
+    /// In the file.
+    pub(crate) index: usize,
+    /// Position in the list of [`flatten`], before this node.
+    pub(crate) parent: Option<usize>,
     pub(crate) node: &'a scene::Node,
     pub(crate) world: Mat4,
 }
 
-/// Walks the default scene (else the first, else every root node) without
-/// recursion, so that depth is not limited by the stack.
+/// Every node of the default scene (else of the first, else of the file), parents
+/// first. Not recursive, so that depth is not limited by the stack.
 pub(crate) fn flatten(root: &Root) -> Result<Vec<Placed<'_>>, Fail> {
     let scene = match root.scene {
         Some(index) => Some(
@@ -38,9 +42,13 @@ pub(crate) fn flatten(root: &Root) -> Result<Vec<Placed<'_>>, Fail> {
     };
 
     let mut visited = vec![false; root.nodes.len()];
-    let mut stack: Vec<_> = roots.iter().rev().map(|&i| (i, Mat4::IDENTITY)).collect();
+    let mut stack: Vec<_> = roots
+        .iter()
+        .rev()
+        .map(|&i| (i, None, Mat4::IDENTITY))
+        .collect();
     let mut placed = Vec::new();
-    while let Some((index, parent)) = stack.pop() {
+    while let Some((index, parent, above)) = stack.pop() {
         let node = root
             .get(index)
             .ok_or_else(|| malformed(format!("node {index} does not exist")))?;
@@ -49,16 +57,20 @@ pub(crate) fn flatten(root: &Root) -> Result<Vec<Placed<'_>>, Fail> {
                 "node {index} is reached twice: the hierarchy has a cycle or a node with two parents"
             )));
         }
-        let world = parent * local(node)?;
+        let world = above * local(node)?;
         if !world.is_finite() {
             return Err(malformed(format!(
                 "node {index} has an infinite or invalid transform"
             )));
         }
-        if node.mesh.is_some() {
-            placed.push(Placed { node, world });
-        }
-        stack.extend(node.children.iter().flatten().rev().map(|&c| (c, world)));
+        let children = node.children.iter().flatten().rev();
+        stack.extend(children.map(|&child| (child, Some(placed.len()), world)));
+        placed.push(Placed {
+            index: index.value(),
+            parent,
+            node,
+            world,
+        });
     }
     if scene.is_none() && visited.contains(&false) {
         return Err(malformed("the node hierarchy has a cycle"));
@@ -67,25 +79,41 @@ pub(crate) fn flatten(root: &Root) -> Result<Vec<Placed<'_>>, Fail> {
 }
 
 fn local(node: &scene::Node) -> Result<Mat4, Fail> {
-    if let Some(matrix) = node.matrix {
-        let matrix = Mat4::from_cols_array(&matrix);
-        if !matrix.is_finite() || !matrix.row(3).abs_diff_eq(Vec4::W, 1e-4) {
-            return Err(malformed("a node matrix is not a finite affine transform"));
-        }
-        return Ok(matrix);
+    if let Some(matrix) = &node.matrix {
+        return affine(matrix, "a node matrix");
     }
-    let translation = Vec3::from(node.translation.unwrap_or([0.0; 3]));
-    let scale = Vec3::from(node.scale.unwrap_or([1.0; 3]));
-    let rotation = Vec4::from(node.rotation.unwrap_or_default().0);
-    if !(translation.is_finite() && scale.is_finite() && rotation.is_finite()) {
-        return Err(malformed("a node transform is infinite or not a number"));
-    }
-    let rotation = rotation
-        .try_normalize()
-        .map_or(Quat::IDENTITY, Quat::from_vec4);
+    let (scale, rotation, translation) = components(node)?;
     Ok(Mat4::from_scale_rotation_translation(
         scale,
         rotation,
         translation,
     ))
+}
+
+pub(crate) fn affine(matrix: &[f32; 16], what: &str) -> Result<Mat4, Fail> {
+    let matrix = Mat4::from_cols_array(matrix);
+    if !matrix.is_finite() || !matrix.row(3).abs_diff_eq(Vec4::W, 1e-4) {
+        return Err(malformed(format!(
+            "{what} is not a finite affine transform"
+        )));
+    }
+    Ok(matrix)
+}
+
+/// Scale, rotation and translation of a node without a matrix.
+pub(crate) fn components(node: &scene::Node) -> Result<(Vec3, Quat, Vec3), Fail> {
+    let translation = Vec3::from(node.translation.unwrap_or([0.0; 3]));
+    let scale = Vec3::from(node.scale.unwrap_or([1.0; 3]));
+    let quaternion = Vec4::from(node.rotation.unwrap_or_default().0);
+    if !(translation.is_finite() && scale.is_finite() && quaternion.is_finite()) {
+        return Err(malformed("a node transform is infinite or not a number"));
+    }
+    Ok((scale, rotation(quaternion), translation))
+}
+
+/// Unit quaternion, or no rotation when there is no direction.
+pub(crate) fn rotation(quaternion: Vec4) -> Quat {
+    quaternion
+        .try_normalize()
+        .map_or(Quat::IDENTITY, Quat::from_vec4)
 }

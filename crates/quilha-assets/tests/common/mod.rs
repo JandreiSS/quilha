@@ -9,6 +9,7 @@ use base64::engine::general_purpose::STANDARD;
 use image::{ImageFormat, Rgba, RgbaImage};
 use serde_json::{Value, json};
 
+pub const I8: u32 = 5120;
 pub const U8: u32 = 5121;
 pub const U16: u32 = 5123;
 pub const U32: u32 = 5125;
@@ -202,5 +203,106 @@ pub fn textured() -> Builder {
         "attributes": {"POSITION": positions, "NORMAL": normals, "TEXCOORD_0": uvs},
         "indices": indices, "material": 0,
     }));
+    b
+}
+
+/// A strip of two squares, from y = 0 to y = 2, bent at y = 1 by the second of
+/// two joints. Nodes: 0 is the second joint, 1 the first, 2 the mesh, 3 holds
+/// the skeleton and 4 has nothing to do with it. Clips: `wave` goes and comes
+/// back, `snap` jumps.
+pub fn bent() -> Builder {
+    let mut b = Builder::new();
+    let positions = b.vec3(&[
+        [0., 0., 0.],
+        [1., 0., 0.],
+        [0., 1., 0.],
+        [1., 1., 0.],
+        [0., 2., 0.],
+        [1., 2., 0.],
+    ]);
+    let normals = b.vec3(&[[0.0, 0.0, 1.0]; 6]);
+    let indices = b.indices(&[0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5], U16);
+    let joints: Vec<u8> = [[0, 0, 0, 0], [0, 1, 0, 0], [1, 0, 0, 0]]
+        .iter()
+        .flat_map(|joints| [*joints; 2])
+        .flatten()
+        .collect();
+    let joints = b.accessor(&joints, U8, "VEC4", 6);
+    let weights = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.5, 0.5, 0.0, 0.0],
+        [2.0, 0.0, 0.0, 0.0],
+    ]
+    .map(|weights: [f32; 4]| [weights; 2]);
+    let weights = b.accessor(
+        &floats(weights.as_flattened().as_flattened()),
+        F32,
+        "VEC4",
+        6,
+    );
+    let mesh = b.push(
+        "meshes",
+        json!({"primitives": [{
+            "attributes": {
+                "POSITION": positions, "NORMAL": normals,
+                "JOINTS_0": joints, "WEIGHTS_0": weights,
+            },
+            "indices": indices,
+        }]}),
+    );
+    // The first joint is where the mesh begins, the second one 1 above it.
+    let moved = |y: f32| {
+        [
+            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., y, 0., 1.,
+        ]
+    };
+    let binds = [moved(0.0), moved(-1.0)];
+    let binds = b.accessor(&floats(binds.as_flattened()), F32, "MAT4", 2);
+    b.push(
+        "skins",
+        json!({"joints": [1, 0], "inverseBindMatrices": binds}),
+    );
+
+    b.push("nodes", json!({"translation": [0, 1, 0]}));
+    b.push("nodes", json!({"children": [0]}));
+    b.push(
+        "nodes",
+        json!({"name": "strip", "mesh": mesh, "skin": 0, "translation": [50, 0, 0]}),
+    );
+    b.push("nodes", json!({"translation": [10, 0, 0], "children": [1]}));
+    b.push("nodes", json!({}));
+    for node in [4, 2, 3] {
+        b.root(node);
+    }
+
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    let thirds = b.accessor(&floats(&[0.0, 0.5, 1.5]), F32, "SCALAR", 3);
+    let turns = floats(&[0., 0., 0., 1., 0., 0., 2. * half, 2. * half, 0., 0., 0., 1.]);
+    let turns = b.accessor(&turns, F32, "VEC4", 3);
+    let sizes = b.vec3(&[[1.0; 3], [2.0; 3], [1.0; 3]]);
+    let two = b.accessor(&floats(&[0.25, 1.0]), F32, "SCALAR", 2);
+    let places = b.vec3(&[[0.0; 3], [3.0, 0.0, 0.0]]);
+    b.push(
+        "animations",
+        json!({
+            "name": "wave",
+            "samplers": [
+                {"input": thirds, "output": turns},
+                {"input": thirds, "output": sizes, "interpolation": "LINEAR"},
+            ],
+            "channels": [
+                {"sampler": 0, "target": {"node": 0, "path": "rotation"}},
+                {"sampler": 1, "target": {"node": 1, "path": "scale"}},
+            ],
+        }),
+    );
+    b.push(
+        "animations",
+        json!({
+            "name": "snap",
+            "samplers": [{"input": two, "output": places, "interpolation": "STEP"}],
+            "channels": [{"sampler": 0, "target": {"node": 3, "path": "translation"}}],
+        }),
+    );
     b
 }

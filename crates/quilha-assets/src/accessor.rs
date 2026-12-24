@@ -192,6 +192,51 @@ impl<'a> Buffers<'a> {
         }
         Ok(Elements { bytes, component })
     }
+
+    /// Like [`read`](Self::read), for finite numbers. Integers must be
+    /// normalized: they become fractions of the largest one.
+    pub(crate) fn floats<const N: usize>(
+        &mut self,
+        index: Index<Accessor>,
+        what: &str,
+        dimensions: Type,
+        allowed: &[ComponentType],
+        max_count: usize,
+    ) -> Result<Vec<[f32; N]>, Fail> {
+        let data = self.read(index, what, dimensions, allowed, max_count)?;
+        if data.component != ComponentType::F32 && !self.accessor(index)?.normalized {
+            return Err(malformed(format!(
+                "{what} (accessor {index}) has integers that are not normalized"
+            )));
+        }
+        let width = data.component.size();
+        let values: Vec<[f32; N]> = data
+            .bytes
+            .chunks_exact(N * width)
+            .map(|element| {
+                std::array::from_fn(|i| float(data.component, &element[i * width..][..width]))
+            })
+            .collect();
+        if !values.as_flattened().iter().all(|value| value.is_finite()) {
+            return Err(malformed(format!(
+                "{what} (accessor {index}) is infinite or not a number"
+            )));
+        }
+        Ok(values)
+    }
+}
+
+fn float(component: ComponentType, bytes: &[u8]) -> f32 {
+    let bits = unsigned(bytes);
+    match component {
+        ComponentType::F32 => f32::from_bits(bits),
+        ComponentType::U8 => bits as f32 / 255.0,
+        ComponentType::U16 => bits as f32 / 65535.0,
+        ComponentType::U32 => bits as f32 / u32::MAX as f32,
+        // The lowest one is a little below -1.
+        ComponentType::I8 => (f32::from(bits as u8 as i8) / 127.0).max(-1.0),
+        ComponentType::I16 => (f32::from(bits as u16 as i16) / 32767.0).max(-1.0),
+    }
 }
 
 /// Little-endian unsigned integer of up to four bytes.
