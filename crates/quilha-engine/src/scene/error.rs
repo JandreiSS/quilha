@@ -113,6 +113,16 @@ pub enum Problem {
     /// The file of a `Model` is missing or broken. The text names it.
     #[error("{0}")]
     BadModel(String),
+    #[error(
+        "Animation.clip is {clip:?}, which {path:?} does not have.{}",
+        or_clips(clip, known)
+    )]
+    MissingClip {
+        clip: String,
+        /// Of the model.
+        path: String,
+        known: Vec<String>,
+    },
     /// A `LightVolume` or `ReflectionProbe` that cannot be baked. The text tells
     /// why.
     #[error("{0}")]
@@ -261,6 +271,15 @@ fn or_list(name: &str, known: &[&str], lead: &str) -> String {
     } else {
         suggestion
     }
+}
+
+fn or_clips(name: &str, known: &[String]) -> String {
+    if known.is_empty() {
+        return " It has no clips: leave Animation.clip empty, or export the model with them"
+            .to_owned();
+    }
+    let known: Vec<&str> = known.iter().map(String::as_str).collect();
+    or_list(name, &known, "Use one of its clips")
 }
 
 fn or_else(suggestion: &Option<String>, otherwise: &str) -> String {

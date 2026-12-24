@@ -1,7 +1,7 @@
 //! A scene as an [`App`]: it can be flown around in a window or captured
 //! headless, and a game changes it through its `World`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use bevy_ecs::entity::Entity;
@@ -11,9 +11,12 @@ use glam::Vec3;
 use quilha_render::{self as render, Gpu, Renderer, View};
 
 use super::light_file::{bake_command, find_light};
-use super::models::{Fingerprints, ModelFiles, read_models, upload_models};
+use super::models::{Fingerprints, ModelFiles, missing_clip, read_models, upload_models};
 use super::world::{FallbackCamera, active_camera};
-use super::{Camera, Document, EntityRecord, Model, Models, Transform, extract, spawn};
+use super::{
+    Animation, Camera, Document, EntityRecord, GpuModel, Model, Models, Transform, extract, spawn,
+};
+use crate::animation::advance;
 use crate::{App, EngineError, FlyCamera, Input};
 
 pub struct SceneApp {
@@ -27,6 +30,8 @@ pub struct SceneApp {
     /// Read, but without their images once `loaded`.
     files: Option<ModelFiles>,
     models: Models,
+    /// Already in the log, by model and name.
+    missing_clips: HashSet<(String, String)>,
     loaded: bool,
     /// The scene as written, for its baked light.
     document: Option<Document>,
@@ -60,6 +65,7 @@ impl SceneApp {
             folder: PathBuf::new(),
             files: None,
             models,
+            missing_clips: HashSet::new(),
             loaded: false,
             document: None,
             light: None,
@@ -126,8 +132,22 @@ impl SceneApp {
 
     /// What to draw now. `alpha` as in [`extract`].
     pub(crate) fn refresh(&mut self, alpha: f32) {
+        self.warn_about_missing_clips();
         self.scene = extract(&mut self.world, &self.models, alpha);
         self.scene.light = self.light;
+    }
+
+    /// Says once that a clip does not exist: the model stays at rest.
+    fn warn_about_missing_clips(&mut self) {
+        let mut query = self.world.query::<(&Model, &Animation)>();
+        for (Model { path }, Animation { clip, .. }) in query.iter(&self.world) {
+            let rig = self.models.get(path).and_then(|model| model.rig.as_ref());
+            if let Some(problem) = rig.and_then(|rig| missing_clip(rig, clip, path))
+                && self.missing_clips.insert((path.clone(), clip.clone()))
+            {
+                tracing::warn!("{problem}");
+            }
+        }
     }
 
     /// Says once that a model added while running is not on the GPU.
@@ -141,7 +161,7 @@ impl SceneApp {
                     "was not loaded. Call SceneApp::load from the load of your App"
                 };
                 tracing::warn!("model {:?} is not drawn: it {cause}", model.path);
-                self.models.insert(model.path.clone(), Vec::new());
+                self.models.insert(model.path.clone(), GpuModel::default());
             }
         }
     }
@@ -214,6 +234,7 @@ impl App for SceneApp {
     fn update(&mut self, input: &Input, dt: f32) {
         self.fly_camera(input, dt);
         self.warn_about_missing_models();
+        advance(&mut self.world, dt);
         self.refresh(1.0);
         self.world.clear_trackers();
     }
@@ -283,7 +304,7 @@ mod tests {
         let mut app = SceneApp::new("Test", &[record("ship", None, vec![model])]);
         assert!(app.models.is_empty());
         app.update(&Input::default(), 0.016);
-        assert!(app.models["a.glb"].is_empty());
+        assert!(app.models["a.glb"].parts.is_empty());
         assert!(scene(&app).meshes.is_empty());
     }
 

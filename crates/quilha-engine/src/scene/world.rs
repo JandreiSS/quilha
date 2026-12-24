@@ -13,6 +13,8 @@ use bevy_ecs::world::World;
 use glam::{Mat4, Vec3};
 use quilha_render as render;
 
+use crate::animation::{Playing, Poser};
+
 use super::{
     Camera, Document, EntityRecord, Fog, LightVolume, Material, Model, Models, PointLight, Problem,
     ReflectionProbe, SceneError, SceneErrors, Shape, Sky, SpotLight, Sun, Transform, Walker,
@@ -68,6 +70,10 @@ pub(crate) fn remember_places(world: &mut World) {
         if motion.before != *transform {
             motion.before = transform.clone();
         }
+    }
+    let mut playing = world.query::<&mut Playing>();
+    for mut playing in playing.iter_mut(world) {
+        playing.hold();
     }
 }
 
@@ -156,20 +162,33 @@ pub(crate) fn active_camera(world: &mut World) -> Option<Entity> {
 /// renderer's default, so the scene is never black. A `Model` that is not in
 /// `models` is not drawn.
 ///
-/// What physics moves is drawn `alpha` of the way from where it was before the
-/// last step (0) to where it is (1).
+/// What physics or a clip moves is drawn `alpha` of the way from where it was
+/// before the last step (0) to where it is (1).
 pub fn extract(world: &mut World, models: &Models, alpha: f32) -> render::Scene {
     let placed = walk(world, alpha);
     let mut scene = render::Scene::default();
+    let mut poser = Poser::default();
     for &(entity, matrix) in &placed {
         let model = world.get::<Model>(entity);
-        if let Some(parts) = model.and_then(|model| models.get(&model.path)) {
-            scene.meshes.extend((1..).zip(parts).map(|(number, part)| {
-                let mut part = *part;
-                part.transform = matrix * part.transform;
-                part.key = key(entity, number);
-                part
-            }));
+        if let Some(model) = model.and_then(|model| models.get(&model.path)) {
+            let first_pose = scene.poses.len();
+            if let Some(rig) = &model.rig {
+                poser.pose(rig, world, entity, alpha);
+                let skins = (0..).zip(&rig.skins);
+                scene.poses.extend(skins.map(|(number, skin)| render::Pose {
+                    key: key(entity, number),
+                    joints: poser.joints(skin),
+                }));
+            }
+            scene
+                .meshes
+                .extend((1..).zip(&model.parts).map(|(number, part)| {
+                    let mut part = *part;
+                    part.transform = matrix * part.transform;
+                    part.key = key(entity, number);
+                    part.pose = part.pose.map(|skin| first_pose + skin);
+                    part
+                }));
         }
         if let Some(light) = world.get::<PointLight>(entity) {
             scene.lights.push(render::Light {
@@ -256,7 +275,8 @@ pub fn extract(world: &mut World, models: &Models, alpha: f32) -> render::Scene 
 
 /// What tells one thing drawn from the others, the same in every frame: FNV-1a
 /// of the entity and of which of its things it is (0 for the shape, then the
-/// parts of its model). Never 0, which is for what never moves.
+/// parts of its model; poses are numbered apart, by skin). Never 0, which is for
+/// what never moves.
 fn key(entity: Entity, number: u64) -> u64 {
     [entity.to_bits(), number]
         .iter()
@@ -361,7 +381,7 @@ pub(super) mod tests {
     use quilha_render::{Gpu, OffscreenTarget, RenderError, Renderer};
 
     use super::*;
-    use crate::scene::ComponentData;
+    use crate::scene::{ComponentData, GpuModel};
     use crate::upload_model;
 
     pub(crate) fn record(
@@ -657,7 +677,8 @@ pub(super) mod tests {
         let boat = quilha_assets::load_gltf(&file).unwrap();
         let mut parts = upload_model(&boat, &gpu, &mut renderer).unwrap();
         parts.truncate(2);
-        let models = Models::from([("boat.glb".to_owned(), parts)]);
+        let boat = GpuModel { parts, rig: None };
+        let models = Models::from([("boat.glb".to_owned(), boat)]);
         let keys = |world: &mut World| -> Vec<u64> {
             let scene = extract(world, &models, 1.0);
             let objects = scene.objects.iter().map(|object| object.key);

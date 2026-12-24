@@ -51,6 +51,7 @@ pub fn bake(document: &Document) -> Result<PathBuf, EngineError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::animation::tests::{Folder, gpu};
     use crate::scene::{LightStatus, check_light};
 
     #[test]
@@ -113,5 +114,34 @@ mod tests {
             [camera, floor],
             [LightStatus::Current, LightStatus::Outdated]
         );
+    }
+
+    #[test]
+    fn a_figure_neither_enters_the_bake_nor_outdates_it() {
+        if gpu().is_none() {
+            return;
+        }
+        let folder = Folder::new("baked-figure");
+        let room = r#"
+            (id: "floor", components: [Shape(Plane)]),
+            (id: "volume", components: [Transform(scale: (2.0, 2.0, 2.0)), LightVolume()]),
+        "#;
+        let figure = |components: &str| {
+            let model = "Model(path: \"figure.glb\")";
+            format!("{room} (id: \"figure\", components: [{model}{components}]),")
+        };
+        let light = |scene: &str| std::fs::read(bake(&folder.scene(scene)).unwrap()).unwrap();
+        let resting = light(&figure(""));
+        let empty = light(room);
+        // In the middle of the volume, one that stays there does count.
+        assert_ne!(resting, empty);
+        let status = |scene: &str| check_light(&folder.scene(scene)).unwrap();
+        for clip in ["stand", "bend"] {
+            let playing = figure(&format!(", Animation(clip: \"{clip}\")"));
+            assert_eq!(status(&playing), LightStatus::Current);
+            assert_eq!(light(&playing), empty);
+        }
+        assert_eq!(status(room), LightStatus::Current);
+        assert_eq!(status(&figure("")), LightStatus::Outdated);
     }
 }

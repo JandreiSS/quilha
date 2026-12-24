@@ -1045,11 +1045,13 @@ mod tests {
                 primitive: 0,
                 material: 0,
                 transform: Mat4::from_translation(Vec3::Y),
+                skin: None,
             }],
             primitives: vec![assets::Primitive {
                 positions: corners.map(|(x, z)| Vec3::new(x, 0.0, z)).to_vec(),
                 normals: vec![Vec3::Y; 4],
                 uvs: vec![glam::Vec2::ZERO; 4],
+                influences: Vec::new(),
                 indices: vec![0, 1, 2, 0, 2, 3],
             }],
             ..Default::default()
