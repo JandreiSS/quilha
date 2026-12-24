@@ -1,5 +1,7 @@
 use thiserror::Error;
 
+use crate::ColorSpace;
+
 /// Everything that can go wrong while rendering. Messages say how to fix it.
 #[derive(Debug, Error)]
 pub enum RenderError {
@@ -36,7 +38,26 @@ pub enum RenderError {
     #[error("the GPU ran out of memory. Use a smaller size or close other programs")]
     OutOfMemory,
 
-    #[error("the GPU rejected the frame: {0}")]
+    #[error("invalid mesh: {0}")]
+    InvalidMesh(String),
+
+    #[error("invalid material: {0} is infinite or not a number. Use a finite value")]
+    InvalidMaterial(&'static str),
+
+    #[error(
+        "{slot} needs a texture in the {needed:?} color space, but this one is {found:?}. Add the \
+         image again with ColorSpace::{needed:?}"
+    )]
+    WrongColorSpace {
+        slot: &'static str,
+        needed: ColorSpace,
+        found: ColorSpace,
+    },
+
+    #[error("{0} was made by another renderer. Add the texture to the renderer that will use it")]
+    ForeignTexture(&'static str),
+
+    #[error("the GPU rejected the work: {0}")]
     Validation(String),
 
     #[error("could not read the image back from the GPU: {0}")]
