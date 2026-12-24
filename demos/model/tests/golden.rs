@@ -95,7 +95,10 @@ fn every_part_of_the_boat_arrives_on_screen() {
         return;
     };
     let [r, g, b] = pixel(&image, 672, 114);
-    assert!(r > 200 && g > 180 && b < 160, "lantern glows: {r} {g} {b}");
+    assert!(
+        r > 180 && g > 150 && b < g - 40,
+        "lantern glows: {r} {g} {b}"
+    );
     // Half of the hull is a mirrored node, seen here from outside.
     let [r, g, b] = pixel(&image, 720, 524);
     assert!(r > g + 40 && g > b + 25, "wooden hull: {r} {g} {b}");
@@ -121,14 +124,16 @@ fn every_part_of_the_boat_arrives_on_screen() {
 
 /// Models come from the folder of the scene, and follow their parents.
 #[test]
-fn a_scene_file_places_models() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes/harbor.ron");
-    let document = Document::open(&path).expect("the scene is valid");
-    check_models(&document).expect("its models load");
-    let Some(image) = draw(&mut SceneApp::from_document("Harbor", &document)) else {
-        return;
-    };
-    assert_golden("harbor", &image);
+fn scene_files_place_models() {
+    for name in ["harbor", "reference"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("scenes/{name}.ron"));
+        let document = Document::open(&path).expect("the scene is valid");
+        check_models(&document).expect("its models load");
+        let Some(image) = draw(&mut SceneApp::from_document(name, &document)) else {
+            return;
+        };
+        assert_golden(name, &image);
+    }
 }
 
 #[test]

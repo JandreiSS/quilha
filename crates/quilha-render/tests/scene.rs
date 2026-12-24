@@ -176,10 +176,30 @@ fn instance(mesh: MeshHandle, material: MaterialHandle, transform: Mat4) -> Mesh
     }
 }
 
-/// The byte the shader writes for a linear value.
+/// The bytes the shader writes for a linear color: AgX, as in `tonemap.wgsl`.
+fn shown_color(linear: [f32; 3]) -> [u8; 3] {
+    let to_agx = Mat3::from_cols(
+        Vec3::new(0.842_479_1, 0.042_328_224, 0.042_375_655),
+        Vec3::new(0.078_433_6, 0.878_468_6, 0.078_433_6),
+        Vec3::new(0.079_223_745, 0.079_166_13, 0.879_143),
+    );
+    let curve = |value: f32| {
+        let x = ((value.max(1e-10).log2() + 12.47393) / 16.5).clamp(0.0, 1.0);
+        let terms = [-0.00232, 0.1191, 0.4298, -6.868, 31.96, -40.14, 15.5];
+        let y = terms.iter().rev().fold(0.0, |sum, term| sum * x + term);
+        y.max(0.0).powf(1.2)
+    };
+    let contrasted = Vec3::from_array((to_agx * Vec3::from_array(linear)).to_array().map(curve));
+    let luminance = Vec3::splat(contrasted.dot(Vec3::new(0.2126, 0.7152, 0.0722)));
+    let saturated = to_agx.inverse() * luminance.lerp(contrasted, 1.15);
+    saturated
+        .to_array()
+        .map(|value| linear_to_srgb(value.clamp(0.0, 1.0).powf(2.2)))
+}
+
+/// The same for a gray.
 fn shown(linear: f32) -> u8 {
-    let mapped = linear * (2.51 * linear + 0.03) / (linear * (2.43 * linear + 0.59) + 0.14);
-    linear_to_srgb(mapped.clamp(0.0, 1.0))
+    shown_color([linear; 3])[0]
 }
 
 fn linear_to_srgb(linear: f32) -> u8 {
@@ -202,7 +222,7 @@ fn srgb_to_linear(byte: u8) -> f32 {
 
 #[track_caller]
 fn assert_color(image: &RgbaImage, (x, y): (u32, u32), linear: [f32; 3]) {
-    let expected = linear.map(shown);
+    let expected = shown_color(linear);
     let actual = image.get_pixel(x, y).0;
     let close = (0..3).all(|i| actual[i].abs_diff(expected[i]) <= TOLERANCE);
     assert!(close, "({x}, {y}): {actual:?}, expected {expected:?}");
@@ -660,9 +680,15 @@ fn textures_wrap_independently_on_each_axis() {
         for x in 0..16 {
             for y in 0..16 {
                 let [r, g, ..] = picture.get_pixel(x * 4 + 2, y * 4 + 2).0;
-                for (found, wrap, position) in [(r, wrap_u, x), (g, wrap_v, y)] {
-                    let texel = 40 + expected(wrap, position as i32) as u8 * 60;
-                    let wanted = shown(under_sky([srgb_to_linear(texel); 3])[0]);
+                let texel = |wrap, position| {
+                    let value = 40 + expected(wrap, position as i32) as u8 * 60;
+                    srgb_to_linear(value)
+                };
+                let wanted = [texel(wrap_u, x), texel(wrap_v, y), 0.0];
+                let wanted = shown_color(under_sky(wanted));
+                for (found, wanted, wrap, position) in
+                    [(r, wanted[0], wrap_u, x), (g, wanted[1], wrap_v, y)]
+                {
                     assert!(
                         found.abs_diff(wanted) <= TOLERANCE,
                         "{wrap:?} at {position}: {found}, not {wanted}"
@@ -700,7 +726,7 @@ fn haze_distance_scales() {
     let near = picture(2.0, 90.0);
     let far = picture(2000.0, 90.0);
     assert!(
-        near[0] > 150 && far[0] < 10 && far[2] > 150,
+        near[0] > near[2] + 100 && far[2] > far[0] + 100,
         "{near:?} {far:?}"
     );
     for (a, b) in near.into_iter().zip(picture(2000.0, 90_000.0)) {
@@ -950,12 +976,12 @@ fn matte_surfaces_gather_the_sky_around_them() {
         let expected = gathered(color, normal) * (1.0 - reflected)
             + blurred(color, direction, 1.0) * reflected;
         let actual = picture.get_pixel(CENTER.0, CENTER.1).0;
-        for (actual, expected) in actual.into_iter().zip(expected.to_array()) {
+        let expected = shown_color(expected.to_array());
+        for (actual, expected) in actual.into_iter().zip(expected) {
             // The three factors of the sky are an approximation.
             assert!(
-                actual.abs_diff(shown(expected)) <= 6,
-                "{height}: {actual}, expected {}",
-                shown(expected)
+                actual.abs_diff(expected) <= 6,
+                "{height}: {actual}, expected {expected}"
             );
         }
     }
@@ -1024,7 +1050,7 @@ fn roughness_is_green_and_metallic_is_blue() {
         ..base
     });
     assert!(
-        (0..3).any(|i| expected.0[i].abs_diff(swapped.0[i]) > 20),
+        (0..3).any(|i| expected.0[i].abs_diff(swapped.0[i]) > 5 * TOLERANCE),
         "swapping would not show: {expected:?}, {swapped:?}"
     );
     let texture = data_texture(&mut studio, [255, 51, 230]);

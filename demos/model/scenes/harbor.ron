@@ -23,7 +23,7 @@
             components: [
                 Sun(
                     direction: (0.7, -1.0, -0.4),
-                    color: (4.4, 4.0, 3.4),
+                    color: (7.0, 6.4, 5.5),
                     shadow_distance: 60.0,
                 ),
             ],
@@ -33,7 +33,7 @@
             name: "Sky",
             components: [
                 Sky(
-                    zenith: (0.05, 0.15, 0.42),
+                    zenith: (0.11, 0.21, 0.42),
                     horizon: (0.42, 0.55, 0.7),
                     ground: (0.12, 0.11, 0.1),
                 ),

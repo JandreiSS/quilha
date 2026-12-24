@@ -891,7 +891,7 @@ mod tests {
         folder.write("sky.wgsl", sky_of("1.0, 0.0, 0.0"));
         let red = look();
         let [r, g, b, _] = corner(&red);
-        assert!(r > 200 && g == 0 && b == 0, "{r} {g} {b}");
+        assert!(r > 200 && g < 60 && b < 60, "{r} {g} {b}");
         assert_ne!(corner(&original), corner(&red));
 
         // Any shader accepted from now on would paint the sky green.
@@ -972,7 +972,7 @@ mod tests {
 
         folder.write("tonemap.wgsl", TONEMAP);
         let [r, g, b, _] = corner(&look());
-        assert!(r == 0 && g > 200 && b == 0, "{r} {g} {b}");
+        assert!(r < 100 && g > 200 && b < 100, "{r} {g} {b}");
 
         // The light of the sky follows its shader too.
         let color = "fn sky_color(direction: vec3f) -> vec3f {";

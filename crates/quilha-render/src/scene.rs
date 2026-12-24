@@ -143,7 +143,7 @@ impl Default for Sun {
     fn default() -> Self {
         Self {
             direction: Vec3::new(0.7, -1.0, -0.4),
-            color: Vec3::new(4.4, 4.0, 3.4),
+            color: Vec3::new(7.0, 6.4, 5.5),
             shadow_distance: 60.0,
         }
     }
@@ -199,7 +199,7 @@ pub struct Sky {
 impl Default for Sky {
     fn default() -> Self {
         Self {
-            zenith: Vec3::new(0.05, 0.15, 0.42),
+            zenith: Vec3::new(0.11, 0.21, 0.42),
             horizon: Vec3::new(0.42, 0.55, 0.70),
             ground: Vec3::new(0.12, 0.11, 0.10),
         }
