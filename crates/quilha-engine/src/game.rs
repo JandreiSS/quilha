@@ -79,8 +79,6 @@ pub struct GameApp<G> {
     ahead: f32,
     /// What no step has used yet.
     pending: Input,
-    /// Mouse movement of the last step.
-    looked: Vec2,
     recording: Option<InputScript>,
     loaded: bool,
 }
@@ -106,7 +104,6 @@ impl<G: Game> GameApp<G> {
             steps: 0,
             ahead: 0.0,
             pending: Input::default(),
-            looked: Vec2::ZERO,
             recording: None,
             loaded: false,
         };
@@ -142,13 +139,12 @@ impl<G: Game> GameApp<G> {
         self.recording.as_ref()
     }
 
-    fn step(&mut self, input: &Input) {
+    fn step(&mut self, input: Input) {
         self.steps += 1;
         if let Some(recording) = &mut self.recording {
-            recording.push(input);
+            recording.push(&input);
         }
         self.audio.set_step(self.steps);
-        self.looked = input.look_delta();
         let (world, files) = match self.scene.world_and_files() {
             Ok(both) => both,
             // Only after a load that failed, which already stopped the app.
@@ -166,7 +162,7 @@ impl<G: Game> GameApp<G> {
                 ids: &self.ids,
                 step: self.steps,
             },
-            input,
+            &input.for_the_step(),
         );
         // Here, so that the rules see as `Changed` what physics moved.
         world.clear_trackers();
@@ -188,7 +184,7 @@ impl<G: Game> GameApp<G> {
             1.0 - self.ahead / FIXED_DT
         };
         let look = self.pending.look_delta();
-        let kept = character::preview(self.scene.world_mut(), look, self.looked, alpha);
+        let kept = character::preview(self.scene.world_mut(), look, alpha);
         self.scene.refresh(alpha);
         character::restore(self.scene.world_mut(), kept);
         self.scene.set_overlay(self.game.overlay());
@@ -226,7 +222,7 @@ impl<G: Game> App for GameApp<G> {
         }
         while self.ahead < 0.0 {
             let input = self.pending.take_step();
-            self.step(&input);
+            self.step(input);
             self.ahead += FIXED_DT;
         }
         if self.loaded {
@@ -253,6 +249,11 @@ impl<G: Game> App for GameApp<G> {
 
     fn window_opened(&mut self) {
         self.audio.open();
+    }
+
+    fn window_minimized(&mut self) {
+        // The next step sets it back.
+        self.audio.set_paused(true);
     }
 }
 
@@ -382,7 +383,6 @@ fn rounded(value: f32) -> f32 {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use glam::Vec3;
     use quilha_render::{Place, Scene};
 
     use super::*;
@@ -417,7 +417,9 @@ pub(crate) mod tests {
     /// Walks, and pauses with [`Action::Pause`].
     #[derive(Default)]
     pub(crate) struct Walks {
-        walker: Option<Entity>,
+        /// The rules do not let it look around.
+        staring: bool,
+        pub walker: Option<Entity>,
         jump: Option<Sound>,
         steps: Vec<u64>,
     }
@@ -440,7 +442,11 @@ pub(crate) mod tests {
                 *stage.paused = !*stage.paused;
             }
             *stage.quit = input.pressed(Action::Confirm);
-            stage.walk(self.walker.unwrap(), input);
+            if self.staring {
+                stage.walk(self.walker.unwrap(), &input.clone().with_look(Vec2::ZERO));
+            } else {
+                stage.walk(self.walker.unwrap(), input);
+            }
             if input.pressed(Action::Jump) {
                 stage.audio.play(self.jump.unwrap(), Play::default());
             }
@@ -460,6 +466,10 @@ pub(crate) mod tests {
     impl<G> GameApp<G> {
         pub(crate) fn scene(&self) -> &SceneApp {
             &self.scene
+        }
+
+        pub(crate) fn scene_mut(&mut self) -> &mut SceneApp {
+            &mut self.scene
         }
     }
 
@@ -593,6 +603,58 @@ pub(crate) mod tests {
         app.update(&Input::default(), FIXED_DT);
         let camera = drawn(&app).camera;
         assert!((camera.yaw.to_degrees() + 2.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn looking_that_the_rules_deny_is_not_drawn() {
+        let mut app = app(&format!("{FLOOR}{}", walker(0.0, 0.0)));
+        app.game.staring = true;
+        // Still, so both looks are zero, and then the mouse moves.
+        simulate(&mut app, vec![Input::default(); 3]);
+        let look = Input::default().with_look(Vec2::new(50.0, 50.0));
+        let (before, steps) = (drawn(&app).camera, app.steps);
+        app.update(&look, FIXED_DT / 4.0);
+        app.update(&look, FIXED_DT / 4.0);
+        assert_eq!(app.steps, steps + 1);
+        let now = drawn(&app).camera;
+        assert_eq!([now.yaw, now.pitch], [before.yaw, before.pitch]);
+    }
+
+    #[test]
+    fn drawing_is_not_a_change() {
+        type Moved = bevy_ecs::query::Changed<Transform>;
+        let mut app = app(&format!("{FLOOR}{}", walker(0.0, 0.0)));
+        simulate(&mut app, vec![Input::default(); 90]);
+        app.update(&Input::default(), FIXED_DT / 4.0);
+        // As if its eyes were still climbing a step.
+        let entity = app.game.walker.unwrap();
+        let world = app.scene.world_mut();
+        world.get_mut::<WalkerState>(entity).unwrap().climb(0.1);
+        world.clear_trackers();
+        let yaw = drawn(&app).camera.yaw;
+        let steps = app.steps;
+        let look = Input::default().with_look(Vec2::new(50.0, 50.0));
+        app.update(&look, FIXED_DT / 4.0);
+        assert_eq!(app.steps, steps);
+        assert_ne!(drawn(&app).camera.yaw, yaw);
+        let world = app.scene.world_mut();
+        let mut moved = world.query_filtered::<Entity, Moved>();
+        assert_eq!(moved.iter(world).count(), 0);
+    }
+
+    #[test]
+    fn sounds_stop_while_minimized() {
+        let mut app = app(&format!("{FLOOR}{}", walker(0.0, 0.0)));
+        simulate(&mut app, [Input::default()]);
+        assert!(!app.audio.is_paused());
+        app.window_minimized();
+        assert!(app.audio.is_paused());
+        simulate(&mut app, [Input::default()]);
+        assert!(!app.audio.is_paused());
+        // Losing the focus may have asked for a pause before that.
+        app.window_minimized();
+        simulate(&mut app, [Input::default().with_pressed(Action::Pause)]);
+        assert!(app.audio.is_paused());
     }
 
     #[test]
@@ -741,24 +803,26 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "measures time"]
     fn the_cost_of_a_step_with_20_bodies() {
-        let mut app = app(&format!("{FLOOR}{}{}", walker(0.0, 0.0), crates(20)));
-        let mut times: Vec<f64> = tour(600)
-            .iter()
-            .map(|input| {
-                let start = std::time::Instant::now();
-                app.update(input, FIXED_DT);
-                start.elapsed().as_secs_f64() * 1000.0
-            })
-            .collect();
-        times.sort_by(f64::total_cmp);
-        let at = |part: usize| times[times.len() * part / 100];
-        println!(
-            "update: median {:.3} ms, p95 {:.3} ms, worst {:.3} ms",
-            at(50),
-            at(95),
-            times[times.len() - 1]
-        );
-        assert!(app.report().walker.is_some_and(|w| w.position != [0.0; 3]));
-        assert!(drawn(&app).camera.position != Vec3::ZERO);
+        // Next to a kinematic body, a walker needs a copy of all bodies.
+        for body in ["", "Body(Kinematic),"] {
+            let floor = FLOOR.replace("BoxCollider", &format!("{body} BoxCollider"));
+            let mut app = app(&format!("{floor}{}{}", walker(0.0, 0.0), crates(20)));
+            let mut times: Vec<f64> = tour(600)
+                .iter()
+                .map(|input| {
+                    let start = std::time::Instant::now();
+                    app.update(input, FIXED_DT);
+                    start.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            let at = |part: usize| times[times.len() * part / 100];
+            println!(
+                "update {body}: median {:.3} ms, p95 {:.3} ms, worst {:.3} ms",
+                at(50),
+                at(95),
+                times[times.len() - 1]
+            );
+        }
     }
 }

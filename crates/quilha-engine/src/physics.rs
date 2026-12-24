@@ -10,18 +10,19 @@ use quilha_assets as assets;
 use quilha_core::FIXED_DT;
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::dynamics::{CoefficientCombineRule, RigidBody};
-use rapier3d::dynamics::{RigidBodyBuilder, RigidBodyHandle};
+use rapier3d::dynamics::{RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType};
 use rapier3d::geometry::{
     Collider, ColliderBuilder, ColliderHandle, Group, InteractionGroups, InteractionTestMode, Ray,
     Shape,
 };
 use rapier3d::math::{Pose, Rotation, Vector};
+use rapier3d::parry::bounding_volume::BoundingVolume;
 use rapier3d::parry::query::{ShapeCastOptions, contact};
-use rapier3d::pipeline::{PhysicsWorld, QueryFilter, QueryPipeline};
+use rapier3d::pipeline::{PhysicsWorld, QueryFilter, QueryFilterFlags, QueryPipeline};
 
 use crate::scene::{
-    BallCollider, Body, BoxCollider, MeshCollider, Model, ModelFiles, Motion, Transform, Walker,
-    descend,
+    BallCollider, Body, BoxCollider, MeshCollider, Model, ModelFiles, Motion, SceneId, Transform,
+    Walker, descend,
 };
 
 /// Meters per second, each second.
@@ -420,8 +421,38 @@ impl Physics {
             .groups(groups(WALKER, Group::ALL));
         let pose = Pose::from_translation(inward(feet) + Vector::Y * (walker.height / 2.0));
         let mut hits = Vec::new();
-        let queries = self.rapier.query_pipeline_with_filter(filter);
         let desired = inward(desired);
+
+        let still;
+        let mut queries = self.rapier.query_pipeline_with_filter(filter);
+        let reach = desired.length() + walker.step + walker.radius;
+        let around = shape.compute_aabb(&pose).loosened(reach);
+        let kinematic = |collider: &Collider| {
+            let body = collider.parent();
+            body.is_some_and(|body| self.rapier.bodies[body].is_kinematic())
+        };
+        let beside = queries
+            .intersect_aabb_conservative(around)
+            .any(|(_, collider)| kinematic(collider));
+        let mut freed = Vector::ZERO;
+        if beside {
+            // Next to a kinematic body the controller changes the movement to
+            // follow it, and sticks to it, even in the air. As fixed ones, they
+            // only block.
+            still = with_kinematic_fixed(&self.rapier.bodies);
+            queries.bodies = &still;
+            // They go where the game says, also into a walker: it leaves first,
+            // as the controller does it only without a movement.
+            let mut solid = queries;
+            solid.filter.flags |= QueryFilterFlags::EXCLUDE_DYNAMIC;
+            let free = KinematicCharacterController {
+                snap_to_ground: None,
+                ..controller
+            };
+            let out = free.move_shape(FIXED_DT, &solid, &*shape, &pose, Vector::ZERO, |_| {});
+            freed = out.translation;
+        }
+        let pose = Pose::from_translation(freed) * pose;
         let done = controller.move_shape(FIXED_DT, &queries, &*shape, &pose, desired, |hit| {
             hits.push(hit);
         });
@@ -442,7 +473,7 @@ impl Physics {
             &hits,
         );
         Some(Walked {
-            moved: outward(done.translation),
+            moved: outward(freed + done.translation),
             grounded: done.grounded && footing != Footing::None,
             leaning: footing == Footing::Leaning,
         })
@@ -634,7 +665,8 @@ impl Physics {
                 Some(self.rapier.insert_collider(builder, parent))
             }
             Err(cause) => {
-                tracing::warn!("the MeshCollider of entity {entity} blocks nothing: {cause}");
+                let name = name(world, entity);
+                tracing::warn!("the MeshCollider of {name} blocks nothing: {cause}");
                 None
             }
         };
@@ -792,6 +824,16 @@ enum Footing {
     Firm,
 }
 
+fn with_kinematic_fixed(bodies: &RigidBodySet) -> RigidBodySet {
+    let mut bodies = bodies.clone();
+    for (_, body) in bodies.iter_mut() {
+        if body.is_kinematic() {
+            body.set_body_type(RigidBodyType::Fixed, false);
+        }
+    }
+    bodies
+}
+
 /// Whether what is under a walker is level enough to stand on. The controller
 /// also calls ground what is too steep.
 fn footing(queries: &QueryPipeline, shape: &dyn Shape, pose: &Pose, walker: &Walker) -> Footing {
@@ -890,6 +932,19 @@ fn size(value: f32) -> f32 {
     value.max(SIZES.0).min(SIZES.1)
 }
 
+/// What a person calls an entity: its id in the scene, if it came from one.
+fn name(world: &World, entity: Entity) -> String {
+    match world.get::<SceneId>(entity) {
+        Some(SceneId(id)) => format!("{id:?}"),
+        None => format!("entity {entity}, created by the game"),
+    }
+}
+
+/// A sensor only notices: it does not make its body heavier.
+fn weight(mass: f32, sensor: bool) -> f32 {
+    if sensor { 0.0 } else { mass }
+}
+
 /// The component of `entity` a collider is made from.
 fn form(world: &World, entity: Entity, kind: Kind) -> Option<Form> {
     Some(match kind {
@@ -938,7 +993,7 @@ fn build(form: &Form, place: Mat4, models: &ModelFiles) -> Result<ColliderBuilde
             ColliderBuilder::cuboid(size(half.x), size(half.y), size(half.z))
                 .position(at(form.offset))
                 .friction(form.friction)
-                .mass(form.mass)
+                .mass(weight(form.mass, form.sensor))
                 .sensor(form.sensor)
         }
         Form::Ball(form) => {
@@ -946,7 +1001,7 @@ fn build(form: &Form, place: Mat4, models: &ModelFiles) -> Result<ColliderBuilde
             ColliderBuilder::ball(size(form.radius * largest))
                 .position(at(form.offset))
                 .friction(form.friction)
-                .mass(form.mass)
+                .mass(weight(form.mass, form.sensor))
                 .sensor(form.sensor)
         }
         Form::Mesh { friction, path } => {
@@ -1497,5 +1552,22 @@ mod tests {
         // They moved, and no collider was made again for it.
         assert_ne!(bits(&first), bits(&pile()));
         assert_eq!(handles(&first), made);
+    }
+
+    #[test]
+    fn a_sensor_weighs_nothing() {
+        let stage = Stage::new(
+            r#"(id: "crate", components: [Body(Dynamic), BoxCollider(mass: 4.0),
+                BallCollider(radius: 2.0, mass: 90.0, sensor: true)]),"#,
+        );
+        assert_eq!(stage.physics.mass(stage.ids["crate"]), Some(4.0));
+    }
+
+    #[test]
+    fn warnings_name_the_entity_as_the_scene_does() {
+        let mut stage = Stage::new(FLOOR);
+        assert_eq!(name(&stage.world, stage.ids["floor"]), "\"floor\"");
+        let new = stage.world.spawn_empty().id();
+        assert!(name(&stage.world, new).contains("created by the game"));
     }
 }

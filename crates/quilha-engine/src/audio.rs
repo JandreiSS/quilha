@@ -103,8 +103,12 @@ struct Output {
 }
 
 impl Audio {
-    /// Takes a sound in. `name` is what the report calls it.
+    /// Takes a sound in. `name` is what the report calls it. One without samples
+    /// is never heard.
     pub fn add(&mut self, name: &'static str, data: SoundData) -> Sound {
+        if data.samples.is_empty() {
+            tracing::warn!("the sound {name} has no samples and is not heard. Give it some");
+        }
         let data = StaticSoundData {
             sample_rate: data.rate,
             frames: data.samples.into_iter().map(Frame::from_mono).collect(),
@@ -223,6 +227,10 @@ impl Audio {
             return;
         };
         let (name, data) = &self.sounds[sound.0];
+        // Repeating nothing would hang the thread that makes the sound.
+        if data.frames.is_empty() {
+            return;
+        }
         let mut data = data.clone();
         data.settings = data
             .settings
@@ -293,6 +301,11 @@ impl Audio {
                 output.game.resume(Tween::default());
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_paused(&self) -> bool {
+        self.paused
     }
 
     /// The step that sounds played from now on are recorded with.
@@ -374,6 +387,29 @@ mod tests {
     fn states(audio: &Audio) -> Vec<PlaybackState> {
         let output = audio.output.as_ref().expect("connected");
         output.playing.iter().map(|(_, h)| h.state()).collect()
+    }
+
+    #[test]
+    fn a_sound_without_samples_is_not_played() {
+        let mut audio = Audio::silent();
+        let nothing = SoundData {
+            rate: 48_000,
+            samples: Vec::new(),
+        };
+        let nothing = audio.add("nothing", nothing);
+        let repeat = |at| Play {
+            at,
+            repeat: true,
+            ..Default::default()
+        };
+        // Before and after there is a device.
+        audio.play(nothing, repeat(None));
+        connect(&mut audio);
+        audio.play(nothing, repeat(Some(Vec3::ONE)));
+        assert_eq!(counts(&mut audio), (0, 0));
+        assert_eq!(audio.log().len(), 2);
+        // It would never come back.
+        run(&mut audio);
     }
 
     #[test]

@@ -86,6 +86,8 @@ pub struct Input {
     looking: bool,
     look_delta: Vec2,
     cursor: Option<Vec2>,
+    /// Given to the rules of a game as it is, with where the mouse looks.
+    of_the_step: bool,
 }
 
 impl Input {
@@ -127,6 +129,7 @@ impl Input {
 
     pub fn with_look(mut self, delta: Vec2) -> Self {
         self.look_delta = delta;
+        self.of_the_step = false;
         self
     }
 
@@ -203,6 +206,16 @@ impl Input {
             look_delta: self.look_delta + newer.look_delta,
             ..newer.clone()
         };
+    }
+
+    /// Marks what a game gets for a step, to tell it from what the rules make up.
+    pub(crate) fn for_the_step(mut self) -> Self {
+        self.of_the_step = true;
+        self
+    }
+
+    pub(crate) fn is_of_the_step(&self) -> bool {
+        self.of_the_step
     }
 
     /// The input of one step. What only happens once is not in the next.

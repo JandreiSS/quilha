@@ -60,4 +60,8 @@ pub trait App {
     /// The app is on a real window: from now on it may play sounds. Called by
     /// [`run`](crate::run) only, after `load`.
     fn window_opened(&mut self) {}
+
+    /// The window was minimized: there are no updates until it is back, so what
+    /// goes on by itself, as sounds do, has to stop here.
+    fn window_minimized(&mut self) {}
 }

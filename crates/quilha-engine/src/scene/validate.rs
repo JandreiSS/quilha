@@ -228,17 +228,21 @@ fn physics(entities: &[EntityRecord], ids: &HashMap<&str, usize>, issues: &mut V
         .collect();
     let chains = chains(entities, &parents);
     let mut has_collider = vec![false; entities.len()];
+    // With a collider that is not a sensor.
+    let mut is_solid = vec![false; entities.len()];
     for (entity, chain) in entities.iter().zip(&chains) {
-        let collides = entity.components.iter().any(|data| {
-            matches!(
-                data.kind(),
-                ComponentKind::BoxCollider
-                    | ComponentKind::BallCollider
-                    | ComponentKind::MeshCollider
-            )
-        });
-        if collides && let Some(body) = chain.body {
+        let Some(body) = chain.body else {
+            continue;
+        };
+        for data in &entity.components {
+            let sensor = match data {
+                ComponentData::BoxCollider(collider) => collider.sensor,
+                ComponentData::BallCollider(collider) => collider.sensor,
+                ComponentData::MeshCollider(_) => false,
+                _ => continue,
+            };
             has_collider[body] = true;
+            is_solid[body] |= !sensor;
         }
     }
 
@@ -263,6 +267,8 @@ fn physics(entities: &[EntityRecord], ids: &HashMap<&str, usize>, issues: &mut V
                     }
                     if *body != Body::Fixed && !has_collider[index] {
                         issue(place, Problem::BodyWithoutCollider);
+                    } else if *body == Body::Dynamic && !is_solid[index] {
+                        issue(place, Problem::OnlySensors);
                     }
                 }
                 ComponentData::MeshCollider(_) => {
@@ -833,6 +839,26 @@ mod tests {
             child("b", "a", vec![body(Body::Fixed), cube()]),
         ];
         assert_eq!(found(&taken), [("a", Problem::BodyWithoutCollider)]);
+    }
+
+    #[test]
+    fn a_dynamic_body_needs_something_solid() {
+        let sensor = || {
+            ComponentData::BallCollider(BallCollider {
+                sensor: true,
+                ..Default::default()
+            })
+        };
+        let dynamic = || body(Body::Dynamic);
+        assert_eq!(problems(vec![dynamic(), sensor()]), [Problem::OnlySensors]);
+        assert_eq!(problems(vec![dynamic(), sensor(), cube()]), []);
+        // It does not fall, so it can only notice.
+        assert_eq!(problems(vec![body(Body::Kinematic), sensor()]), []);
+        let below = [
+            entity("a", vec![dynamic(), sensor()]),
+            child("b", "a", vec![cube()]),
+        ];
+        assert_eq!(found(&below), []);
     }
 
     #[test]
