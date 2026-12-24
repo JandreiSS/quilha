@@ -270,7 +270,11 @@ impl ApplicationHandler for Runner<'_> {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
                 if let Some(state) = &mut self.state {
+                    let was_minimized = state.minimized;
                     state.resize(event_loop, size.width, size.height);
+                    if state.minimized && !was_minimized {
+                        self.app.window_minimized();
+                    }
                 }
             }
             WindowEvent::RedrawRequested => {

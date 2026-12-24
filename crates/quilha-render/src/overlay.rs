@@ -1,6 +1,6 @@
 //! Text and boxes drawn over the finished picture.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use ab_glyph::{Font, FontRef, GlyphId, point};
@@ -145,11 +145,15 @@ impl OverlayPainter {
         let (atlas, buffer) = self
             .made
             .get_or_insert_with(|| (Atlas::new(gpu), create_buffer(gpu, 64)));
+        atlas.used.clear();
         let (mut shapes, mut fits) = list_shapes(gpu, atlas, overlay, picture);
-        if !fits {
+        if !fits && atlas.used != atlas.too_much {
             // Glyphs that are no longer in use may leave enough room.
             atlas.clear();
             (shapes, fits) = list_shapes(gpu, atlas, overlay, picture);
+            if !fits {
+                atlas.too_much.clone_from(&atlas.used);
+            }
         }
         let max = gpu.device.limits().max_buffer_size / size_of::<Shape>() as u64;
         let max = max.min(u64::from(u32::MAX)) as usize;
@@ -309,6 +313,11 @@ struct Atlas {
     /// They are laid out in rows. Where the next one goes, if there is room.
     next: (u32, u32),
     row_height: u32,
+    /// What the current frame asks for.
+    used: HashSet<(GlyphId, u32)>,
+    /// What did not fit even alone. Drawing all of it again in every frame would
+    /// be slow and not change that.
+    too_much: HashSet<(GlyphId, u32)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -348,16 +357,20 @@ impl Atlas {
             glyphs: HashMap::new(),
             next: (0, 0),
             row_height: 0,
+            used: HashSet::new(),
+            too_much: HashSet::new(),
         }
     }
 
     fn clear(&mut self) {
         self.glyphs.clear();
+        self.too_much.clear();
         self.next = (0, 0);
         self.row_height = 0;
     }
 
     fn glyph(&mut self, gpu: &Gpu, glyph: GlyphId, height: u32) -> Found {
+        self.used.insert((glyph, height));
         if let Some(found) = self.glyphs.get(&(glyph, height)) {
             return *found;
         }
@@ -473,6 +486,58 @@ mod tests {
             assert_ne!(glyph_id(font, character), unknown, "{character}");
         }
         assert_eq!(glyph_id(font, '漢'), unknown);
+    }
+
+    #[test]
+    fn letters_that_do_not_fit_are_not_drawn_again_in_every_frame() {
+        let gpu = match Gpu::headless() {
+            Ok(gpu) => gpu,
+            Err(crate::RenderError::NoAdapter { .. })
+                if std::env::var("QUILHA_REQUIRE_GPU").is_err() =>
+            {
+                eprintln!("SKIPPED: no GPU available");
+                return;
+            }
+            Err(error) => panic!("{error}"),
+        };
+        let lines = |text: &str| Overlay {
+            items: (60..90)
+                .step_by(3)
+                .map(|size| OverlayItem::Text {
+                    place: Place::default(),
+                    size: size as f32,
+                    color: Vec4::ONE,
+                    text: text.to_owned(),
+                })
+                .collect(),
+        };
+        let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+        let mut painter = OverlayPainter::default();
+        let size = (960, 720);
+        painter.prepare(&gpu, &lines(letters), size);
+        let count = painter.count;
+        assert!(painter.excess_reported && count > 0);
+        // Gone as soon as the atlas starts again.
+        let mark = (GlyphId(u16::MAX), 1);
+        let glyphs = |painter: &mut OverlayPainter| {
+            let (atlas, _) = painter.made.as_mut().unwrap();
+            std::mem::take(&mut atlas.glyphs)
+        };
+        let mut known = glyphs(&mut painter);
+        known.insert(mark, Found::Empty);
+        painter.made.as_mut().unwrap().0.glyphs = known;
+        painter.prepare(&gpu, &lines(letters), size);
+        assert!(glyphs_contain(&painter, mark));
+        assert_eq!(painter.count, count);
+        // Fewer letters may fit.
+        painter.prepare(&gpu, &lines("AB"), size);
+        assert!(!glyphs_contain(&painter, mark));
+        assert!(painter.made.as_ref().unwrap().0.too_much.is_empty());
+    }
+
+    fn glyphs_contain(painter: &OverlayPainter, key: (GlyphId, u32)) -> bool {
+        let (atlas, _) = painter.made.as_ref().unwrap();
+        atlas.glyphs.contains_key(&key)
     }
 
     #[test]

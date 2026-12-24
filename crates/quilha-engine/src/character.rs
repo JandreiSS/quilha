@@ -1,5 +1,6 @@
 //! A character that walks, seen in first person.
 
+use bevy_ecs::change_detection::DetectChangesMut;
 use bevy_ecs::component::Component;
 use bevy_ecs::entity::Entity;
 use bevy_ecs::hierarchy::Children;
@@ -7,7 +8,7 @@ use bevy_ecs::world::World;
 use glam::{Vec2, Vec3};
 use quilha_core::FIXED_DT;
 
-use crate::physics::{GRAVITY, matrix_above};
+use crate::physics::{GRAVITY, Walked, matrix_above};
 use crate::scene::{Camera, Transform, Walker};
 use crate::{Action, Input, Physics, Stage};
 
@@ -53,8 +54,8 @@ pub struct WalkerState {
     /// Meters its eyes are from their place, after a step up or down.
     shift: f32,
     shift_before: f32,
-    /// The mouse movement it turned by in this step, if it walked.
-    looked: Option<Vec2>,
+    /// In this step the rules let it look around.
+    follows: bool,
 }
 
 impl Stage<'_> {
@@ -77,8 +78,8 @@ fn walk(world: &mut World, physics: &mut Physics, entity: Entity, input: &Input)
     };
     let state = world.get::<WalkerState>(entity);
     let mut state = state.cloned().unwrap_or_default();
-    turn(world, entity, input.look_delta());
-    state.looked = Some(input.look_delta());
+    turn(world, entity, input.look_delta(), false);
+    state.follows |= input.is_of_the_step();
 
     let above = matrix_above(world, entity);
     if let Some(place) = world.get::<Transform>(entity) {
@@ -146,9 +147,17 @@ fn go(
         // A game wrote it.
         return Vec3::ZERO;
     }
-    let Some(done) = physics.walk(entity, walker, feet, desired, on_ground) else {
+    let Some(mut done) = physics.walk(entity, walker, feet, desired, on_ground) else {
         return Vec3::ZERO;
     };
+    let hangs = |done: &Walked| !done.grounded && done.moved.y > desired.y / 10.0;
+    if !on_ground && desired.y < 0.0 && hangs(&done) {
+        // Walking against an edge would hold it up in the air: gravity wins.
+        let down = desired.with_x(0.0).with_z(0.0);
+        done = physics
+            .walk(entity, walker, feet, down, on_ground)
+            .unwrap_or(done);
+    }
     let moved = done.moved;
 
     // On its way up, what it touches is not what it stands on.
@@ -182,12 +191,18 @@ fn go(
     moved
 }
 
-/// Turns the walker sideways and its camera up and down.
-fn turn(world: &mut World, walker: Entity, look: Vec2) {
+/// Turns the walker sideways and its camera up and down. What is only `shown`
+/// does not count as a change.
+fn turn(world: &mut World, walker: Entity, look: Vec2, shown: bool) {
     let look = look * SENSITIVITY;
     if look.x != 0.0
         && let Some(mut place) = world.get_mut::<Transform>(walker)
     {
+        let place = if shown {
+            place.bypass_change_detection()
+        } else {
+            &mut *place
+        };
         let yaw = place.rotation[1] - look.x;
         // Kept small: turning around for hours would lose precision.
         place.rotation[1] = (yaw + 180.0).rem_euclid(360.0) - 180.0;
@@ -196,6 +211,11 @@ fn turn(world: &mut World, walker: Entity, look: Vec2) {
         && let Some(camera) = camera_of(world, walker)
         && let Some(mut place) = world.get_mut::<Transform>(camera)
     {
+        let place = if shown {
+            place.bypass_change_detection()
+        } else {
+            &mut *place
+        };
         place.rotation[0] = (place.rotation[0] - look.y).clamp(-MAX_PITCH, MAX_PITCH);
     }
 }
@@ -225,7 +245,7 @@ pub(crate) fn eye(world: &World, walker: Entity) -> Option<Eye> {
 pub(crate) fn remember(world: &mut World) {
     for mut state in world.query::<&mut WalkerState>().iter_mut(world) {
         state.shift_before = state.shift;
-        state.looked = None;
+        state.follows = false;
     }
 }
 
@@ -234,20 +254,14 @@ pub(crate) fn remember(world: &mut World) {
 /// that looking has no delay. Returns what to give to [`restore`] afterwards:
 /// none of this belongs to the state of the game.
 ///
-/// `last` is the mouse movement of the last step. A walker that did not turn by
-/// it is not following the mouse.
-pub(crate) fn preview(
-    world: &mut World,
-    pending: Vec2,
-    last: Vec2,
-    alpha: f32,
-) -> Vec<(Entity, Transform)> {
+/// A walker that the rules did not let look around in the last step is not turned.
+pub(crate) fn preview(world: &mut World, pending: Vec2, alpha: f32) -> Vec<(Entity, Transform)> {
     let mut walkers = world.query::<(Entity, &WalkerState)>();
     let walkers: Vec<(Entity, f32, bool)> = walkers
         .iter(world)
         .map(|(entity, state)| {
             let shift = state.shift_before + (state.shift - state.shift_before) * alpha;
-            (entity, shift, state.looked == Some(last))
+            (entity, shift, state.follows)
         })
         .collect();
     let mut kept = Vec::new();
@@ -257,7 +271,7 @@ pub(crate) fn preview(
             kept.extend(world.get::<Transform>(entity).map(|t| (entity, t.clone())));
         }
         if follows {
-            turn(world, walker, pending);
+            turn(world, walker, pending, true);
         }
         if shift != 0.0
             && let Some(camera) = camera
@@ -265,6 +279,7 @@ pub(crate) fn preview(
             let up = matrix_above(world, camera).inverse();
             let up = up.transform_vector3(Vec3::Y * shift);
             if let Some(mut place) = world.get_mut::<Transform>(camera) {
+                let place = place.bypass_change_detection();
                 place.position = (Vec3::from_array(place.position) + up).to_array();
             }
         }
@@ -275,8 +290,16 @@ pub(crate) fn preview(
 pub(crate) fn restore(world: &mut World, kept: Vec<(Entity, Transform)>) {
     for (entity, transform) in kept {
         if let Some(mut place) = world.get_mut::<Transform>(entity) {
-            *place = transform;
+            *place.bypass_change_detection() = transform;
         }
+    }
+}
+
+#[cfg(test)]
+impl WalkerState {
+    /// Leaves its eyes this far below, as a step up does.
+    pub(crate) fn climb(&mut self, meters: f32) {
+        (self.shift, self.shift_before) = (-meters, -meters);
     }
 }
 
@@ -317,7 +340,9 @@ mod tests {
     }
 
     fn feet(app: &GameApp<Walks>) -> Vec3 {
-        Vec3::from_array(place(app, "walker").position)
+        let world = app.scene().world();
+        let place = world.get::<Transform>(app.game().walker.unwrap());
+        Vec3::from_array(place.unwrap().position)
     }
 
     fn place(app: &GameApp<Walks>, id: &str) -> Transform {
@@ -327,7 +352,7 @@ mod tests {
     }
 
     fn state(app: &GameApp<Walks>) -> WalkerState {
-        let entity = app.scene().entity("walker").unwrap();
+        let entity = app.game().walker.unwrap();
         let state = app.scene().world().get::<WalkerState>(entity);
         state.unwrap().clone()
     }
@@ -546,5 +571,117 @@ mod tests {
         let end = feet(&app);
         assert!((-1.5..-1.2).contains(&end.z) && end.x.abs() < 1e-3, "{end}");
         app.update(&Input::default(), 0.0);
+    }
+
+    /// Jumps against `wall` and slides along it, in many ways, from a floor.
+    /// Returns the way of each: how far it went to the side, the steps it spent
+    /// in the air and where it ended.
+    fn against(wall: &str) -> Vec<(f32, usize, Vec3)> {
+        let mut ways = Vec::new();
+        for start in 0..12 {
+            for (index, side) in [&[][..], &[Action::Right]].into_iter().enumerate() {
+                for fast in [false, true] {
+                    let z = -1.0 - start as f32 * 0.03;
+                    let scene = format!("{FLOOR}{}{wall}", walker(0.0, z));
+                    let mut app = app(&scene);
+                    let mut actions = [&[Action::Forward], side].concat();
+                    if fast {
+                        actions.push(Action::Fast);
+                    }
+                    simulate(&mut app, hold(&actions, start * 2 + 2));
+                    let input = hold(&actions, 1).next().unwrap();
+                    simulate(&mut app, [input.with_pressed(Action::Jump)]);
+                    let mut air = 1;
+                    for _ in 0..120 {
+                        simulate(&mut app, hold(&actions, 1));
+                        air += usize::from(!state(&app).grounded);
+                    }
+                    let end = feet(&app);
+                    assert_eq!(end.x > 1.0, index == 1, "{end}");
+                    ways.push((end.x, air, end));
+                }
+            }
+        }
+        ways
+    }
+
+    #[test]
+    fn a_kinematic_wall_is_like_any_other() {
+        let wall = |body: &str| {
+            format!(
+                "(id: \"wall\", components: [Transform(position: (0.0, 1.5, -2.0)), {body} \
+                 BoxCollider(size: (30.0, 3.0, 0.045))]),"
+            )
+        };
+        let fixed = against(&wall(""));
+        let kinematic = against(&wall("Body(Kinematic),"));
+        for (fixed, kinematic) in fixed.iter().zip(&kinematic) {
+            let near = (fixed.0 - kinematic.0).abs() < 0.1 && fixed.1.abs_diff(kinematic.1) <= 1;
+            assert!(near, "{fixed:?} {kinematic:?}");
+            assert!(kinematic.1 < 60 && kinematic.2.y < 0.02, "{kinematic:?}");
+        }
+    }
+
+    #[test]
+    fn a_rising_platform_carries_who_walks_on_it() {
+        for speed in [0.5, 2.0, 4.0] {
+            let scene = format!(
+                "{}(id: \"lift\", components: [Transform(position: (0.0, -0.1, 0.0)), \
+                 Body(Kinematic), BoxCollider(size: (6.0, 0.2, 6.0))]),",
+                walker(0.0, 0.0)
+            );
+            let mut app = app(&scene);
+            for step in 0..120 {
+                let way = if step % 40 < 20 {
+                    Action::Forward
+                } else {
+                    Action::Back
+                };
+                let entity = app.scene().entity("lift").unwrap();
+                let world = app.scene_mut().world_mut();
+                let mut lift = world.get_mut::<Transform>(entity).unwrap();
+                lift.position[1] += speed / 60.0;
+                simulate(&mut app, hold(&[way], 1));
+            }
+            let height = feet(&app).y - place(&app, "lift").position[1] - 0.1;
+            // It follows a step later.
+            assert!(height.abs() < 0.03 + speed / 60.0, "{speed}: {height}");
+        }
+    }
+
+    #[test]
+    fn walking_against_an_edge_does_not_hold_it_in_the_air() {
+        // Against the edge along a ramp, and the corners of a vise on a bench.
+        let slope = ramp(20.0);
+        let vise = [
+            solid("bench", [0.0, 0.425, -2.0], [4.0, 0.85, 0.65]),
+            solid("vise", [0.0, 0.765, -1.6], [0.22, 0.14, 0.18]),
+        ]
+        .concat();
+        let mut longest = 0;
+        for (wall, x) in [(&slope, 2.8), (&vise, 0.0)] {
+            for start in 0..8 {
+                for turn in 0..8 {
+                    let x = x + start as f32 * 0.08;
+                    let scene = format!("{FLOOR}{}{wall}", walker(x, -0.6));
+                    let mut app = app(&scene);
+                    let turn = Vec2::new(turn as f32 * -100.0, 0.0);
+                    simulate(&mut app, [Input::default().with_look(turn)]);
+                    simulate(&mut app, hold(&[Action::Forward], 5));
+                    let ahead = Input::default().with_held(Action::Forward);
+                    simulate(&mut app, [ahead.with_pressed(Action::Jump)]);
+                    let mut hanging = 0;
+                    for _ in 0..120 {
+                        let before = feet(&app).y;
+                        simulate(&mut app, hold(&[Action::Forward], 1));
+                        let still = (feet(&app).y - before).abs() < 1e-3;
+                        let hangs = still && !state(&app).grounded;
+                        hanging = if hangs { hanging + 1 } else { 0 };
+                        longest = longest.max(hanging);
+                    }
+                }
+            }
+        }
+        assert!(longest < 5, "{longest} steps");
     }
 }

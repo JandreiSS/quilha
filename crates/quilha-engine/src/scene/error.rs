@@ -143,6 +143,10 @@ pub enum Problem {
         "a moving Body has no collider, here or below. Add a BoxCollider or a BallCollider before the Body"
     )]
     BodyWithoutCollider,
+    #[error(
+        "a Body(Dynamic) has only sensors, so it would fall through everything. Set sensor to false in one of its colliders, or add another"
+    )]
+    OnlySensors,
     #[error("a Walker already moves the entity. Remove the Body or the Walker")]
     WalkerWithBody,
     #[error("a Walker stands upright. Set the first and third values of Transform.rotation to 0")]
