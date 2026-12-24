@@ -879,7 +879,7 @@ mod tests {
         scene.objects.push(Object {
             shape: Shape::Cube,
             transform: Mat4::from_translation(Vec3::new(0.0, 1.7, 0.0)),
-            material: Default::default(),
+            ..Default::default()
         });
         let mut look = || {
             wait_for_next_look();
@@ -1048,7 +1048,7 @@ mod tests {
         let object = Object {
             shape: Shape::Cube,
             transform: Mat4::IDENTITY,
-            material: Default::default(),
+            ..Default::default()
         };
         let scene = Scene {
             objects: vec![object; 101],
@@ -1113,7 +1113,7 @@ mod tests {
             objects: vec![Object {
                 shape: Shape::Sphere,
                 transform: Mat4::IDENTITY,
-                material: Default::default(),
+                ..Default::default()
             }],
             lights: vec![crate::Light {
                 position: Vec3::Y * 3.0,
@@ -1232,6 +1232,7 @@ mod tests {
                 mesh,
                 material,
                 transform: Mat4::IDENTITY,
+                key: 0,
             });
             draw(&gpu, &mut renderer, View::Scene(&scene))
                 .get_pixel(16, 16)

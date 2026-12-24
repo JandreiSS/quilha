@@ -111,6 +111,7 @@ mod tests {
                 roughness,
                 ..Default::default()
             },
+            ..Default::default()
         }
     }
 

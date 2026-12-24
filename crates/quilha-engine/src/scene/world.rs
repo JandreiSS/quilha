@@ -153,6 +153,7 @@ pub fn extract(world: &mut World, models: &Models) -> render::Scene {
                 emissive: Vec3::from_array(material.emissive),
                 grid: material.grid,
             }),
+            ..Default::default()
         });
     }
     if let Some((entity, matrix)) = choose_camera(world, &placed)

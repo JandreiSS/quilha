@@ -57,6 +57,12 @@ pub enum RenderError {
     #[error("{0} was made by another renderer. Add the texture to the renderer that will use it")]
     ForeignTexture(&'static str),
 
+    #[error("invalid baked light: {0}. Bake the scene again")]
+    InvalidLight(String),
+
+    #[error("cannot bake the light: {0}")]
+    InvalidBake(String),
+
     #[error("the GPU rejected the work: {0}")]
     Validation(String),
 

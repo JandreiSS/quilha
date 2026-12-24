@@ -2,7 +2,7 @@ use glam::camera::rh::proj::directx::{orthographic, perspective_infinite_reverse
 use glam::camera::rh::view::look_to_mat4;
 use glam::{Mat4, Vec3};
 
-use crate::{MaterialHandle, MeshHandle};
+use crate::{LightHandle, MaterialHandle, MeshHandle};
 
 /// What to draw in a frame.
 #[derive(Debug, Clone, Copy)]
@@ -29,6 +29,11 @@ pub struct Scene {
     /// Meters at which the horizon color covers about two thirds of a surface.
     /// Raise it for large scenes; infinity turns the haze off.
     pub haze_distance: f32,
+    pub effects: Effects,
+    /// Replaces the haze while present.
+    pub fog: Option<Fog>,
+    /// Light worked out ahead of time. `None` lights everything from the sky.
+    pub light: Option<LightHandle>,
 }
 
 impl Default for Scene {
@@ -41,8 +46,51 @@ impl Default for Scene {
             meshes: Vec::new(),
             lights: Vec::new(),
             haze_distance: 90.0,
+            effects: Effects::default(),
+            fog: None,
+            light: None,
         }
     }
+}
+
+/// What the renderer adds to the light it works out for each surface.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Effects {
+    /// Darkens corners and creases, where less light from around arrives.
+    pub ambient_occlusion: bool,
+    /// Shows on smooth surfaces what is elsewhere in the picture.
+    pub reflections: bool,
+    /// Part of the picture spread around bright things, 0 to 1.
+    pub bloom: f32,
+}
+
+impl Effects {
+    pub const NONE: Self = Self {
+        ambient_occlusion: false,
+        reflections: false,
+        bloom: 0.0,
+    };
+}
+
+impl Default for Effects {
+    fn default() -> Self {
+        Self {
+            ambient_occlusion: true,
+            reflections: true,
+            bloom: 0.04,
+        }
+    }
+}
+
+/// Air that glows where light crosses it and hides what is far.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fog {
+    pub color: Vec3,
+    /// Part of the light lost per meter.
+    pub density: f32,
+    /// From -1 to 1: above 0, light goes mostly forward, so the fog is brighter
+    /// around lamps; at 0, it goes evenly in every direction.
+    pub anisotropy: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -60,6 +108,9 @@ pub struct Camera {
     /// Brightness of the picture in EV: each unit up doubles the light, and
     /// each unit down halves it.
     pub exposure: f32,
+    /// A different number tells that the picture does not continue the last
+    /// one, as when changing to another camera.
+    pub shot: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -87,6 +138,7 @@ impl Default for Camera {
             near: 0.05,
             projection: Projection::Perspective,
             exposure: 0.0,
+            shot: 0,
         }
     }
 }
@@ -213,18 +265,23 @@ pub struct MeshInstance {
     pub mesh: MeshHandle,
     pub material: MaterialHandle,
     pub transform: Mat4,
+    /// Tells it apart from one frame to the next. 0 for what never moves.
+    pub key: u64,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Object {
     pub shape: Shape,
     pub transform: Mat4,
     pub material: Material,
+    /// Tells it apart from one frame to the next. 0 for what never moves.
+    pub key: u64,
 }
 
 /// Built-in shapes, one unit wide and centered at the origin.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Shape {
+    #[default]
     Cube,
     Sphere,
     /// Horizontal square facing `+Y`.

@@ -8,6 +8,7 @@ mod error;
 mod gpu;
 mod graph;
 mod handle;
+mod light;
 mod material;
 mod mesh;
 mod offscreen;
@@ -23,16 +24,17 @@ mod uniforms;
 
 pub use error::RenderError;
 pub use gpu::{Gpu, GpuInfo};
-pub use handle::{MaterialHandle, MeshHandle, TextureHandle};
+pub use handle::{LightHandle, MaterialHandle, MeshHandle, TextureHandle};
 pub use image::RgbaImage;
+pub use light::{BakeSettings, BakedLight, BakedProbe, BakedVolume, LightVolume, ReflectionProbe};
 pub use material::MaterialData;
 pub use mesh::{MeshData, Vertex};
 pub use offscreen::OffscreenTarget;
 pub use profiler::{FrameTimings, PassTiming};
 pub use renderer::Renderer;
 pub use scene::{
-    Camera, Light, LightKind, Material, MeshInstance, Object, Projection, Scene, Shape, Sky, Sun,
-    View,
+    Camera, Effects, Fog, Light, LightKind, Material, MeshInstance, Object, Projection, Scene,
+    Shape, Sky, Sun, View,
 };
 pub use surface::WindowSurface;
 pub use texture::{ColorSpace, Filter, Sampling, TextureData, Wrap};

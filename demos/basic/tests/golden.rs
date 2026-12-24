@@ -200,6 +200,7 @@ fn normals_follow_non_uniform_scale() {
             roughness: 1.0,
             ..Default::default()
         },
+        ..Default::default()
     });
     let Some(image) = draw(&mut Fixture(scene), 1) else {
         return;

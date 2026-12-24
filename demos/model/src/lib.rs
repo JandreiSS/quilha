@@ -76,6 +76,7 @@ impl ModelDemo {
                 grid: true,
                 ..Default::default()
             },
+            ..Default::default()
         };
         Self {
             model,

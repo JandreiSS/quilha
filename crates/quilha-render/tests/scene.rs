@@ -173,6 +173,7 @@ fn instance(mesh: MeshHandle, material: MaterialHandle, transform: Mat4) -> Mesh
         mesh,
         material,
         transform,
+        key: 0,
     }
 }
 
@@ -438,6 +439,7 @@ fn mirrored_transforms_still_show_the_outside() {
                 roughness: 1.0,
                 ..Default::default()
             },
+            ..Default::default()
         });
         assert_color(&studio.draw(&scene), CENTER, under_sun(0.5));
     }
@@ -720,6 +722,7 @@ fn haze_distance_scales() {
                 roughness: 1.0,
                 ..Default::default()
             },
+            ..Default::default()
         });
         studio.draw(&scene).get_pixel(SIZE / 2, SIZE / 2).0
     };
@@ -829,6 +832,7 @@ fn white_objects_disappear_in_a_white_sky() {
                     roughness,
                     ..Default::default()
                 },
+                ..Default::default()
             });
             let white = shown(1.0);
             for pixel in studio.draw(&scene).pixels() {
@@ -1000,6 +1004,7 @@ fn reflections_follow_every_change_of_the_sky() {
             metallic: 1.0,
             ..Default::default()
         },
+        ..Default::default()
     });
     let mut pictures = [colorful_sky(), Sky::default(), colorful_sky()].map(|sky| {
         scene.sky = sky;
@@ -1204,6 +1209,7 @@ fn highlights_of_small_things_do_not_flicker() {
                 roughness: 0.05,
                 ..Default::default()
             },
+            ..Default::default()
         });
         let picture = studio.draw(&scene);
         picture.pixels().map(|pixel| pixel.0[0]).max().unwrap()
@@ -1228,6 +1234,7 @@ fn shapes_can_be_metal_and_give_off_light() {
             emissive: Vec3::new(0.1, 0.4, 2.0),
             ..Default::default()
         },
+        ..Default::default()
     });
     assert_color(&studio.draw(&scene), CENTER, [0.1, 0.4, 2.0]);
 
@@ -1240,6 +1247,7 @@ fn shapes_can_be_metal_and_give_off_light() {
             metallic: 1.0,
             ..Default::default()
         },
+        ..Default::default()
     });
     let gold = Surface {
         metallic: 1.0,
@@ -1451,6 +1459,7 @@ fn gray_shape(shape: Shape, transform: Mat4) -> Object {
             roughness: 1.0,
             ..Default::default()
         },
+        ..Default::default()
     }
 }
 

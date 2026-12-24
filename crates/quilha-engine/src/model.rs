@@ -91,6 +91,7 @@ pub fn upload_model(
             mesh: meshes[instance.primitive],
             material: materials[instance.material],
             transform: instance.transform,
+            key: 0,
         })
         .collect())
 }
