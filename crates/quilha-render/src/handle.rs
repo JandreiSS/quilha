@@ -43,6 +43,6 @@ pub struct TextureHandle(pub(crate) Handle);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MaterialHandle(pub(crate) Handle);
 
-/// Baked light stored by the renderer that draws it.
+/// Baked light stored by [`Renderer::add_light`](crate::Renderer::add_light).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LightHandle(pub(crate) Handle);

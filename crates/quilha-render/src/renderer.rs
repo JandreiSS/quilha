@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use glam::Mat4;
 use image::{Rgba, RgbaImage};
 
+use crate::baked::Baked;
 use crate::bloom;
 use crate::bounds::{Aabb, visible};
 use crate::clusters::{self, CLUSTERS, MAX_LIGHTS, Mask};
@@ -26,8 +27,9 @@ use crate::temporal::{STILL_SAMPLES, Step, Temporal, Viewpoint};
 use crate::texture::{MipmapGenerator, Texture};
 use crate::uniforms::{Globals, GpuLight, Instance, is_mirrored};
 use crate::{
-    ColorSpace, FrameTimings, Gpu, MaterialData, MaterialHandle, MeshData, MeshHandle,
-    MeshInstance, RenderError, Sampling, Scene, Shape, TextureData, TextureHandle, View,
+    BakedLight, ColorSpace, FrameTimings, Gpu, LightHandle, MaterialData, MaterialHandle, MeshData,
+    MeshHandle, MeshInstance, RenderError, Sampling, Scene, Shape, TextureData, TextureHandle,
+    View,
 };
 
 const TRIANGLE_BACKGROUND: wgpu::Color = wgpu::Color {
@@ -44,10 +46,12 @@ const PLANE: usize = 2;
 const WHITE: usize = 0;
 const FLAT_NORMAL: usize = 1;
 const PLAIN_MATERIAL: usize = 0;
+const NO_LIGHT: usize = 0;
 
 /// Draws [`View`]s to any target of a given format, on a window or not.
 ///
-/// Meshes, textures and materials added to it live as long as it does.
+/// Meshes, textures, materials and baked light added to it live as long as it
+/// does.
 pub struct Renderer {
     id: RendererId,
     format: wgpu::TextureFormat,
@@ -75,6 +79,9 @@ pub struct Renderer {
     meshes: Vec<Mesh>,
     textures: Vec<Texture>,
     materials: Vec<Material>,
+    baked: Vec<Baked>,
+    /// The one bound along with the instances.
+    baked_in_use: usize,
     /// What the current frame draws, in the order of the instance buffer.
     draws: Vec<Draw>,
     foreign_handle_reported: bool,
@@ -145,10 +152,17 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let baked = vec![Baked::new(gpu, &BakedLight::default())];
         let instances = InstanceBuffer::new(
             device,
             &layouts,
-            &fixed_inputs(&globals, &environment, &lights, &shadow_maps),
+            &fixed_inputs(
+                &globals,
+                &environment,
+                &lights,
+                &shadow_maps,
+                &baked[NO_LIGHT],
+            ),
             &shadow_views,
             64,
         );
@@ -204,6 +218,8 @@ impl Renderer {
             meshes,
             textures,
             materials: vec![plain],
+            baked,
+            baked_in_use: NO_LIGHT,
             draws: Vec::new(),
             foreign_handle_reported: false,
             max_instances: max_instances(&device.limits()),
@@ -266,6 +282,13 @@ impl Renderer {
             gpu.checked(|| Material::new(gpu, &self.layouts.material, &data, textures))?;
         self.materials.push(material);
         Ok(MaterialHandle(self.id.handle(self.materials.len() - 1)))
+    }
+
+    /// Sends baked light to the GPU, for [`Scene::light`].
+    pub fn add_light(&mut self, gpu: &Gpu, light: &BakedLight) -> Result<LightHandle, RenderError> {
+        light.validate()?;
+        self.baked.push(gpu.checked(|| Baked::new(gpu, light))?);
+        Ok(LightHandle(self.id.handle(self.baked.len() - 1)))
     }
 
     /// Rebuilds the pipelines if the shader folder changed. Any problem leaves
@@ -678,8 +701,11 @@ impl Renderer {
             self.cascades.is_some(),
             !self.local_shadows.is_empty(),
         );
+        let baked = self.baked_index(scene.light);
+        let has_new_light = baked != self.baked_in_use;
+        self.baked_in_use = baked;
         let needed = instances.len().max(1);
-        if has_new_maps || needed > self.instances.capacity {
+        if has_new_maps || has_new_light || needed > self.instances.capacity {
             self.instances = InstanceBuffer::new(
                 &gpu.device,
                 &self.layouts,
@@ -688,6 +714,7 @@ impl Renderer {
                     &self.environment,
                     &self.lights,
                     &self.shadow_maps,
+                    &self.baked[self.baked_in_use],
                 ),
                 &self.shadow_views,
                 needed
@@ -701,17 +728,29 @@ impl Renderer {
         globals
     }
 
+    fn baked_index(&mut self, light: Option<LightHandle>) -> usize {
+        let Some(light) = light else { return NO_LIGHT };
+        self.id.index(light.0).unwrap_or_else(|| {
+            self.report_foreign_handle();
+            NO_LIGHT
+        })
+    }
+
+    fn report_foreign_handle(&mut self) {
+        if !self.foreign_handle_reported {
+            self.foreign_handle_reported = true;
+            tracing::error!(
+                "the scene has meshes, materials or baked light made by another renderer, which \
+                 are left out. Add them to the renderer that draws the scene"
+            );
+        }
+    }
+
     fn mesh_draw(&mut self, instance: &MeshInstance) -> Option<Draw> {
         let mesh = self.id.index(instance.mesh.0);
         let material = self.id.index(instance.material.0);
         let (Some(mesh), Some(material)) = (mesh, material) else {
-            if !self.foreign_handle_reported {
-                self.foreign_handle_reported = true;
-                tracing::error!(
-                    "the scene has meshes or materials made by another renderer, which are not \
-                     drawn. Add them to the renderer that draws the scene"
-                );
-            }
+            self.report_foreign_handle();
             return None;
         };
         Some(Draw {
@@ -813,9 +852,11 @@ fn fixed_inputs<'a>(
     environment: &'a Environment,
     lights: &'a LightBuffers,
     shadow_maps: &'a ShadowMaps,
+    baked: &'a Baked,
 ) -> Vec<wgpu::BindGroupEntry<'a>> {
     let [sky, brdf, sampler] = environment.resources();
     let [sun_shadows, local_shadows] = shadow_maps.views();
+    let [irradiance, distances, reflections, baked] = baked.resources();
     [
         (0, globals.as_entire_binding()),
         (2, lights.lights.as_entire_binding()),
@@ -826,6 +867,10 @@ fn fixed_inputs<'a>(
         (7, wgpu::BindingResource::TextureView(sun_shadows)),
         (8, wgpu::BindingResource::TextureView(local_shadows)),
         (9, wgpu::BindingResource::Sampler(&shadow_maps.sampler)),
+        (10, irradiance),
+        (11, distances),
+        (12, reflections),
+        (13, baked),
     ]
     .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
     .to_vec()
@@ -933,6 +978,7 @@ mod tests {
                 ("sky.wgsl", SKY),
                 ("brdf.wgsl", include_str!("shaders/brdf.wgsl")),
                 ("environment.wgsl", ENVIRONMENT),
+                ("baked.wgsl", BAKED),
                 ("lights.wgsl", LIGHTS),
                 ("material.wgsl", MATERIAL),
                 ("shadows.wgsl", include_str!("shaders/shadows.wgsl")),
@@ -967,6 +1013,7 @@ mod tests {
     const COMMON: &str = include_str!("shaders/common.wgsl");
     const SKY: &str = include_str!("shaders/sky.wgsl");
     const ENVIRONMENT: &str = include_str!("shaders/environment.wgsl");
+    const BAKED: &str = include_str!("shaders/baked.wgsl");
     const LIGHTS: &str = include_str!("shaders/lights.wgsl");
     const MATERIAL: &str = include_str!("shaders/material.wgsl");
     const SHADOW_MAP: &str = include_str!("shaders/shadow_map.wgsl");
@@ -1108,6 +1155,18 @@ mod tests {
                 (
                     "lights.wgsl",
                     edited(LIGHTS, "    range: f32,", "    range: f32, more: vec4f,").into_bytes(),
+                ),
+            ),
+            (
+                "larger baked light",
+                (
+                    "baked.wgsl",
+                    edited(
+                        BAKED,
+                        "    box_count: vec4u,",
+                        "    box_count: vec4u, more: vec4f,",
+                    )
+                    .into_bytes(),
                 ),
             ),
             ("shadow entry", shadow_map("fn fs_cutout(", "fn renamed(")),

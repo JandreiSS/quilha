@@ -1,5 +1,6 @@
 use glam::Mat4;
 
+use crate::baked::BakedUniform;
 use crate::clusters::{CLUSTERS, MAX_LIGHTS, Mask};
 use crate::environment::{BRDF_FORMAT, SKY_FORMAT};
 use crate::material::create_material_layout;
@@ -76,6 +77,11 @@ impl Layouts {
             view_dimension: wgpu::TextureViewDimension::D2Array,
             multisampled: false,
         };
+        let cubes = wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::CubeArray,
+            multisampled: false,
+        };
         let scene = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("scene"),
             entries: &[
@@ -98,6 +104,17 @@ impl Layouts {
                 fragment(
                     9,
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                ),
+                fragment(10, texture_binding()),
+                fragment(11, texture_binding()),
+                fragment(12, cubes),
+                fragment(
+                    13,
+                    wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(size_of::<BakedUniform>() as u64),
+                    },
                 ),
             ],
         });

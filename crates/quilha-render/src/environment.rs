@@ -50,6 +50,8 @@ impl Environment {
                 label: Some("tables"),
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
+                // Only the reflections of baked light have mips.
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
                 ..Default::default()
             }),
             has_brdf: false,

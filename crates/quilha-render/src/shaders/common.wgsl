@@ -73,3 +73,17 @@ fn view_depth(world: vec3f) -> f32 {
 fn expose(color: vec3f) -> vec3f {
     return min(color * globals.to_sun.w, vec3f(65000.0));
 }
+
+// Folds the sphere of directions into a square from -1 to 1.
+fn pack_direction(direction: vec3f) -> vec2f {
+    let flat = direction.xy / (abs(direction.x) + abs(direction.y) + abs(direction.z));
+    let folded = (1.0 - abs(flat.yx)) * select(vec2f(-1.0), vec2f(1.0), flat >= vec2f(0.0));
+    return select(folded, flat, direction.z >= 0.0);
+}
+
+// Opposite of `pack_direction`.
+fn unpack_direction(flat: vec2f) -> vec3f {
+    let z = 1.0 - abs(flat.x) - abs(flat.y);
+    let fold = max(-z, 0.0);
+    return normalize(vec3f(flat - select(vec2f(-fold), vec2f(fold), flat >= vec2f(0.0)), z));
+}

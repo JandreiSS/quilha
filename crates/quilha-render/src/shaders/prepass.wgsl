@@ -8,13 +8,6 @@ struct Prepass {
     @location(1) motion: vec2f,
 }
 
-// Folds the sphere of directions into a square from -1 to 1.
-fn pack_direction(direction: vec3f) -> vec2f {
-    let flat = direction.xy / (abs(direction.x) + abs(direction.y) + abs(direction.z));
-    let folded = (1.0 - abs(flat.yx)) * select(vec2f(-1.0), vec2f(1.0), flat >= vec2f(0.0));
-    return select(folded, flat, direction.z >= 0.0);
-}
-
 // Between two places in clip space, the first with the jitter of this frame.
 fn motion_between(current: vec4f, previous: vec4f) -> vec2f {
     let now = current.xy / current.w - globals.jitter.xy;

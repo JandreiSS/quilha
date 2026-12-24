@@ -1,4 +1,5 @@
-// Meshes, lit by the sun, the sky and the lamps. `prepass.wgsl` draws them
+// Meshes, lit by the sun, the lamps and what is around them: the baked light
+// or the sky. `prepass.wgsl` draws them
 // first: only what it left closest to the camera is lit.
 
 // The tables of `environment.wgsl`.
@@ -118,6 +119,27 @@ fn seen_roughness(own: f32, normal: vec3f) -> f32 {
     return sqrt(min(sqrt(pow(roughness, 4.0) + turn), 1.0));
 }
 
+struct AroundLight {
+    // On a matte surface, divided by pi.
+    normal: vec3f,
+    // In a reflection.
+    mirrored: vec3f,
+}
+
+// Light that is not from the sun or the lamps. Inside the baked volume, that of
+// the sky never counts: it would shine through walls. `facing` is the normal of
+// the mesh.
+fn light_around(world: vec3f, facing: vec3f, to_camera: vec3f, normal: vec3f, roughness: f32) -> AroundLight {
+    let direction = reflect(-to_camera, normal);
+    let seen = box_light(world, direction, roughness);
+    let volume = volume_light(world, facing, to_camera, normal, direction, seen.a < 1.0);
+    let beyond = mix(sky_light(direction, roughness), volume.mirrored, volume.part);
+    return AroundLight(
+        mix(sky_irradiance(normal), volume.normal, volume.part),
+        seen.rgb + beyond * (1.0 - seen.a),
+    );
+}
+
 // Part of the light from around that reaches a pixel.
 fn open_part(position: vec2f) -> f32 {
     let last = textureDimensions(occlusion) - 1;
@@ -177,14 +199,14 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     // Only what is not reflected gets inside the surface.
     let diffuse = color * (1.0 - metallic) * max(1.0 - specular, vec3f(0.0));
 
-    let mirrored = reflect(-to_camera, normal);
-    let open = open_part(in.position.xy);
-    var lit = emissive
-        + diffuse * sky_irradiance(normal) * bounced_part(open, color)
-        + specular * sky_light(mirrored, roughness) * reflected_part(open, n_v, roughness);
-
     let mesh_normal = normalize(in.normal);
     let own_normal = select(-mesh_normal, mesh_normal, front);
+    let around = light_around(in.world, own_normal, to_camera, normal, roughness);
+    let open = open_part(in.position.xy);
+    var lit = emissive
+        + diffuse * around.normal * bounced_part(open, color)
+        + specular * around.mirrored * reflected_part(open, n_v, roughness);
+
     let point = Surface(normal, own_normal, to_camera, n_v, alpha, f0, f90, bounces, diffuse);
     let sun = globals.sun_color.rgb * respond(point, globals.to_sun.xyz);
     if any(sun > vec3f(0.0)) {

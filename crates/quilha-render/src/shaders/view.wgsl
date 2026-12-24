@@ -43,10 +43,3 @@ fn view_direction(pixel: vec2f) -> vec3f {
 fn pixel_size(ahead: f32) -> f32 {
     return 2.0 * globals.lens.y * view_scale(ahead) * globals.screen.w;
 }
-
-// Opposite of `pack_direction` in `prepass.wgsl`.
-fn unpack_direction(flat: vec2f) -> vec3f {
-    let z = 1.0 - abs(flat.x) - abs(flat.y);
-    let fold = max(-z, 0.0);
-    return normalize(vec3f(flat - select(vec2f(-fold), vec2f(fold), flat >= vec2f(0.0)), z));
-}
