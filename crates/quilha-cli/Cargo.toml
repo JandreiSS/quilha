@@ -13,7 +13,10 @@ demo-basic.workspace = true
 quilha-core.workspace = true
 quilha-engine.workspace = true
 clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 
 [[bin]]
 name = "quilha"

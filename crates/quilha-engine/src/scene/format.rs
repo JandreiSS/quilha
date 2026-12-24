@@ -18,7 +18,8 @@ use super::{
     ComponentData, ComponentKind, EntityRecord, Problem, SceneError, SceneErrors, ron_options,
 };
 
-const VERSION: u32 = 1;
+/// The scene file format this Quilha reads and writes.
+pub const SCENE_VERSION: u32 = 1;
 
 /// A RON text that can tell where any slice of it is.
 pub(crate) struct Source<'a> {
@@ -172,10 +173,10 @@ pub(crate) fn parse(text: &str, origin: &Path) -> Result<Vec<EntityRecord>, Scen
     let header: Header = source.decode(source.text, "scene", None)?;
     let version = header.version.trim().get_ron();
     let found: u32 = source.decode(version, "scene", None)?;
-    if found != VERSION {
+    if found != SCENE_VERSION {
         let problem = Problem::UnsupportedVersion {
             found,
-            supported: VERSION,
+            supported: SCENE_VERSION,
         };
         return Err(SceneErrors(vec![source.error(version, None, problem)]));
     }
@@ -383,7 +384,7 @@ pub(crate) fn write(entities: &[EntityRecord]) -> Result<String, ron::Error> {
     }
 
     let file = File {
-        version: VERSION,
+        version: SCENE_VERSION,
         entities,
     };
     // The default line break depends on the system.
