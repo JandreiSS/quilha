@@ -6,6 +6,7 @@ mod document;
 mod entity;
 mod error;
 mod format;
+mod light_file;
 mod models;
 mod player;
 mod schema;
@@ -15,6 +16,7 @@ mod world;
 pub use component::*;
 pub use entity::*;
 pub use error::*;
+pub use light_file::*;
 pub use schema::*;
 // Some of these have nothing public to re-export at times.
 #[allow(unused_imports)]

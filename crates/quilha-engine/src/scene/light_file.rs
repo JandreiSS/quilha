@@ -1,0 +1,657 @@
+//! The baked light of a scene on disk, and what tells whether it is current.
+//! Needs no GPU.
+//!
+//! Little endian:
+//!
+//! ```text
+//! 0   [u8; 8]  "QLHLIGHT"
+//! 8   u32      version
+//! 12  u32      1 if there is a volume
+//! 16  u64      key of the inputs
+//! 24  u64      FNV-1a of everything from byte 32 on
+//! 32  volume:  counts [u32; 3], transform [f32; 16], irradiance, distances
+//!     u32      number of reflection probes
+//!     each:    position [f32; 3], transform [f32; 16], texels
+//! ```
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+use glam::{Mat4, Vec3};
+use quilha_assets::{AssetError, load_gltf};
+use quilha_render::{BakedLight, BakedProbe, BakedVolume};
+use thiserror::Error;
+
+use super::{
+    Camera, ComponentData, ComponentKind, Document, EntityRecord, Fog, LightVolume, Material,
+    Model, PointLight, ReflectionProbe, Shape, Sky, SpotLight, Sun, Transform,
+};
+
+const MAGIC: &[u8; 8] = b"QLHLIGHT";
+/// Also fixes the sizes of the tiles, of the faces and of the mips.
+const VERSION: u32 = 1;
+const HEADER: usize = 32;
+/// Raise it when the bake changes what it makes of the same scene.
+const BAKE_VERSION: u32 = 1;
+/// Above the largest light there can be, about 22 MB.
+const MAX_BYTES: u64 = 32 << 20;
+
+/// What the light file of a scene holds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LightFile {
+    /// [`light_key`] of the scene it was baked from.
+    pub key: u64,
+    pub light: BakedLight,
+}
+
+#[derive(Debug, Error)]
+pub enum LightFileError {
+    #[error("cannot read {path}: {cause}. Check that the file is accessible")]
+    Read { path: PathBuf, cause: io::Error },
+    #[error("this is not a light file. Run `quilha bake` to make it again")]
+    NotALightFile,
+    #[error(
+        "the light file has version {0}, and this Quilha reads version {VERSION}. Run `quilha bake` again"
+    )]
+    Version(u32),
+    #[error("the light file is corrupt: {0}. Run `quilha bake` again")]
+    Corrupt(String),
+    #[error(transparent)]
+    Model(#[from] AssetError),
+}
+
+impl LightFile {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let BakedLight { volume, probes } = &self.light;
+        let mut body = Vec::new();
+        if let Some(BakedVolume {
+            transform,
+            counts,
+            irradiance,
+            distances,
+        }) = volume
+        {
+            put(&mut body, counts.map(u32::to_le_bytes));
+            put_floats(&mut body, &transform.to_cols_array());
+            put(&mut body, irradiance.iter().map(|half| half.to_le_bytes()));
+            put(&mut body, distances.iter().map(|half| half.to_le_bytes()));
+        }
+        body.extend((probes.len() as u32).to_le_bytes());
+        for BakedProbe {
+            transform,
+            position,
+            texels,
+        } in probes
+        {
+            put_floats(&mut body, &position.to_array());
+            put_floats(&mut body, &transform.to_cols_array());
+            put(&mut body, texels.iter().map(|half| half.to_le_bytes()));
+        }
+
+        let mut bytes = Vec::with_capacity(HEADER + body.len());
+        bytes.extend(MAGIC);
+        bytes.extend(VERSION.to_le_bytes());
+        bytes.extend(u32::from(volume.is_some()).to_le_bytes());
+        bytes.extend(self.key.to_le_bytes());
+        bytes.extend(fnv(FNV_START, &body).to_le_bytes());
+        bytes.extend(body);
+        bytes
+    }
+
+    /// The bytes are not trusted: anything wrong is an error, and no more is
+    /// allocated than they hold.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, LightFileError> {
+        if !bytes.starts_with(MAGIC) {
+            return Err(LightFileError::NotALightFile);
+        }
+        let mut reader = Reader(&bytes[MAGIC.len()..]);
+        let version = reader.u32()?;
+        if version != VERSION {
+            return Err(LightFileError::Version(version));
+        }
+        let has_volume = reader.u32()?;
+        let key = u64::from_le_bytes(reader.array()?);
+        let checksum = u64::from_le_bytes(reader.array()?);
+        if fnv(FNV_START, reader.0) != checksum {
+            return Err(corrupt("the checksum does not match"));
+        }
+
+        let volume = match has_volume {
+            0 => None,
+            1 => Some(reader.volume()?),
+            _ => return Err(corrupt("it does not tell whether there is a volume")),
+        };
+        let count = reader.u32()? as usize;
+        if count > BakedLight::MAX_REFLECTION_PROBES {
+            return Err(corrupt("it has too many reflection probes"));
+        }
+        let probes = (0..count)
+            .map(|_| reader.probe())
+            .collect::<Result<_, _>>()?;
+        if !reader.0.is_empty() {
+            return Err(corrupt("it is longer than what it describes"));
+        }
+        let light = BakedLight { volume, probes };
+        light.validate().map_err(corrupt)?;
+        Ok(Self { key, light })
+    }
+}
+
+fn corrupt(cause: impl ToString) -> LightFileError {
+    LightFileError::Corrupt(cause.to_string())
+}
+
+fn put<const N: usize>(bytes: &mut Vec<u8>, values: impl IntoIterator<Item = [u8; N]>) {
+    for value in values {
+        bytes.extend(value);
+    }
+}
+
+fn put_floats(bytes: &mut Vec<u8>, values: &[f32]) {
+    put(bytes, values.iter().map(|value| value.to_le_bytes()));
+}
+
+/// What is left to read.
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, count: usize) -> Result<&'a [u8], LightFileError> {
+        let (taken, rest) = self
+            .0
+            .split_at_checked(count)
+            .ok_or_else(|| corrupt("it ends too soon"))?;
+        self.0 = rest;
+        Ok(taken)
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], LightFileError> {
+        let mut array = [0; N];
+        array.copy_from_slice(self.take(N)?);
+        Ok(array)
+    }
+
+    fn u32(&mut self) -> Result<u32, LightFileError> {
+        Ok(u32::from_le_bytes(self.array()?))
+    }
+
+    fn floats<const N: usize>(&mut self) -> Result<[f32; N], LightFileError> {
+        let mut floats = [0.0; N];
+        for float in &mut floats {
+            *float = f32::from_le_bytes(self.array()?);
+        }
+        Ok(floats)
+    }
+
+    fn matrix(&mut self) -> Result<Mat4, LightFileError> {
+        Ok(Mat4::from_cols_array(&self.floats()?))
+    }
+
+    fn halves(&mut self, count: usize) -> Result<Vec<u16>, LightFileError> {
+        let size = count
+            .checked_mul(2)
+            .ok_or_else(|| corrupt("it is too large"))?;
+        let (halves, _) = self.take(size)?.as_chunks::<2>();
+        Ok(halves
+            .iter()
+            .map(|&half| u16::from_le_bytes(half))
+            .collect())
+    }
+
+    fn volume(&mut self) -> Result<BakedVolume, LightFileError> {
+        let counts = [self.u32()?, self.u32()?, self.u32()?];
+        let probes = counts
+            .iter()
+            .try_fold(1_u32, |total, &count| total.checked_mul(count))
+            .filter(|&total| total <= BakedLight::MAX_VOLUME_PROBES)
+            .ok_or_else(|| corrupt("its volume has too many probes"))?
+            as usize;
+        let transform = self.matrix()?;
+        let irradiance = BakedLight::IRRADIANCE_TILE.pow(2) as usize * 4;
+        let distances = BakedLight::DISTANCE_TILE.pow(2) as usize * 2;
+        Ok(BakedVolume {
+            transform,
+            counts,
+            irradiance: self.halves(probes * irradiance)?,
+            distances: self.halves(probes * distances)?,
+        })
+    }
+
+    fn probe(&mut self) -> Result<BakedProbe, LightFileError> {
+        let position = Vec3::from_array(self.floats()?);
+        let transform = self.matrix()?;
+        let texels: u32 = (0..BakedLight::PROBE_MIPS)
+            .map(|mip| (BakedLight::PROBE_SIZE >> mip).pow(2) * 6)
+            .sum();
+        Ok(BakedProbe {
+            transform,
+            position,
+            texels: self.halves(texels as usize * 4)?,
+        })
+    }
+}
+
+/// `room.ron` keeps its light in `room.light`.
+pub fn light_path(scene: &Path) -> PathBuf {
+    scene.with_extension("light")
+}
+
+/// The file at `path`, or `None` if there is none.
+pub(crate) fn read_light(path: &Path) -> Result<Option<LightFile>, LightFileError> {
+    let failed = |cause| LightFileError::Read {
+        path: path.to_owned(),
+        cause,
+    };
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(failed(error)),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(failed)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(corrupt("it is larger than any light file"));
+    }
+    LightFile::from_bytes(&bytes).map(Some)
+}
+
+/// How the light file of a scene stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LightStatus {
+    /// The scene has no `LightVolume` or `ReflectionProbe`.
+    NotUsed,
+    Missing,
+    /// The scene or a model changed since the bake.
+    Outdated,
+    Current,
+}
+
+/// Compares the light file next to the scene with the scene and its models.
+pub fn check_light(document: &Document) -> Result<LightStatus, LightFileError> {
+    let components = || document.entities().iter().flat_map(|e| &e.components);
+    let used = components().any(|data| {
+        matches!(
+            data.kind(),
+            ComponentKind::LightVolume | ComponentKind::ReflectionProbe
+        )
+    });
+    if !used {
+        return Ok(LightStatus::NotUsed);
+    }
+    let Some(scene) = document.path() else {
+        return Ok(LightStatus::Missing);
+    };
+    let Some(file) = read_light(&light_path(scene))? else {
+        return Ok(LightStatus::Missing);
+    };
+    let folder = scene.parent().unwrap_or(Path::new(""));
+    let mut models = HashMap::new();
+    for data in components() {
+        if let ComponentData::Model(model) = data
+            && !models.contains_key(&model.path)
+        {
+            let fingerprint = load_gltf(&folder.join(&model.path))?.fingerprint();
+            models.insert(model.path.clone(), fingerprint);
+        }
+    }
+    Ok(if file.key == light_key(document, &models) {
+        LightStatus::Current
+    } else {
+        LightStatus::Outdated
+    })
+}
+
+/// A number that changes with whatever in the scene changes its baked light, and
+/// is the same on any system. `models` has the
+/// [`fingerprint`](quilha_assets::Model::fingerprint) of each `Model.path`.
+///
+/// It is made of the values written in the scene, not of matrices, whose sines
+/// and cosines differ between systems. The camera, the fog, the shadow distance
+/// of the sun, names and ids do not count.
+pub fn light_key(document: &Document, models: &HashMap<String, u64>) -> u64 {
+    let entities = document.entities();
+    let by_id: HashMap<&str, &EntityRecord> = entities.iter().map(|e| (&*e.id, e)).collect();
+    let mut key = Key(FNV_START);
+    key.number(BAKE_VERSION.into());
+
+    // The first of each in the scene, or the default: the same light.
+    let first = |kind| entities.iter().find_map(|e| e.component(kind));
+    let Sun {
+        direction,
+        color,
+        shadow_distance: _,
+    } = match first(ComponentKind::Sun) {
+        Some(ComponentData::Sun(sun)) => sun.clone(),
+        _ => Sun::default(),
+    };
+    key.floats(&direction);
+    key.floats(&color);
+    let Sky {
+        zenith,
+        horizon,
+        ground,
+    } = match first(ComponentKind::Sky) {
+        Some(ComponentData::Sky(sky)) => sky.clone(),
+        _ => Sky::default(),
+    };
+    key.floats(&zenith);
+    key.floats(&horizon);
+    key.floats(&ground);
+
+    for entity in entities {
+        let EntityRecord {
+            id: _,
+            name: _,
+            parent: _,
+            components,
+        } = entity;
+        for data in components {
+            match data {
+                // Where things are is hashed with what is there.
+                ComponentData::Transform(Transform { .. }) => continue,
+                ComponentData::Camera(Camera { .. }) | ComponentData::Fog(Fog { .. }) => continue,
+                // Hashed above.
+                ComponentData::Sun(_) | ComponentData::Sky(_) => continue,
+                // Only counts along with a shape.
+                ComponentData::Material(_) => continue,
+                _ => {}
+            }
+            key.number(data.kind() as u64);
+            key.placement(entity, &by_id);
+            match data {
+                ComponentData::PointLight(PointLight {
+                    color,
+                    range,
+                    shadows,
+                }) => {
+                    key.floats(color);
+                    key.floats(&[*range]);
+                    key.number((*shadows).into());
+                }
+                ComponentData::SpotLight(SpotLight {
+                    color,
+                    range,
+                    shadows,
+                    inner_angle,
+                    outer_angle,
+                }) => {
+                    key.floats(color);
+                    key.floats(&[*range, *inner_angle, *outer_angle]);
+                    key.number((*shadows).into());
+                }
+                ComponentData::LightVolume(LightVolume { spacing }) => key.floats(&[*spacing]),
+                ComponentData::ReflectionProbe(ReflectionProbe { offset }) => key.floats(offset),
+                ComponentData::Shape(shape) => {
+                    key.number(match shape {
+                        Shape::Cube => 0,
+                        Shape::Sphere => 1,
+                        Shape::Plane => 2,
+                    });
+                    let Material {
+                        color,
+                        roughness,
+                        metallic,
+                        emissive,
+                        grid,
+                    } = match entity.component(ComponentKind::Material) {
+                        Some(ComponentData::Material(material)) => material.clone(),
+                        _ => Material::default(),
+                    };
+                    key.floats(&color);
+                    key.floats(&[roughness, metallic]);
+                    key.floats(&emissive);
+                    key.number(grid.into());
+                }
+                ComponentData::Model(Model { path }) => {
+                    let fingerprint = models.get(path);
+                    key.number(fingerprint.is_some().into());
+                    key.number(fingerprint.copied().unwrap_or_default());
+                }
+                _ => {}
+            }
+        }
+    }
+    key.0
+}
+
+struct Key(u64);
+
+impl Key {
+    fn number(&mut self, number: u64) {
+        self.0 = fnv(self.0, &number.to_le_bytes());
+    }
+
+    fn floats(&mut self, values: &[f32]) {
+        for value in values {
+            // Adding zero turns -0.0 into 0.0.
+            self.0 = fnv(self.0, &(value + 0.0).to_le_bytes());
+        }
+    }
+
+    /// The transforms of the entity and of its parents. Those that change
+    /// nothing are left out: writing them or not is the same.
+    fn placement(&mut self, entity: &EntityRecord, by_id: &HashMap<&str, &EntityRecord>) {
+        let mut next = Some(entity);
+        while let Some(entity) = next {
+            if let Some(ComponentData::Transform(transform)) =
+                entity.component(ComponentKind::Transform)
+                && *transform != Transform::default()
+            {
+                let Transform {
+                    position,
+                    rotation,
+                    scale,
+                } = transform;
+                self.number(1);
+                self.floats(position);
+                self.floats(rotation);
+                self.floats(scale);
+            }
+            // A document has no cycles.
+            next = entity
+                .parent
+                .as_deref()
+                .and_then(|id| by_id.get(id).copied());
+        }
+        self.number(0);
+    }
+}
+
+const FNV_START: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// FNV-1a.
+fn fnv(start: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(start, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A volume of 2 probes and, if asked, a reflection probe.
+    fn file(reflection: bool) -> LightFile {
+        let probe = BakedProbe {
+            transform: Mat4::from_scale(Vec3::splat(2.0)),
+            position: Vec3::new(1.0, 2.0, 3.0),
+            texels: (0..21840 * 6 * 4).map(|i| (i % 0x7000) as u16).collect(),
+        };
+        LightFile {
+            key: 0x0123_4567_89ab_cdef,
+            light: BakedLight {
+                volume: Some(BakedVolume {
+                    transform: Mat4::from_scale(Vec3::new(6.0, 3.0, 4.0)),
+                    counts: [2, 1, 1],
+                    irradiance: (0..2 * 64 * 4).collect(),
+                    distances: (0..2 * 256 * 2).collect(),
+                }),
+                probes: if reflection { vec![probe] } else { Vec::new() },
+            },
+        }
+    }
+
+    /// Rewrites the checksum, to reach what is checked after it.
+    fn sealed(mut bytes: Vec<u8>) -> Vec<u8> {
+        let checksum = fnv(FNV_START, &bytes[HEADER..]);
+        bytes[24..HEADER].copy_from_slice(&checksum.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn light_goes_and_comes_back() {
+        let empty = LightFile {
+            key: 7,
+            light: BakedLight::default(),
+        };
+        for file in [file(true), file(false), empty] {
+            assert_eq!(LightFile::from_bytes(&file.to_bytes()).unwrap(), file);
+        }
+    }
+
+    #[test]
+    fn every_cut_and_changed_byte_is_an_error() {
+        let file = file(false);
+        let bytes = file.to_bytes();
+        for length in 0..bytes.len() {
+            assert!(LightFile::from_bytes(&bytes[..length]).is_err(), "{length}");
+        }
+        let longer = [&bytes[..], &[0]].concat();
+        assert!(LightFile::from_bytes(&longer).is_err());
+        for at in 0..bytes.len() {
+            let mut changed = bytes.clone();
+            changed[at] ^= 1;
+            let result = LightFile::from_bytes(&changed);
+            // A changed key reads as the light of another scene.
+            if (16..24).contains(&at) {
+                assert_ne!(result.unwrap().key, file.key);
+            } else {
+                assert!(result.is_err(), "byte {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_the_checksum_lets_through_is_still_checked() {
+        let bytes = file(false).to_bytes();
+        let with = |at: usize, value: u32| {
+            let mut changed = bytes.clone();
+            changed[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            LightFile::from_bytes(&sealed(changed))
+        };
+        // Counts that would take far more memory than there is.
+        for value in [u32::MAX, 8193, 0, 3] {
+            assert!(with(HEADER, value).is_err(), "{value}");
+        }
+        assert!(with(bytes.len() - 4, u32::MAX).is_err(), "probes");
+        assert!(with(bytes.len() - 4, 1).is_err(), "missing probe");
+        // The first half of the irradiance, not a number.
+        assert!(with(HEADER + 12 + 64, 0x7C00).is_err());
+        assert!(matches!(with(8, 2), Err(LightFileError::Version(2))));
+        assert!(matches!(
+            LightFile::from_bytes(b"(version: 1)"),
+            Err(LightFileError::NotALightFile)
+        ));
+    }
+
+    #[test]
+    fn the_light_is_next_to_the_scene() {
+        assert_eq!(
+            light_path(Path::new("demos/room.ron")),
+            Path::new("demos/room.light")
+        );
+    }
+
+    const SCENE: &str = r#"(version: 1, entities: [
+        (id: "camera", name: "Camera", components: [Camera()]),
+        (id: "sun", name: "Sun", components: [Sun()]),
+        (id: "room", name: "Room", components: [Transform(position: (1.0, 0.0, 0.0))]),
+        (id: "wall", name: "Wall", parent: "room", components: [Shape(Cube)]),
+        (id: "boat", name: "Boat", components: [Model(path: "boat.glb")]),
+        (id: "lamp", name: "Lamp", components: [PointLight()]),
+        (id: "volume", name: "Volume", components: [LightVolume()]),
+    ])"#;
+
+    fn key_of(text: &str, fingerprint: u64) -> u64 {
+        let document = Document::from_ron(text, Path::new("test.ron")).unwrap();
+        light_key(
+            &document,
+            &HashMap::from([("boat.glb".to_owned(), fingerprint)]),
+        )
+    }
+
+    #[test]
+    fn the_key_follows_only_what_changes_the_light() {
+        let key = key_of(SCENE, 1);
+        let changed = |from: &str, to: &str| {
+            assert!(SCENE.contains(from), "{from}");
+            key_of(&SCENE.replace(from, to), 1) != key
+        };
+        let same = [
+            (
+                "Camera()",
+                "Camera(fov_y: 30.0), Transform(position: (0.0, 5.0, 0.0))",
+            ),
+            ("Sun()", "Sun(shadow_distance: 5.0)"),
+            ("[Sun()]", "[]"),
+            ("Sun()", "Sun(), Fog(density: 0.5)"),
+            (r#"name: "Wall""#, r#"name: "North wall""#),
+            (r#"id: "lamp""#, r#"id: "bulb""#),
+            ("Shape(Cube)", "Transform(), Shape(Cube), Material()"),
+            ("position: (1.0, 0.0, 0.0)", "position: (1.0, -0.0, 0.0)"),
+        ];
+        for (from, to) in same {
+            assert!(!changed(from, to), "{from} -> {to}");
+        }
+        let different = [
+            ("Sun()", "Sun(color: (1.0, 1.0, 1.0))"),
+            ("Sun()", "Sun(), Sky(ground: (1.0, 1.0, 1.0))"),
+            ("position: (1.0, 0.0, 0.0)", "position: (2.0, 0.0, 0.0)"),
+            (r#"parent: "room", "#, ""),
+            ("Shape(Cube)", "Shape(Sphere)"),
+            ("Shape(Cube)", "Shape(Cube), Material(roughness: 0.1)"),
+            ("PointLight()", "PointLight(shadows: true)"),
+            ("PointLight()", "SpotLight()"),
+            ("LightVolume()", "LightVolume(spacing: 0.5)"),
+            ("LightVolume()", "LightVolume(), ReflectionProbe()"),
+        ];
+        for (from, to) in different {
+            assert!(changed(from, to), "{from} -> {to}");
+        }
+        assert_ne!(key_of(SCENE, 2), key, "model");
+    }
+
+    #[test]
+    fn the_status_tells_how_the_file_stands() {
+        let folder = std::env::temp_dir().join(format!("quilha-light-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let scene = folder.join("room.ron");
+        let text = SCENE.replace(
+            r#"(id: "boat", name: "Boat", components: [Model(path: "boat.glb")]),"#,
+            "",
+        );
+        std::fs::write(&scene, &text).unwrap();
+        let document = Document::open(&scene).unwrap();
+        let status = || check_light(&document);
+        let missing = status().unwrap();
+
+        let mut file = file(false);
+        std::fs::write(light_path(&scene), file.to_bytes()).unwrap();
+        let outdated = status().unwrap();
+        file.key = light_key(&document, &HashMap::new());
+        std::fs::write(light_path(&scene), file.to_bytes()).unwrap();
+        let current = status().unwrap();
+        std::fs::write(light_path(&scene), "broken").unwrap();
+        let broken = status();
+        std::fs::remove_dir_all(&folder).unwrap();
+
+        assert_eq!(missing, LightStatus::Missing);
+        assert_eq!(outdated, LightStatus::Outdated);
+        assert_eq!(current, LightStatus::Current);
+        assert!(matches!(broken, Err(LightFileError::NotALightFile)));
+        assert_eq!(check_light(&Document::new()).unwrap(), LightStatus::NotUsed);
+    }
+}
