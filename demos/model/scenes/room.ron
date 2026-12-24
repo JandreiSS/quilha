@@ -1,0 +1,333 @@
+(
+    version: 1,
+    entities: [
+        (
+            id: "camera",
+            name: "Camera",
+            components: [
+                Transform(
+                    position: (2.6, 1.45, 2.2),
+                    rotation: (-7.0, 45.5, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Camera(
+                    fov_y: 52.0,
+                    near: 0.05,
+                    exposure: 0.6,
+                    bloom: 0.05,
+                ),
+            ],
+        ),
+        (
+            id: "sun",
+            name: "Afternoon sun",
+            components: [
+                Sun(
+                    direction: (0.85, -0.6, 0.3),
+                    color: (16.0, 13.6, 10.4),
+                    shadow_distance: 20.0,
+                ),
+            ],
+        ),
+        (
+            id: "sky",
+            name: "Clear sky",
+            components: [
+                Sky(
+                    zenith: (0.5, 0.95, 1.9),
+                    horizon: (1.9, 2.2, 2.5),
+                    ground: (0.45, 0.42, 0.35),
+                ),
+            ],
+        ),
+        (
+            id: "fog",
+            name: "Dust in the air",
+            components: [
+                Fog(
+                    color: (0.9, 0.9, 0.9),
+                    density: 0.02,
+                    anisotropy: 0.6,
+                ),
+            ],
+        ),
+        (
+            id: "light-volume",
+            name: "Baked light",
+            components: [
+                Transform(
+                    position: (0.0, 1.4, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (6.0, 2.8, 5.0),
+                ),
+                LightVolume(
+                    spacing: 0.5,
+                ),
+            ],
+        ),
+        (
+            id: "reflections",
+            name: "Reflections of the room",
+            components: [
+                Transform(
+                    position: (0.0, 1.4, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (6.0, 2.8, 5.0),
+                ),
+                ReflectionProbe(
+                    offset: (0.4, -0.1, 0.5),
+                ),
+            ],
+        ),
+        (
+            id: "garden",
+            name: "Garden",
+            components: [
+                Transform(
+                    position: (0.0, -0.6, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (200.0, 1.0, 200.0),
+                ),
+                Shape(Plane),
+                Material(
+                    color: (0.16, 0.2, 0.09),
+                    roughness: 1.0,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "floor",
+            name: "Oak floor",
+            components: [
+                Transform(
+                    position: (0.0, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/room/floor.glb",
+                ),
+            ],
+        ),
+        (
+            id: "walls",
+            name: "Walls and ceiling",
+            components: [
+                Transform(
+                    position: (0.0, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/room/walls.glb",
+                ),
+            ],
+        ),
+        (
+            id: "window",
+            name: "Window",
+            components: [
+                Transform(
+                    position: (-3.0, 1.625, -0.45),
+                    rotation: (0.0, 90.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/room/window.glb",
+                ),
+            ],
+        ),
+        (
+            id: "curtain-left",
+            name: "Left curtain",
+            components: [
+                Transform(
+                    position: (-2.9, 2.56, 0.8),
+                    rotation: (0.0, 90.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/room/curtain.glb",
+                ),
+            ],
+        ),
+        (
+            id: "curtain-right",
+            name: "Right curtain",
+            components: [
+                Transform(
+                    position: (-2.9, 2.56, -1.7),
+                    rotation: (0.0, 90.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/room/curtain.glb",
+                ),
+            ],
+        ),
+        (
+            id: "curtain-rod",
+            name: "Curtain rod",
+            components: [
+                Transform(
+                    position: (-2.9, 2.57, -0.45),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.022, 0.022, 3.2),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.8, 0.6, 0.3),
+                    roughness: 0.3,
+                    metallic: 1.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "rug",
+            name: "Rug",
+            components: [
+                Transform(
+                    position: (-0.6, 0.0, -0.3),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/room/rug.glb",
+                ),
+            ],
+        ),
+        (
+            id: "table",
+            name: "Coffee table",
+            components: [
+                Transform(
+                    position: (-0.6, 0.02, -0.25),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/room/table.glb",
+                ),
+            ],
+        ),
+        (
+            id: "armchair-window",
+            name: "Armchair by the window",
+            components: [
+                Transform(
+                    position: (-1.95, 0.02, 0.6),
+                    rotation: (0.0, 119.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/room/armchair.glb",
+                ),
+            ],
+        ),
+        (
+            id: "armchair-lamp",
+            name: "Armchair by the lamp",
+            components: [
+                Transform(
+                    position: (0.75, 0.02, -1.1),
+                    rotation: (0.0, -58.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/room/armchair.glb",
+                ),
+            ],
+        ),
+        (
+            id: "sideboard",
+            name: "Sideboard",
+            components: [
+                Transform(
+                    position: (-1.25, 0.0, -2.27),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/room/sideboard.glb",
+                ),
+            ],
+        ),
+        (
+            id: "painting",
+            name: "Painting",
+            components: [
+                Transform(
+                    position: (-1.25, 1.55, -2.5),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/room/painting.glb",
+                ),
+            ],
+        ),
+        (
+            id: "bookcase",
+            name: "Bookcase",
+            components: [
+                Transform(
+                    position: (1.75, 0.0, -2.33),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/room/bookcase.glb",
+                ),
+            ],
+        ),
+        (
+            id: "plant",
+            name: "Potted plant",
+            components: [
+                Transform(
+                    position: (-2.52, 0.0, -2.02),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/room/plant.glb",
+                ),
+            ],
+        ),
+        (
+            id: "lamp",
+            name: "Floor lamp",
+            components: [
+                Transform(
+                    position: (0.35, 0.0, -2.12),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/room/lamp.glb",
+                ),
+            ],
+        ),
+        (
+            id: "lamp-light",
+            name: "Light of the floor lamp",
+            components: [
+                Transform(
+                    position: (0.35, 1.5, -2.12),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                PointLight(
+                    color: (3.4, 1.9, 0.85),
+                    range: 7.0,
+                    shadows: true,
+                ),
+            ],
+        ),
+    ],
+)
