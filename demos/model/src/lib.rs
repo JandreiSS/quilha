@@ -9,7 +9,7 @@ use quilha_engine::glam::{Mat4, Vec3};
 use quilha_engine::render::{
     Camera, Gpu, Material, Object, Projection, Renderer, Scene, Shape, Sun, View,
 };
-use quilha_engine::{App, EngineError, FlyCamera, Input, upload_model};
+use quilha_engine::{App, EngineError, FlyCamera, Input, rest_poses, upload_model};
 
 /// Made by `cargo run -p demo-model --example make_boat`.
 const BOAT: &[u8] = include_bytes!("../assets/boat.glb");
@@ -118,6 +118,7 @@ impl App for ModelDemo {
 
     fn load(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<(), EngineError> {
         self.scene.meshes = upload_model(&self.model, gpu, renderer)?;
+        self.scene.poses = rest_poses(&self.model);
         Ok(())
     }
 

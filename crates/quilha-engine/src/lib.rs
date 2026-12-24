@@ -19,6 +19,7 @@ pub mod scene;
 mod script;
 mod window;
 
+pub use animation::rest_poses;
 pub use app::{App, CursorMode, WindowMode};
 pub use audio::{Audio, Play, Sound, SoundData, Voice};
 pub use bake::bake;

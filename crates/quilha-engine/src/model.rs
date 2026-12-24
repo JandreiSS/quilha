@@ -4,11 +4,13 @@
 use quilha_assets::Model;
 use quilha_render::{
     ColorSpace, Filter, Gpu, MaterialData, MeshData, MeshInstance, RenderError, Renderer, Sampling,
-    TextureData, TextureHandle, Vertex, Wrap,
+    TextureData, TextureHandle, Vertex, VertexJoints, Wrap,
 };
 
 /// Sends `model` to the GPU and returns what to put in
-/// [`Scene::meshes`](quilha_render::Scene::meshes).
+/// [`Scene::meshes`](quilha_render::Scene::meshes). Those that bend expect
+/// [`Scene::poses`](quilha_render::Scene::poses) to have a pose for each skin of
+/// the model, in the same order, such as [`rest_poses`](crate::rest_poses).
 pub fn upload_model(
     model: &Model,
     gpu: &Gpu,
@@ -28,7 +30,19 @@ pub fn upload_model(
             })
             .collect();
         let indices = primitive.indices.clone();
-        meshes.push(renderer.add_mesh(gpu, &MeshData { vertices, indices })?);
+        let data = MeshData { vertices, indices };
+        meshes.push(if primitive.influences.is_empty() {
+            renderer.add_mesh(gpu, &data)?
+        } else {
+            let influences = primitive.influences.iter();
+            let joints: Vec<_> = influences
+                .map(|influence| VertexJoints {
+                    joints: influence.joints,
+                    weights: influence.weights,
+                })
+                .collect();
+            renderer.add_skinned_mesh(gpu, &data, &joints)?
+        });
     }
 
     // The same image can hold colors for one material and data for another, so
@@ -92,7 +106,7 @@ pub fn upload_model(
             material: materials[instance.material],
             transform: instance.transform,
             key: 0,
-            pose: None,
+            pose: instance.skin,
         })
         .collect())
 }
