@@ -12,6 +12,10 @@ use image::{ImageFormat, Rgba, RgbaImage};
 use quilha_engine::glam::{Vec2, Vec3};
 use serde_json::{Value, json};
 
+pub mod rig;
+pub mod shapes;
+pub mod textures;
+
 #[derive(Default)]
 pub struct Surface {
     pub positions: Vec<Vec3>,
@@ -131,6 +135,8 @@ pub struct Glb {
     images: Vec<Value>,
     materials: Vec<Value>,
     meshes: Vec<Value>,
+    skins: Vec<Value>,
+    animations: Vec<Value>,
 }
 
 impl Glb {
@@ -218,7 +224,7 @@ impl Glb {
         let textures: Vec<_> = (0..self.images.len())
             .map(|image| json!({ "source": image, "sampler": 0 }))
             .collect();
-        let document = json!({
+        let mut document = json!({
             "asset": { "version": "2.0", "generator": generator },
             "scene": 0,
             "scenes": [{ "nodes": [0] }],
@@ -232,6 +238,12 @@ impl Glb {
             "bufferViews": self.views,
             "buffers": [{ "byteLength": self.data.len() }],
         });
+        // glTF does not allow empty lists.
+        for (name, list) in [("skins", self.skins), ("animations", self.animations)] {
+            if !list.is_empty() {
+                document[name] = list.into();
+            }
+        }
         let mut text = serde_json::to_vec(&document)?;
         text.resize(text.len().next_multiple_of(4), b' ');
 

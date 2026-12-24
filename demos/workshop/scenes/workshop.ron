@@ -1,0 +1,796 @@
+(
+    version: 1,
+    entities: [
+        (
+            id: "player",
+            name: "Player",
+            components: [
+                Transform(
+                    position: (1.8, 0.0, 2.2),
+                    rotation: (0.0, 35.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Walker(
+                    height: 1.8,
+                    radius: 0.3,
+                    speed: 3.0,
+                    run: 1.7,
+                    jump: 0.9,
+                    step: 0.3,
+                    slope: 45.0,
+                ),
+            ],
+        ),
+        (
+            id: "player-camera",
+            name: "Eyes of the player",
+            parent: "player",
+            components: [
+                Transform(
+                    position: (0.0, 1.65, 0.0),
+                    rotation: (-6.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Camera(
+                    fov_y: 62.0,
+                    near: 0.05,
+                    exposure: 1.0,
+                    bloom: 0.05,
+                ),
+            ],
+        ),
+        (
+            id: "sun",
+            name: "Afternoon sun",
+            components: [
+                Sun(
+                    direction: (0.85, -0.6, 0.3),
+                    color: (16.0, 13.6, 10.4),
+                    shadow_distance: 20.0,
+                ),
+            ],
+        ),
+        (
+            id: "sky",
+            name: "Clear sky",
+            components: [
+                Sky(
+                    zenith: (0.5, 0.95, 1.9),
+                    horizon: (1.9, 2.2, 2.5),
+                    ground: (0.45, 0.42, 0.35),
+                ),
+            ],
+        ),
+        (
+            id: "fog",
+            name: "Dust in the air",
+            components: [
+                Fog(
+                    color: (0.9, 0.9, 0.9),
+                    density: 0.02,
+                    anisotropy: 0.6,
+                ),
+            ],
+        ),
+        (
+            id: "light-volume",
+            name: "Baked light",
+            components: [
+                Transform(
+                    position: (1.65, 1.5, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (10.3, 3.0, 6.0),
+                ),
+                LightVolume(
+                    spacing: 0.6,
+                ),
+            ],
+        ),
+        (
+            id: "reflections-workshop",
+            name: "Reflections of the workshop",
+            components: [
+                Transform(
+                    position: (0.0, 1.5, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (7.0, 3.0, 6.0),
+                ),
+                ReflectionProbe(
+                    offset: (0.7, 0.1, -0.6),
+                ),
+            ],
+        ),
+        (
+            id: "reflections-store",
+            name: "Reflections of the storeroom",
+            components: [
+                Transform(
+                    position: (5.3, 1.5, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (3.0, 3.0, 6.0),
+                ),
+                ReflectionProbe(
+                    offset: (-0.4, 0.1, 0.4),
+                ),
+            ],
+        ),
+        (
+            id: "yard",
+            name: "Yard",
+            components: [
+                Transform(
+                    position: (0.0, -0.6, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (200.0, 1.0, 200.0),
+                ),
+                Shape(Plane),
+                Material(
+                    color: (0.16, 0.2, 0.09),
+                    roughness: 1.0,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "shell",
+            name: "Floor, walls and platform",
+            components: [
+                Transform(
+                    position: (0.0, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/shell.glb",
+                ),
+                MeshCollider(
+                    friction: 0.8,
+                ),
+            ],
+        ),
+        (
+            id: "details",
+            name: "Trim, switch and clock",
+            components: [
+                Transform(
+                    position: (0.0, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/details.glb",
+                ),
+            ],
+        ),
+        (
+            id: "window",
+            name: "Window",
+            components: [
+                Transform(
+                    position: (-3.5, 1.6, -1.4),
+                    rotation: (0.0, 90.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/window.glb",
+                ),
+                BoxCollider(
+                    size: (1.6, 1.4, 0.2),
+                    offset: (0.0, 0.0, -0.15),
+                    friction: 0.6,
+                    mass: 10.0,
+                    sensor: false,
+                ),
+            ],
+        ),
+        (
+            id: "door",
+            name: "Door to the storeroom",
+            components: [
+                Transform(
+                    position: (3.65, 0.0, -1.42),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/door.glb",
+                ),
+                Body(Kinematic),
+                BoxCollider(
+                    size: (0.045, 2.08, 0.9),
+                    offset: (0.0, 1.05, 0.45),
+                    friction: 0.2,
+                    mass: 10.0,
+                    sensor: false,
+                ),
+            ],
+        ),
+        (
+            id: "bench",
+            name: "Workbench",
+            components: [
+                Transform(
+                    position: (-0.4, 0.0, -2.675),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/bench.glb",
+                ),
+                BoxCollider(
+                    size: (2.2, 0.85, 0.65),
+                    offset: (0.0, 0.425, 0.0),
+                    friction: 0.6,
+                    mass: 10.0,
+                    sensor: false,
+                ),
+            ],
+        ),
+        (
+            id: "bench-vise",
+            name: "Vise",
+            parent: "bench",
+            components: [
+                Transform(
+                    position: (-0.72, 0.765, 0.4),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                BoxCollider(
+                    size: (0.22, 0.14, 0.18),
+                    offset: (0.0, 0.0, 0.0),
+                    friction: 0.6,
+                    mass: 10.0,
+                    sensor: false,
+                ),
+            ],
+        ),
+        (
+            id: "bench-tools",
+            name: "Tools on the wall",
+            parent: "bench",
+            components: [
+                Transform(
+                    position: (0.0, 1.55, -0.29),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                BoxCollider(
+                    size: (2.04, 0.86, 0.07),
+                    offset: (0.0, 0.0, 0.0),
+                    friction: 0.6,
+                    mass: 10.0,
+                    sensor: false,
+                ),
+            ],
+        ),
+        (
+            id: "shelf",
+            name: "Shelves of the storeroom",
+            components: [
+                Transform(
+                    position: (6.55, 0.0, -0.9),
+                    rotation: (0.0, -90.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/shelf.glb",
+                ),
+                BoxCollider(
+                    size: (1.8, 2.02, 0.45),
+                    offset: (0.0, 1.01, 0.0),
+                    friction: 0.6,
+                    mass: 10.0,
+                    sensor: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-bench",
+            name: "Lamp above the bench",
+            components: [
+                Transform(
+                    position: (-0.4, 2.303, -2.1),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/lamp.glb",
+                ),
+                BoxCollider(
+                    size: (0.4, 0.2, 0.4),
+                    offset: (0.0, 0.1, 0.0),
+                    friction: 0.6,
+                    mass: 10.0,
+                    sensor: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-bench-bulb",
+            name: "Bulb",
+            parent: "lamp-bench",
+            components: [
+                Transform(
+                    position: (0.0, 0.055, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.06, 0.06, 0.06),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.9, 0.9, 0.9),
+                    roughness: 0.3,
+                    metallic: 0.0,
+                    emissive: (9.0, 6.2, 3.6),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-bench-light",
+            name: "Light of the lamp",
+            parent: "lamp-bench",
+            components: [
+                Transform(
+                    position: (0.0, 0.015, 0.0),
+                    rotation: (-90.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                SpotLight(
+                    color: (5.6, 4.1, 2.7),
+                    range: 8.0,
+                    shadows: true,
+                    inner_angle: 42.0,
+                    outer_angle: 74.0,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-figure",
+            name: "Lamp by the figure",
+            components: [
+                Transform(
+                    position: (2.0, 2.303, -1.3),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/lamp.glb",
+                ),
+                BoxCollider(
+                    size: (0.4, 0.2, 0.4),
+                    offset: (0.0, 0.1, 0.0),
+                    friction: 0.6,
+                    mass: 10.0,
+                    sensor: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-figure-bulb",
+            name: "Bulb",
+            parent: "lamp-figure",
+            components: [
+                Transform(
+                    position: (0.0, 0.055, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.06, 0.06, 0.06),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.9, 0.9, 0.9),
+                    roughness: 0.3,
+                    metallic: 0.0,
+                    emissive: (9.0, 6.2, 3.6),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-figure-light",
+            name: "Light of the lamp",
+            parent: "lamp-figure",
+            components: [
+                Transform(
+                    position: (0.0, 0.015, 0.0),
+                    rotation: (-90.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                SpotLight(
+                    color: (5.6, 4.1, 2.7),
+                    range: 8.0,
+                    shadows: true,
+                    inner_angle: 42.0,
+                    outer_angle: 74.0,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-ramp",
+            name: "Lamp above the ramp",
+            components: [
+                Transform(
+                    position: (-2.6, 2.303, 1.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/lamp.glb",
+                ),
+                BoxCollider(
+                    size: (0.4, 0.2, 0.4),
+                    offset: (0.0, 0.1, 0.0),
+                    friction: 0.6,
+                    mass: 10.0,
+                    sensor: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-ramp-bulb",
+            name: "Bulb",
+            parent: "lamp-ramp",
+            components: [
+                Transform(
+                    position: (0.0, 0.055, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.06, 0.06, 0.06),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.9, 0.9, 0.9),
+                    roughness: 0.3,
+                    metallic: 0.0,
+                    emissive: (9.0, 6.2, 3.6),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-ramp-light",
+            name: "Light of the lamp",
+            parent: "lamp-ramp",
+            components: [
+                Transform(
+                    position: (0.0, 0.015, 0.0),
+                    rotation: (-90.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                SpotLight(
+                    color: (5.6, 4.1, 2.7),
+                    range: 8.0,
+                    shadows: true,
+                    inner_angle: 42.0,
+                    outer_angle: 74.0,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-store",
+            name: "Lamp of the storeroom",
+            components: [
+                Transform(
+                    position: (5.3, 2.303, -0.3),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/lamp.glb",
+                ),
+                BoxCollider(
+                    size: (0.4, 0.2, 0.4),
+                    offset: (0.0, 0.1, 0.0),
+                    friction: 0.6,
+                    mass: 10.0,
+                    sensor: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-store-bulb",
+            name: "Bulb",
+            parent: "lamp-store",
+            components: [
+                Transform(
+                    position: (0.0, 0.055, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.06, 0.06, 0.06),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.9, 0.9, 0.9),
+                    roughness: 0.3,
+                    metallic: 0.0,
+                    emissive: (9.0, 6.2, 3.6),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-store-light",
+            name: "Light of the lamp",
+            parent: "lamp-store",
+            components: [
+                Transform(
+                    position: (0.0, 0.015, 0.0),
+                    rotation: (-90.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                SpotLight(
+                    color: (7.2, 5.5, 3.9),
+                    range: 8.0,
+                    shadows: true,
+                    inner_angle: 42.0,
+                    outer_angle: 74.0,
+                ),
+            ],
+        ),
+        (
+            id: "figure",
+            name: "Dressmaker\'s figure",
+            components: [
+                Transform(
+                    position: (2.2, 0.15, -2.2),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/figure.glb",
+                ),
+                BoxCollider(
+                    size: (0.5, 1.78, 0.36),
+                    offset: (0.0, 0.89, 0.0),
+                    friction: 0.6,
+                    mass: 10.0,
+                    sensor: false,
+                ),
+                Animation(
+                    clip: "idle",
+                    speed: 1.0,
+                    fade: 0.4,
+                    repeat: true,
+                ),
+            ],
+        ),
+        (
+            id: "figure-area",
+            name: "In front of the figure",
+            components: [
+                Transform(
+                    position: (2.2, 1.0, -1.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                BoxCollider(
+                    size: (2.2, 2.0, 2.0),
+                    offset: (0.0, 0.0, 0.0),
+                    friction: 0.6,
+                    mass: 10.0,
+                    sensor: true,
+                ),
+            ],
+        ),
+        (
+            id: "crate-1",
+            name: "Crate 1",
+            components: [
+                Transform(
+                    position: (-0.45, 0.2255, 0.15),
+                    rotation: (0.0, 12.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/crate.glb",
+                ),
+                Body(Dynamic),
+                BoxCollider(
+                    size: (0.45, 0.45, 0.45),
+                    offset: (0.0, 0.0, 0.0),
+                    friction: 0.6,
+                    mass: 12.0,
+                    sensor: false,
+                ),
+            ],
+        ),
+        (
+            id: "crate-2",
+            name: "Crate 2",
+            components: [
+                Transform(
+                    position: (0.14, 0.2255, 0.45),
+                    rotation: (0.0, -8.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/crate.glb",
+                ),
+                Body(Dynamic),
+                BoxCollider(
+                    size: (0.45, 0.45, 0.45),
+                    offset: (0.0, 0.0, 0.0),
+                    friction: 0.6,
+                    mass: 12.0,
+                    sensor: false,
+                ),
+            ],
+        ),
+        (
+            id: "crate-3",
+            name: "Crate 3",
+            components: [
+                Transform(
+                    position: (-0.43, 0.6765, 0.17),
+                    rotation: (0.0, 31.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/crate.glb",
+                ),
+                Body(Dynamic),
+                BoxCollider(
+                    size: (0.45, 0.45, 0.45),
+                    offset: (0.0, 0.0, 0.0),
+                    friction: 0.6,
+                    mass: 12.0,
+                    sensor: false,
+                ),
+            ],
+        ),
+        (
+            id: "crate-4",
+            name: "Crate 4",
+            components: [
+                Transform(
+                    position: (0.42, 0.2255, -0.3),
+                    rotation: (0.0, 38.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/crate.glb",
+                ),
+                Body(Dynamic),
+                BoxCollider(
+                    size: (0.45, 0.45, 0.45),
+                    offset: (0.0, 0.0, 0.0),
+                    friction: 0.6,
+                    mass: 12.0,
+                    sensor: false,
+                ),
+            ],
+        ),
+        (
+            id: "crate-5",
+            name: "Crate 5",
+            components: [
+                Transform(
+                    position: (4.75, 0.2255, 1.7),
+                    rotation: (0.0, -14.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/crate.glb",
+                ),
+                Body(Dynamic),
+                BoxCollider(
+                    size: (0.45, 0.45, 0.45),
+                    offset: (0.0, 0.0, 0.0),
+                    friction: 0.6,
+                    mass: 12.0,
+                    sensor: false,
+                ),
+            ],
+        ),
+        (
+            id: "crate-6",
+            name: "Crate 6",
+            components: [
+                Transform(
+                    position: (5.45, 0.2255, 2.2),
+                    rotation: (0.0, 24.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/crate.glb",
+                ),
+                Body(Dynamic),
+                BoxCollider(
+                    size: (0.45, 0.45, 0.45),
+                    offset: (0.0, 0.0, 0.0),
+                    friction: 0.6,
+                    mass: 12.0,
+                    sensor: false,
+                ),
+            ],
+        ),
+        (
+            id: "ball",
+            name: "Exercise ball",
+            components: [
+                Transform(
+                    position: (-2.9, 0.7755, 2.2),
+                    rotation: (20.0, 40.0, 75.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/ball.glb",
+                ),
+                Body(Dynamic),
+                BallCollider(
+                    radius: 0.175,
+                    offset: (0.0, 0.0, 0.0),
+                    friction: 0.8,
+                    mass: 3.0,
+                    sensor: false,
+                ),
+            ],
+        ),
+        (
+            id: "can-1",
+            name: "Can of paint",
+            components: [
+                Transform(
+                    position: (0.12, 0.9205, -2.62),
+                    rotation: (0.0, 30.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/can.glb",
+                ),
+                Body(Dynamic),
+                BoxCollider(
+                    size: (0.11, 0.14, 0.11),
+                    offset: (0.0, 0.0, 0.0),
+                    friction: 0.6,
+                    mass: 1.0,
+                    sensor: false,
+                ),
+            ],
+        ),
+        (
+            id: "can-2",
+            name: "Another can of paint",
+            components: [
+                Transform(
+                    position: (0.28, 0.9205, -2.54),
+                    rotation: (0.0, 200.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/can.glb",
+                ),
+                Body(Dynamic),
+                BoxCollider(
+                    size: (0.11, 0.14, 0.11),
+                    offset: (0.0, 0.0, 0.0),
+                    friction: 0.6,
+                    mass: 0.5,
+                    sensor: false,
+                ),
+            ],
+        ),
+        (
+            id: "toolbox",
+            name: "Toolbox",
+            components: [
+                Transform(
+                    position: (0.5, 0.9505, -2.68),
+                    rotation: (0.0, -14.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/toolbox.glb",
+                ),
+                Body(Dynamic),
+                BoxCollider(
+                    size: (0.28, 0.2, 0.16),
+                    offset: (0.0, 0.0, 0.0),
+                    friction: 0.6,
+                    mass: 2.0,
+                    sensor: false,
+                ),
+            ],
+        ),
+    ],
+)
