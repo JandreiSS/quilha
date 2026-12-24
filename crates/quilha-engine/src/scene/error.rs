@@ -137,6 +137,12 @@ pub enum Problem {
     WalkerWithBody,
     #[error("a Walker stands upright. Set the first and third values of Transform.rotation to 0")]
     TiltedWalker,
+    #[error(
+        "Walker.height is {height}, less than twice its radius of {radius}. Use a height of at \
+         least {}, or a smaller radius",
+        2.0 * radius
+    )]
+    ShortWalker { height: f32, radius: f32 },
     #[error("a camera cannot have roll. Set the third value of Transform.rotation to 0")]
     CameraRoll,
     #[error(

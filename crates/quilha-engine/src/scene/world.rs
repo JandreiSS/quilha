@@ -15,7 +15,7 @@ use quilha_render as render;
 
 use super::{
     Camera, Document, EntityRecord, Fog, LightVolume, Material, Model, Models, PointLight, Problem,
-    ReflectionProbe, SceneError, SceneErrors, Shape, Sky, SpotLight, Sun, Transform,
+    ReflectionProbe, SceneError, SceneErrors, Shape, Sky, SpotLight, Sun, Transform, Walker,
 };
 
 /// The id the entity has in its scene.
@@ -53,9 +53,32 @@ pub fn spawn(world: &mut World, entities: &[EntityRecord]) -> HashMap<String, En
     ids
 }
 
-/// Every entity reachable from a root with its local-to-world matrix, parents
-/// before children and siblings in order.
-fn walk(world: &mut World) -> Vec<(Entity, Mat4)> {
+/// Where a thing that physics or the game moves was before the last step, for
+/// [`extract`] to draw it in between. [`Physics`](crate::Physics) adds it.
+#[derive(Component, Clone, Debug, PartialEq)]
+pub(crate) struct Motion {
+    pub before: Transform,
+}
+
+/// Starts a step: from now on, what moves is drawn from where it is.
+#[cfg_attr(not(test), expect(dead_code, reason = "the game loop calls it"))]
+pub(crate) fn remember_places(world: &mut World) {
+    let mut moving = world.query::<(&Transform, &mut Motion)>();
+    for (transform, mut motion) in moving.iter_mut(world) {
+        if motion.before != *transform {
+            motion.before = transform.clone();
+        }
+    }
+}
+
+/// Visits every entity reachable from a root, parents before children and
+/// siblings in order. What `visit` returns for an entity is given to its
+/// children; roots get `start`.
+pub(crate) fn descend<S: Clone>(
+    world: &mut World,
+    start: S,
+    mut visit: impl FnMut(&World, Entity, &S) -> S,
+) {
     let mut roots = world.query_filtered::<Entity, Without<ChildOf>>();
     let mut roots: Vec<Entity> = roots.iter(world).collect();
     // Queries group entities by their components, so without this, adding one
@@ -64,19 +87,50 @@ fn walk(world: &mut World) -> Vec<(Entity, Mat4)> {
     let mut stack: Vec<_> = roots
         .into_iter()
         .rev()
-        .map(|root| (root, Mat4::IDENTITY))
+        .map(|root| (root, start.clone()))
         .collect();
-    let mut placed = Vec::with_capacity(stack.len());
-    while let Some((entity, parent)) = stack.pop() {
-        let matrix = world
-            .get::<Transform>(entity)
-            .map_or(parent, |local| parent * local.matrix());
+    while let Some((entity, above)) = stack.pop() {
+        let own = visit(world, entity, &above);
         if let Some(children) = world.get::<Children>(entity) {
-            stack.extend(children.iter().rev().map(|&child| (child, matrix)));
+            stack.extend(children.iter().rev().map(|&child| (child, own.clone())));
         }
-        placed.push((entity, matrix));
     }
+}
+
+/// Every entity reachable from a root with its local-to-world matrix, in the
+/// order of [`descend`]. `alpha` as in [`extract`].
+fn walk(world: &mut World, alpha: f32) -> Vec<(Entity, Mat4)> {
+    let mut placed = Vec::new();
+    descend(world, Mat4::IDENTITY, |world, entity, above| {
+        let local = local_matrix(world, entity, alpha);
+        let matrix = local.map_or(*above, |local| *above * local);
+        placed.push((entity, matrix));
+        matrix
+    });
     placed
+}
+
+/// Local to parent, `alpha` of the way from the previous step to the last one.
+fn local_matrix(world: &World, entity: Entity, alpha: f32) -> Option<Mat4> {
+    let now = world.get::<Transform>(entity)?;
+    let motion = world.get::<Motion>(entity);
+    let Some(Motion { before }) = motion.filter(|motion| alpha < 1.0 && motion.before != *now)
+    else {
+        // The same bits as without `Motion`.
+        return Some(now.matrix());
+    };
+    let position = Vec3::from_array(before.position).lerp(Vec3::from_array(now.position), alpha);
+    let orientation = if world.get::<Walker>(entity).is_some() {
+        // Looking around has no delay.
+        now.orientation()
+    } else {
+        before.orientation().slerp(now.orientation(), alpha)
+    };
+    Some(Mat4::from_scale_rotation_translation(
+        Vec3::from_array(now.scale),
+        orientation,
+        position,
+    ))
 }
 
 /// The first camera in the hierarchy, or the fallback if there is no other.
@@ -94,15 +148,18 @@ fn choose_camera(world: &World, placed: &[(Entity, Mat4)]) -> Option<(Entity, Ma
 
 /// The camera [`extract`] looks through.
 pub(crate) fn active_camera(world: &mut World) -> Option<Entity> {
-    let placed = walk(world);
+    let placed = walk(world, 1.0);
     choose_camera(world, &placed).map(|(entity, _)| entity)
 }
 
 /// What the renderer draws for `world`. A missing camera, sun or sky takes the
 /// renderer's default, so the scene is never black. A `Model` that is not in
 /// `models` is not drawn.
-pub fn extract(world: &mut World, models: &Models) -> render::Scene {
-    let placed = walk(world);
+///
+/// What physics moves is drawn `alpha` of the way from where it was before the
+/// last step (0) to where it is (1).
+pub fn extract(world: &mut World, models: &Models, alpha: f32) -> render::Scene {
+    let placed = walk(world, alpha);
     let mut scene = render::Scene::default();
     for &(entity, matrix) in &placed {
         let model = world.get::<Model>(entity);
@@ -214,7 +271,7 @@ fn key(entity: Entity, number: u64) -> u64 {
 /// `LightVolume` of the hierarchy.
 pub(crate) fn bake_settings(world: &mut World) -> render::BakeSettings {
     let mut all = render::BakeSettings::default();
-    for (entity, matrix) in walk(world) {
+    for (entity, matrix) in walk(world, 1.0) {
         let own = own_boxes(world, entity, matrix);
         all.volume = all.volume.or(own.volume);
         all.probes.extend(own.probes);
@@ -250,7 +307,7 @@ pub fn check_boxes(document: &Document) -> Result<(), SceneErrors> {
     let mut world = World::new();
     spawn(&mut world, document.entities());
     let mut errors = Vec::new();
-    for (entity, matrix) in walk(&mut world) {
+    for (entity, matrix) in walk(&mut world, 1.0) {
         let own = own_boxes(&world, entity, matrix);
         if own.volume.is_none() && own.probes.is_empty() {
             continue;
@@ -338,7 +395,7 @@ pub(super) mod tests {
     fn extracted(entities: &[EntityRecord]) -> render::Scene {
         let mut world = World::new();
         spawn(&mut world, entities);
-        extract(&mut world, &Models::new())
+        extract(&mut world, &Models::new(), 1.0)
     }
 
     fn position(object: &render::Object) -> Vec3 {
@@ -438,7 +495,7 @@ pub(super) mod tests {
         };
         let real = world.spawn(lens).id();
         assert_eq!(active_camera(&mut world), Some(real));
-        assert_eq!(extract(&mut world, &Models::new()).camera.near, 0.5);
+        assert_eq!(extract(&mut world, &Models::new(), 1.0).camera.near, 0.5);
     }
 
     #[test]
@@ -602,7 +659,7 @@ pub(super) mod tests {
         parts.truncate(2);
         let models = Models::from([("boat.glb".to_owned(), parts)]);
         let keys = |world: &mut World| -> Vec<u64> {
-            let scene = extract(world, &models);
+            let scene = extract(world, &models, 1.0);
             let objects = scene.objects.iter().map(|object| object.key);
             objects.chain(scene.meshes.iter().map(|m| m.key)).collect()
         };
@@ -617,17 +674,64 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn what_moves_is_drawn_between_two_steps() {
+        let mut world = World::new();
+        let cube = ComponentData::Shape(Shape::Cube);
+        let ids = spawn(
+            &mut world,
+            &[
+                record("door", None, vec![cube.clone()]),
+                record(
+                    "walker",
+                    None,
+                    vec![ComponentData::Walker(Walker::default())],
+                ),
+                record("hand", Some("walker"), vec![cube]),
+            ],
+        );
+        for id in ["door", "walker"] {
+            let before = Transform::default();
+            world.entity_mut(ids[id]).insert(Motion { before });
+            let mut place = world.get_mut::<Transform>(ids[id]).unwrap();
+            place.position = [2.0, 0.0, 0.0];
+            place.rotation = [0.0, 90.0, 0.0];
+        }
+        let mut drawn = |alpha| {
+            let scene = extract(&mut world, &Models::new(), alpha);
+            [scene.objects[0].transform, scene.objects[1].transform]
+        };
+        let turned = |x: f32, yaw: f32| {
+            Mat4::from_translation(Vec3::X * x) * Mat4::from_rotation_y(yaw.to_radians())
+        };
+        let [door, hand] = drawn(0.5);
+        assert!(door.abs_diff_eq(turned(1.0, 45.0), 1e-5), "{door}");
+        assert!(hand.abs_diff_eq(turned(1.0, 90.0), 1e-5), "{hand}");
+        let [door, _] = drawn(0.0);
+        assert!(door.abs_diff_eq(turned(0.0, 0.0), 1e-5), "{door}");
+        let place = Transform {
+            position: [2.0, 0.0, 0.0],
+            rotation: [0.0, 90.0, 0.0],
+            ..Default::default()
+        };
+        assert_eq!(drawn(1.0), [place.matrix(); 2]);
+
+        remember_places(&mut world);
+        let scene = extract(&mut world, &Models::new(), 0.0);
+        assert_eq!(scene.objects[0].transform, place.matrix());
+    }
+
+    #[test]
     fn the_shot_changes_with_the_camera_only() {
         let mut world = World::new();
-        assert_eq!(extract(&mut world, &Models::new()).camera.shot, 0);
+        assert_eq!(extract(&mut world, &Models::new(), 1.0).camera.shot, 0);
         let first = world.spawn(Camera::default()).id();
-        let shot = extract(&mut world, &Models::new()).camera.shot;
+        let shot = extract(&mut world, &Models::new(), 1.0).camera.shot;
         assert_ne!(shot, 0);
         world.get_mut::<Transform>(first).unwrap().position = [5.0; 3];
-        assert_eq!(extract(&mut world, &Models::new()).camera.shot, shot);
+        assert_eq!(extract(&mut world, &Models::new(), 1.0).camera.shot, shot);
         world.despawn(first);
         world.spawn(Camera::default());
-        assert_ne!(extract(&mut world, &Models::new()).camera.shot, shot);
+        assert_ne!(extract(&mut world, &Models::new(), 1.0).camera.shot, shot);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! The files that `Model` components refer to.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path};
 
 use bevy_ecs::world::World;
@@ -17,23 +17,37 @@ pub type Models = HashMap<String, Vec<MeshInstance>>;
 /// [`Model::path`].
 pub(crate) type Fingerprints = HashMap<String, u64>;
 
-/// Loads each model of `world` once. Paths are relative to `folder`.
-pub(crate) fn load_models(
-    world: &mut World,
+/// Models on the CPU by [`Model::path`]: what physics needs of them.
+pub(crate) type ModelFiles = BTreeMap<String, quilha_assets::Model>;
+
+/// Reads each model of `world` once. Paths are relative to `folder`.
+pub(crate) fn read_models(world: &mut World, folder: &Path) -> Result<ModelFiles, EngineError> {
+    let mut query = world.query::<&Model>();
+    let paths: BTreeSet<&str> = query.iter(world).map(|model| model.path.as_str()).collect();
+    let mut files = ModelFiles::new();
+    for path in paths {
+        files.insert(path.to_owned(), load_gltf(&folder.join(path))?);
+    }
+    Ok(files)
+}
+
+/// Sends the models to the GPU and drops their images, which nothing else uses:
+/// `files` cannot be sent again. `folder` is only for errors.
+pub(crate) fn upload_models(
+    files: &mut ModelFiles,
     folder: &Path,
     gpu: &Gpu,
     renderer: &mut Renderer,
 ) -> Result<(Models, Fingerprints), EngineError> {
-    let mut query = world.query::<&Model>();
-    let paths: BTreeSet<&str> = query.iter(world).map(|model| model.path.as_str()).collect();
     let (mut models, mut fingerprints) = (Models::new(), Fingerprints::new());
-    for path in paths {
-        let file = folder.join(path);
-        let model = load_gltf(&file)?;
-        let parts = upload_model(&model, gpu, renderer)
-            .map_err(|source| EngineError::Model { path: file, source })?;
-        models.insert(path.to_owned(), parts);
-        fingerprints.insert(path.to_owned(), model.fingerprint());
+    for (path, model) in files {
+        let parts = upload_model(model, gpu, renderer).map_err(|source| EngineError::Model {
+            path: folder.join(path),
+            source,
+        })?;
+        models.insert(path.clone(), parts);
+        fingerprints.insert(path.clone(), model.fingerprint());
+        model.images = Vec::new();
     }
     Ok((models, fingerprints))
 }
