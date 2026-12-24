@@ -422,6 +422,7 @@ pub(super) mod tests {
                     fov_y: 90.0,
                     near: 0.5,
                     exposure: -1.5,
+                    bloom: 0.2,
                 })],
             ),
             record(

@@ -82,6 +82,8 @@ pub enum Problem {
     DuplicateComponent { kind: ComponentKind },
     #[error("a scene has at most one {kind}, and \"{first}\" already has it. Remove one of them")]
     SecondOfKind { kind: ComponentKind, first: String },
+    #[error("a scene has at most {max} {kind}. Remove one of them")]
+    TooMany { kind: ComponentKind, max: usize },
     #[error("{kind}.{field} is {value}. Use a finite number")]
     NotFinite {
         kind: ComponentKind,

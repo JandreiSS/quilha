@@ -59,6 +59,9 @@ pub struct Camera {
     /// Brightness of the picture in EV: each unit up doubles the light.
     #[reflect(@-16.0..=16.0_f32)]
     pub exposure: f32,
+    /// Part of the picture spread around bright things; 0 turns it off.
+    #[reflect(@0.0..=1.0_f32)]
+    pub bloom: f32,
 }
 
 impl Default for Camera {
@@ -67,6 +70,7 @@ impl Default for Camera {
             fov_y: 60.0,
             near: 0.05,
             exposure: 0.0,
+            bloom: render::Effects::default().bloom,
         }
     }
 }
@@ -119,6 +123,33 @@ impl Default for Sky {
             zenith: sky.zenith.to_array(),
             horizon: sky.horizon.to_array(),
             ground: sky.ground.to_array(),
+        }
+    }
+}
+
+/// Air that glows where light crosses it and hides what is far. It replaces the
+/// distance haze of the sky.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Fog {
+    /// Color of the air, in linear RGB.
+    #[reflect(@0.0..=1.0_f32)]
+    pub color: [f32; 3],
+    /// Part of the light lost per meter.
+    #[reflect(@0.0..=1.0_f32)]
+    pub density: f32,
+    /// Above 0, light goes mostly forward, so the fog is brighter around lamps;
+    /// at 0, it goes evenly in every direction.
+    #[reflect(@-0.9..=0.9_f32)]
+    pub anisotropy: f32,
+}
+
+impl Default for Fog {
+    fn default() -> Self {
+        Self {
+            color: [0.9; 3],
+            density: 0.02,
+            anisotropy: 0.5,
         }
     }
 }
@@ -191,6 +222,36 @@ impl Default for SpotLight {
     }
 }
 
+/// A box whose inside is lit by a grid of probes, instead of by the sky. The box
+/// is the unit cube of `Transform`, whose `scale` is its size in meters. It
+/// takes effect after `quilha bake`.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[require(Transform)]
+#[serde(default, deny_unknown_fields)]
+pub struct LightVolume {
+    /// Meters between probes, at most.
+    #[reflect(@0.25..=10.0_f32)]
+    pub spacing: f32,
+}
+
+impl Default for LightVolume {
+    fn default() -> Self {
+        Self { spacing: 1.0 }
+    }
+}
+
+/// A box whose inside reflects a picture taken from one point. The box is the
+/// unit cube of `Transform`, whose `scale` is its size in meters: make it match
+/// the walls. It takes effect after `quilha bake`.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[require(Transform)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReflectionProbe {
+    /// Meters from the center of the box to where the picture is taken, to
+    /// leave furniture.
+    pub offset: [f32; 3],
+}
+
 /// A built-in shape, one meter wide and centered at the entity.
 #[derive(
     Component, Reflect, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq,
@@ -229,8 +290,9 @@ pub struct Material {
     /// 0 is plastic, wood or stone; 1 is bare metal.
     #[reflect(@0.0..=1.0_f32)]
     pub metallic: f32,
-    /// Light the surface gives off by itself, in linear RGB. It does not light
-    /// what is around: add a `PointLight` for that.
+    /// Light the surface gives off by itself, in linear RGB. It only lights what
+    /// is around through baked light, inside a `LightVolume`: elsewhere, add a
+    /// `PointLight` for that.
     #[reflect(@0.0..=1000.0_f32)]
     pub emissive: [f32; 3],
     /// Draws a one-meter grid in world space, useful as a ruler on floors.
@@ -311,7 +373,18 @@ macro_rules! components {
 }
 
 components!(
-    Transform, Camera, Sun, Sky, PointLight, SpotLight, Shape, Material, Model
+    Transform,
+    Camera,
+    Sun,
+    Sky,
+    Fog,
+    PointLight,
+    SpotLight,
+    LightVolume,
+    ReflectionProbe,
+    Shape,
+    Material,
+    Model,
 );
 
 impl fmt::Display for ComponentKind {
@@ -332,6 +405,7 @@ mod tests {
         assert_eq!(ours.fov_y.to_radians(), camera.fov_y);
         assert_eq!(ours.near, camera.near);
         assert_eq!(ours.exposure, camera.exposure);
+        assert_eq!(ours.bloom, render::Effects::default().bloom);
 
         let sun = render::Sun::default();
         assert_eq!(Sun::default().direction, sun.direction.to_array());

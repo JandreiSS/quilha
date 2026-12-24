@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use bevy_reflect::NamedField;
 use glam::Vec3;
+use quilha_render::BakedLight;
 
 use super::error::did_you_mean;
 use super::schema::{field_limits, field_values};
@@ -35,6 +36,7 @@ pub(crate) fn validate(entities: &[EntityRecord]) -> Vec<Issue> {
     // The first entity with each id, which is the one `parent` refers to.
     let mut ids: HashMap<&str, usize> = HashMap::new();
     let mut singletons: BTreeMap<ComponentKind, &str> = BTreeMap::new();
+    let mut reflection_probes = 0;
     for (index, entity) in entities.iter().enumerate() {
         let mut issue = |place, problem| {
             issues.push(Issue {
@@ -72,7 +74,11 @@ pub(crate) fn validate(entities: &[EntityRecord]) -> Vec<Issue> {
             }
             if matches!(
                 kind,
-                ComponentKind::Camera | ComponentKind::Sun | ComponentKind::Sky
+                ComponentKind::Camera
+                    | ComponentKind::Sun
+                    | ComponentKind::Sky
+                    | ComponentKind::Fog
+                    | ComponentKind::LightVolume
             ) {
                 if let Some(&first) = singletons.get(&kind) {
                     let first = first.to_owned();
@@ -82,6 +88,15 @@ pub(crate) fn validate(entities: &[EntityRecord]) -> Vec<Issue> {
                     );
                 } else {
                     singletons.insert(kind, id);
+                }
+            }
+            if kind == ComponentKind::ReflectionProbe {
+                reflection_probes += 1;
+                let max = BakedLight::MAX_REFLECTION_PROBES;
+                // Once, on the first one too many.
+                if reflection_probes == max + 1 {
+                    let problem = Problem::TooMany { kind, max };
+                    issue(Place::Component(position), problem);
                 }
             }
             for (field, value) in field_values(data) {
@@ -471,6 +486,30 @@ mod tests {
         let kind = ComponentKind::Sun;
         let first = "a".to_owned();
         assert_eq!(found[0].problem, Problem::SecondOfKind { kind, first });
+    }
+
+    #[test]
+    fn a_scene_has_one_fog_one_light_volume_and_eight_probes() {
+        for kind in [ComponentKind::Fog, ComponentKind::LightVolume] {
+            let one = || vec![kind.default_data()];
+            let found = validate(&[entity("a", one()), entity("b", one())]);
+            assert_eq!(found.len(), 1, "{kind}");
+            let first = "a".to_owned();
+            assert_eq!(found[0].problem, Problem::SecondOfKind { kind, first });
+        }
+
+        let kind = ComponentKind::ReflectionProbe;
+        let probes = |count| {
+            let list: Vec<_> = (0..count)
+                .map(|i| entity(&format!("probe-{i}"), vec![kind.default_data()]))
+                .collect();
+            validate(&list)
+        };
+        assert!(probes(8).is_empty());
+        let found = probes(10);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].entity, 8);
+        assert_eq!(found[0].problem, Problem::TooMany { kind, max: 8 });
     }
 
     #[test]
