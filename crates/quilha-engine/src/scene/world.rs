@@ -63,7 +63,6 @@ pub(crate) struct Motion {
 }
 
 /// Starts a step: from now on, what moves is drawn from where it is.
-#[cfg_attr(not(test), expect(dead_code, reason = "the game loop calls it"))]
 pub(crate) fn remember_places(world: &mut World) {
     let mut moving = world.query::<(&Transform, &mut Motion)>();
     for (transform, mut motion) in moving.iter_mut(world) {

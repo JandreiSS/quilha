@@ -26,9 +26,7 @@ pub use {command::*, document::*, format::*, models::*, player::*, validate::*, 
 pub(crate) use format::write_atomic;
 pub(crate) use light_file::{scene_key, static_entities};
 pub(crate) use models::{ModelFiles, read_models, upload_models};
-#[cfg(test)]
-pub(crate) use world::remember_places;
-pub(crate) use world::{Motion, bake_settings, descend};
+pub(crate) use world::{Motion, bake_settings, descend, remember_places};
 
 /// The one RON dialect of scenes and command lists: `Material(color: ...)`
 /// without doubled parentheses and `parent: "lamp"` without `Some`.

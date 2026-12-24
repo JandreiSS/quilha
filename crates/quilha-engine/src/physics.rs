@@ -13,10 +13,11 @@ use rapier3d::dynamics::{CoefficientCombineRule, RigidBody};
 use rapier3d::dynamics::{RigidBodyBuilder, RigidBodyHandle};
 use rapier3d::geometry::{
     Collider, ColliderBuilder, ColliderHandle, Group, InteractionGroups, InteractionTestMode, Ray,
+    Shape,
 };
 use rapier3d::math::{Pose, Rotation, Vector};
-use rapier3d::parry::query::contact;
-use rapier3d::pipeline::{PhysicsWorld, QueryFilter};
+use rapier3d::parry::query::{ShapeCastOptions, contact};
+use rapier3d::pipeline::{PhysicsWorld, QueryFilter, QueryPipeline};
 
 use crate::scene::{
     BallCollider, Body, BoxCollider, MeshCollider, Model, ModelFiles, Motion, Transform, Walker,
@@ -80,6 +81,8 @@ pub(crate) struct Walked {
     /// From where it was, in world meters.
     pub moved: Vec3,
     pub grounded: bool,
+    /// Only because the ground is near: what it touches is an edge or too steep.
+    pub leaning: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -169,7 +172,6 @@ struct WantedCollider {
 }
 
 impl Physics {
-    #[cfg_attr(not(test), expect(dead_code, reason = "the game loop calls it"))]
     pub(crate) fn new() -> Self {
         let mut rapier = PhysicsWorld::new();
         rapier.gravity = Vector::NEG_Y * GRAVITY;
@@ -235,15 +237,7 @@ impl Physics {
         let Some(record) = self.bodies.get(&body) else {
             return Vec::new();
         };
-        let mut matrix = pose.matrix();
-        let mut above = world.get::<ChildOf>(body);
-        while let Some(parent) = above.map(ChildOf::parent) {
-            if let Some(local) = world.get::<Transform>(parent) {
-                matrix = local.matrix() * matrix;
-            }
-            above = world.get::<ChildOf>(parent);
-        }
-        let pose = rigid(matrix);
+        let pose = rigid(matrix_above(world, body) * pose.matrix());
         let filter = QueryFilter::exclude_fixed()
             .exclude_sensors()
             .exclude_rigid_body(record.handle);
@@ -325,9 +319,15 @@ impl Physics {
         }
     }
 
-    /// The hits of the last step.
+    /// The hits of the last step. A body that is carried against something can
+    /// hit it in every step: the game chooses how often that is heard.
     pub fn impacts(&self) -> &[Impact] {
         &self.impacts
+    }
+
+    /// Without a step there are no hits, and the old ones do not count twice.
+    pub(crate) fn forget_impacts(&mut self) {
+        self.impacts.clear();
     }
 
     /// Makes the bodies and colliders match `world`. After it, rays and the other
@@ -346,7 +346,6 @@ impl Physics {
     }
 
     /// Advances [`FIXED_DT`]: what is dynamic moves and its `Transform` follows.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the game loop calls it"))]
     pub(crate) fn step(&mut self, world: &mut World, models: &ModelFiles) {
         self.sync(world, models);
         let before: Vec<(Entity, RigidBodyHandle, Vector)> = self
@@ -387,14 +386,15 @@ impl Physics {
     /// it slides along walls, climbs steps and ramps, follows the ground down and
     /// pushes what is dynamic. The caller writes the result to its `Transform`.
     ///
-    /// With no `desired` movement, it only leaves what it is inside of.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the character calls it"))]
+    /// With no `desired` movement, it only leaves what it is inside of. Steps and
+    /// the way down count only if it was `on_ground`: in the air it just falls.
     pub(crate) fn walk(
         &mut self,
         entity: Entity,
         walker: &Walker,
         feet: Vec3,
         desired: Vec3,
+        on_ground: bool,
     ) -> Option<Walked> {
         let body = self.bodies.get(&entity)?.handle;
         let capsule = self.colliders.get(&(entity, Kind::Walker))?;
@@ -403,12 +403,12 @@ impl Physics {
         let slope = walker.slope.to_radians();
         let controller = KinematicCharacterController {
             offset: CharacterLength::Absolute(WALKER_GAP),
-            autostep: (walker.step > 0.0).then_some(CharacterAutostep {
+            autostep: (on_ground && walker.step > 0.0).then_some(CharacterAutostep {
                 max_height: CharacterLength::Absolute(walker.step),
                 min_width: CharacterLength::Absolute(0.2),
                 include_dynamic_bodies: false,
             }),
-            snap_to_ground: Some(CharacterLength::Absolute(walker.step)),
+            snap_to_ground: on_ground.then_some(CharacterLength::Absolute(walker.step)),
             max_slope_climb_angle: slope,
             min_slope_slide_angle: slope,
             ..Default::default()
@@ -425,6 +425,8 @@ impl Physics {
         let done = controller.move_shape(FIXED_DT, &queries, &*shape, &pose, desired, |hit| {
             hits.push(hit);
         });
+        let end = Pose::from_translation(done.translation) * pose;
+        let footing = footing(&queries, &*shape, &end, walker);
         let rapier = &mut self.rapier;
         let mut queries = rapier.broad_phase.as_query_pipeline_mut(
             rapier.narrow_phase.query_dispatcher(),
@@ -441,7 +443,8 @@ impl Physics {
         );
         Some(Walked {
             moved: outward(done.translation),
-            grounded: done.grounded,
+            grounded: done.grounded && footing != Footing::None,
+            leaning: footing == Footing::Leaning,
         })
     }
 
@@ -780,6 +783,52 @@ impl Physics {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Footing {
+    None,
+    /// The round end of the capsule is on an edge, as on its way up a step, and
+    /// there is ground close below its middle.
+    Leaning,
+    Firm,
+}
+
+/// Whether what is under a walker is level enough to stand on. The controller
+/// also calls ground what is too steep.
+fn footing(queries: &QueryPipeline, shape: &dyn Shape, pose: &Pose, walker: &Walker) -> Footing {
+    let level = walker.slope.to_radians().cos() - 1e-3;
+    let options = ShapeCastOptions {
+        target_distance: WALKER_GAP,
+        max_time_of_impact: 0.1,
+        stop_at_penetration: false,
+        compute_impact_geometry_on_penetration: true,
+    };
+    let below = queries.cast_shape(pose, Vector::NEG_Y, shape, options);
+    if below.is_some_and(|(_, hit)| hit.normal1.y >= level) {
+        return Footing::Firm;
+    }
+    let ray = Ray::new(pose.translation, Vector::NEG_Y);
+    let reach = walker.height / 2.0 + walker.step + 2.0 * WALKER_GAP;
+    let below = queries.cast_ray_and_get_normal(&ray, reach, true);
+    if below.is_some_and(|(_, hit)| hit.normal.y >= level) {
+        Footing::Leaning
+    } else {
+        Footing::None
+    }
+}
+
+/// World matrix of the parent of `entity`.
+pub(crate) fn matrix_above(world: &World, entity: Entity) -> Mat4 {
+    let mut matrix = Mat4::IDENTITY;
+    let mut above = world.get::<ChildOf>(entity);
+    while let Some(parent) = above.map(ChildOf::parent) {
+        if let Some(local) = world.get::<Transform>(parent) {
+            matrix = local.matrix() * matrix;
+        }
+        above = world.get::<ChildOf>(parent);
+    }
+    matrix
+}
+
 /// The first of each, in order.
 fn distinct(entities: impl Iterator<Item = Entity>) -> Vec<Entity> {
     let mut distinct = Vec::new();
@@ -809,7 +858,7 @@ fn owner(collider: &Collider) -> Entity {
 }
 
 /// The rotation of a matrix with positive scales, even if it shears.
-fn orientation(matrix: Mat4) -> Quat {
+pub(crate) fn orientation(matrix: Mat4) -> Quat {
     let x = matrix.x_axis.truncate().normalize_or(Vec3::X);
     let y = matrix.y_axis.truncate();
     let y = (y - x * x.dot(y)).normalize_or(x.any_orthonormal_vector());
@@ -1338,7 +1387,10 @@ mod tests {
         let id = stage.ids["walker"];
         let walker = stage.world.get::<Walker>(id).unwrap().clone();
         let feet = stage.position("walker");
-        let done = stage.physics.walk(id, &walker, feet, desired).unwrap();
+        let done = stage
+            .physics
+            .walk(id, &walker, feet, desired, true)
+            .unwrap();
         stage.put("walker", (feet + done.moved).to_array());
         stage.step(1);
         done

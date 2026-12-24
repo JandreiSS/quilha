@@ -162,7 +162,6 @@ impl Audio {
     }
 
     /// Records what is played without touching any device.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by the game loop"))]
     pub(crate) fn silent() -> Self {
         Self {
             sounds: Vec::new(),
@@ -182,7 +181,6 @@ impl Audio {
     }
 
     /// Starts making sound. Without a usable device it stays silent.
-    #[expect(dead_code, reason = "used by the game loop")]
     pub(crate) fn open(&mut self) {
         if self.output.is_some() {
             return;
@@ -270,7 +268,6 @@ impl Audio {
     }
 
     /// Hears from where the player looks. Once per frame.
-    #[expect(dead_code, reason = "used by the game loop")]
     pub(crate) fn listen(&mut self, eye: Eye) {
         self.eye = eye;
         if let Some(output) = &mut self.output {
@@ -284,7 +281,6 @@ impl Audio {
         }
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by the game loop"))]
     pub(crate) fn set_paused(&mut self, paused: bool) {
         if self.paused == paused {
             return;
@@ -300,13 +296,11 @@ impl Audio {
     }
 
     /// The step that sounds played from now on are recorded with.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by the game loop"))]
     pub(crate) fn set_step(&mut self, step: u64) {
         self.step = step;
     }
 
     /// Every sound played: the step and the name.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by the game report"))]
     pub(crate) fn log(&self) -> &[(u64, &'static str)] {
         &self.log
     }
