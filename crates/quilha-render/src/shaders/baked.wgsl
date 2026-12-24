@@ -39,6 +39,8 @@ struct Baked {
     boxes: array<ReflectionBox, 8>,
 }
 
+// Also for the tables of `environment.wgsl`.
+@group(0) @binding(6) var table_sampler: sampler;
 // Light divided by pi, by the direction a surface faces. a: 0 if the probe is
 // inside a wall, with the light around it
 @group(0) @binding(10) var probe_irradiance: texture_2d<f32>;

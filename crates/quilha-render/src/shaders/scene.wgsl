@@ -5,7 +5,6 @@
 // The tables of `environment.wgsl`.
 @group(0) @binding(4) var sky_table: texture_2d<f32>;
 @group(0) @binding(5) var brdf_table: texture_2d<f32>;
-@group(0) @binding(6) var table_sampler: sampler;
 
 // What `occlusion.wgsl` found, or a single white texel.
 @group(2) @binding(0) var occlusion: texture_2d<f32>;

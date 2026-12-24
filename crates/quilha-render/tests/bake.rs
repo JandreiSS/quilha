@@ -7,7 +7,7 @@
 
 use glam::{Mat4, Vec2, Vec3};
 use quilha_render::{
-    BakeSettings, BakedLight, BakedProbe, BakedVolume, Camera, Effects, Gpu, LightHandle,
+    BakeSettings, BakedLight, BakedProbe, BakedVolume, Camera, Effects, Fog, Gpu, LightHandle,
     LightVolume, Material, Object, OffscreenTarget, Projection, ReflectionProbe, RenderError,
     Renderer, RgbaImage, Scene, Shape, Sky, Sun, View,
 };
@@ -278,6 +278,33 @@ fn a_volume_takes_the_place_of_the_sky_inside_of_it() {
     // The handle of another renderer counts as no light.
     let mut other = Studio::new().unwrap();
     assert_same(&other.draw(&lit), &outside);
+}
+
+/// The air inside of the volume has its light, not that of the sky.
+#[test]
+fn a_volume_lights_the_fog_inside_of_it() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let (green, red) = (Vec3::new(0.1, 0.5, 0.2), Vec3::new(0.8, 0.1, 0.1));
+    let even = volume(Vec3::splat(20.0), [2, 2, 2], |_, _| green);
+    let light = studio.light(&BakedLight {
+        volume: Some(even),
+        probes: Vec::new(),
+    });
+    let wall = block(Vec3::NEG_Z * 5.0, Vec3::new(10.0, 10.0, 1.0), Vec3::ZERO);
+    let foggy = |sky_color| {
+        let mut scene = scene(sky_color, vec![wall]);
+        scene.fog = Some(Fog {
+            color: Vec3::ONE,
+            density: 0.1,
+            anisotropy: 0.0,
+        });
+        scene
+    };
+    let mut lit = foggy(red);
+    lit.light = light;
+    assert_same(&studio.draw(&lit), &studio.draw(&foggy(green)));
 }
 
 #[test]

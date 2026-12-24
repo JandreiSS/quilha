@@ -8,7 +8,7 @@ use crate::clusters::{Clusters, GRID};
 use crate::environment::irradiance;
 use crate::shadows::{CASCADES, LOCAL_MAPS, ShadowView};
 use crate::temporal::{Moment, Viewpoint};
-use crate::{Light, LightKind, Object, Projection, Scene};
+use crate::{Fog, Light, LightKind, Object, Projection, Scene};
 
 /// Turns normals so that they stay perpendicular under non-uniform scale. The
 /// length of the result is arbitrary.
@@ -71,6 +71,8 @@ pub(crate) struct Globals {
     screen: Vec4,
     lens: Vec4,
     depth_range: Vec4,
+    fog: Vec4,
+    fog_shape: Vec4,
 }
 
 impl Globals {
@@ -84,6 +86,16 @@ impl Globals {
     ) -> Self {
         let forward = scene.camera.forward();
         let screen = Vec2::new(viewpoint.size.0 as f32, viewpoint.size.1 as f32);
+        // Fog takes the place of the haze.
+        let haze_distance = match scene.fog {
+            Some(_) => f32::INFINITY,
+            None => scene.haze_distance.max(1e-3),
+        };
+        let fog = scene.fog.unwrap_or(Fog {
+            color: Vec3::ZERO,
+            density: 0.0,
+            anisotropy: 0.0,
+        });
         let [lens, depth_range] = scene.camera.lens(screen.x / screen.y);
         Self {
             view_projection: viewpoint.view_projection,
@@ -98,7 +110,7 @@ impl Globals {
                 .color
                 .extend(cascades.map_or(0.0, |_| scene.sun.shadow_distance)),
             zenith: scene.sky.zenith.extend(0.0),
-            horizon: scene.sky.horizon.extend(scene.haze_distance.max(1e-3)),
+            horizon: scene.sky.horizon.extend(haze_distance),
             ground: scene.sky.ground.extend(0.0),
             irradiance: irradiance(&scene.sky).map(|light| light.extend(0.0)),
             view_depth: forward.extend(-forward.dot(scene.camera.position)),
@@ -127,6 +139,9 @@ impl Globals {
             screen: Vec4::from((screen, screen.recip())),
             lens,
             depth_range,
+            fog: fog.color.max(Vec3::ZERO).extend(fog.density.max(0.0)),
+            // At 1, all the light would be in a single direction.
+            fog_shape: Vec4::X * fog.anisotropy.clamp(-0.95, 0.95),
         }
     }
 

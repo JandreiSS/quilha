@@ -78,6 +78,23 @@ fn sun_shadow(world: vec3f, normal: vec3f) -> f32 {
     return 1.0;
 }
 
+// The same in the air, where a single reading is enough: many are added up.
+fn sun_shadow_in_air(world: vec3f) -> f32 {
+    let fade = smoothstep(0.9, 1.0, view_depth(world) / max(globals.sun_color.a, 1e-6));
+    if fade >= 1.0 {
+        return 1.0;
+    }
+    for (var cascade = 0u; cascade < CASCADES; cascade++) {
+        let place = cascade_place(cascade, world, vec3f(0.0));
+        if max(abs(place.x), abs(place.y)) < 1.0 - 2.0 / SUN_MAP_SIZE {
+            let uv = place.xy * vec2f(0.5, -0.5) + 0.5;
+            let light = textureSampleCompareLevel(sun_shadow_maps, shadow_sampler, uv, cascade, place.z);
+            return mix(light, 1.0, fade);
+        }
+    }
+    return 1.0;
+}
+
 // Which map of a point light covers a direction: +X, -X, +Y, -Y, +Z, -Z.
 fn cube_face(direction: vec3f) -> u32 {
     let size = abs(direction);
@@ -90,6 +107,35 @@ fn cube_face(direction: vec3f) -> u32 {
     return select(4u, 5u, direction.z < 0.0);
 }
 
+struct LocalPlace {
+    // In clip space, after the division by w.
+    place: vec3f,
+    layer: u32,
+    // Only the widest spots go past their map.
+    is_covered: bool,
+}
+
+fn local_place(light: Light, point: vec3f) -> LocalPlace {
+    var layer = u32(light.shadow_layer);
+    if light.is_point == 1u {
+        layer += cube_face(point - light.position);
+    }
+    let clip = globals.local_shadows[layer] * vec4f(point, 1.0);
+    let place = clip.xyz / clip.w;
+    let edge = 1.0 - 2.0 * FILTER_REACH / LOCAL_MAP_SIZE;
+    return LocalPlace(place, layer, clip.w > 0.0 && max(abs(place.x), abs(place.y)) < edge);
+}
+
+// As `sun_shadow_in_air`.
+fn local_shadow_in_air(light: Light, world: vec3f) -> f32 {
+    let found = local_place(light, world);
+    if !found.is_covered {
+        return 1.0;
+    }
+    let uv = found.place.xy * vec2f(0.5, -0.5) + 0.5;
+    return textureSampleCompareLevel(local_shadow_maps, shadow_sampler, uv, found.layer, found.place.z);
+}
+
 fn local_shadow(light: Light, world: vec3f, normal: vec3f, to_light: vec3f) -> f32 {
     let from_light = world - light.position;
     let size = abs(from_light);
@@ -99,17 +145,9 @@ fn local_shadow(light: Light, world: vec3f, normal: vec3f, to_light: vec3f) -> f
         light.is_point == 1u,
     );
     let offset = shadow_offset(normal, to_light) * light.shadow_texel * depth;
-    let point = world + normal * offset;
-    var layer = u32(light.shadow_layer);
-    if light.is_point == 1u {
-        layer += cube_face(point - light.position);
-    }
-    let clip = globals.local_shadows[layer] * vec4f(point, 1.0);
-    let place = clip.xyz / clip.w;
-    let edge = 1.0 - 2.0 * FILTER_REACH / LOCAL_MAP_SIZE;
-    // Only the widest spots go past their map.
-    if clip.w <= 0.0 || max(abs(place.x), abs(place.y)) >= edge {
+    let found = local_place(light, world + normal * offset);
+    if !found.is_covered {
         return 1.0;
     }
-    return read_shadow(local_shadow_maps, layer, LOCAL_MAP_SIZE, place);
+    return read_shadow(local_shadow_maps, found.layer, LOCAL_MAP_SIZE, found.place);
 }

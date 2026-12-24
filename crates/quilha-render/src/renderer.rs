@@ -11,6 +11,7 @@ use crate::bloom;
 use crate::bounds::{Aabb, visible};
 use crate::clusters::{self, CLUSTERS, Clusters, MAX_LIGHTS, Mask};
 use crate::environment::Environment;
+use crate::fog;
 use crate::graph::{ColorOutput, Graph, GraphError, PassSpec, TextureId, TexturePool, TextureSpec};
 use crate::handle::RendererId;
 use crate::material::Material;
@@ -572,6 +573,10 @@ impl Renderer {
                         self.draw_scene(pass, in_view, mesh, &pipelines.sky);
                     },
                 );
+                if scene.fog.is_some_and(|fog| fog.density > 0.0) {
+                    let lit = &self.instances.bind_group;
+                    fog::passes(&mut graph, screen, lit, pipelines, size, [depth, hdr]);
+                }
                 let inputs = [hdr, history, depth, motion];
                 let temporal = &pipelines.temporal;
                 screen.pass(&mut graph, "temporal", temporal, &inputs, joined);
@@ -1067,6 +1072,7 @@ mod tests {
                 ("view.wgsl", include_str!("shaders/view.wgsl")),
                 ("occlusion.wgsl", OCCLUSION),
                 ("reflections.wgsl", REFLECTIONS),
+                ("fog.wgsl", FOG),
                 ("temporal.wgsl", TEMPORAL),
                 ("bloom.wgsl", BLOOM),
                 ("tonemap.wgsl", TONEMAP),
@@ -1099,6 +1105,7 @@ mod tests {
     const PREPASS: &str = include_str!("shaders/prepass.wgsl");
     const OCCLUSION: &str = include_str!("shaders/occlusion.wgsl");
     const REFLECTIONS: &str = include_str!("shaders/reflections.wgsl");
+    const FOG: &str = include_str!("shaders/fog.wgsl");
     const TEMPORAL: &str = include_str!("shaders/temporal.wgsl");
     const BLOOM: &str = include_str!("shaders/bloom.wgsl");
     const SCENE: &str = include_str!("shaders/scene.wgsl");
@@ -1214,6 +1221,13 @@ mod tests {
                 (
                     "reflections.wgsl",
                     edited(REFLECTIONS, "fn fs_main(", "fn renamed(").into_bytes(),
+                ),
+            ),
+            (
+                "fog entry",
+                (
+                    "fog.wgsl",
+                    edited(FOG, "fn fs_blend(", "fn renamed(").into_bytes(),
                 ),
             ),
             (

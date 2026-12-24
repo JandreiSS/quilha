@@ -46,6 +46,11 @@ struct Globals {
     lens: vec4f,
     // Meters ahead of the camera: (x + y * depth) / (z + w * depth)
     depth_range: vec4f,
+    // rgb: part of the light that the air sends on, a: part of it that the air
+    // takes away per meter
+    fog: vec4f,
+    // x: how much of what it sends on goes forward, from -1 to 1
+    fog_shape: vec4f,
 }
 
 struct Instance {

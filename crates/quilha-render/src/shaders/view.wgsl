@@ -44,6 +44,21 @@ fn pixel_size(ahead: f32) -> f32 {
     return 2.0 * globals.lens.y * view_scale(ahead) * globals.screen.w;
 }
 
+// Where the look through a pixel starts: the camera or, without perspective,
+// where drawing starts.
+fn view_start(pixel: vec2f) -> vec3f {
+    return view_position(pixel, 1.0) * (1.0 - globals.lens.z);
+}
+
+// From view space to the world.
+fn world_direction(direction: vec3f) -> vec3f {
+    return (vec4f(direction, 0.0) * globals.view).xyz;
+}
+
+fn world_place(point: vec3f) -> vec3f {
+    return world_direction(point - globals.view[3].xyz);
+}
+
 // Opposite of `view_position`: the pixel and the depth of a place in front of
 // the camera.
 fn picture_place(point: vec3f) -> vec3f {

@@ -39,6 +39,8 @@ pub(crate) struct Layouts {
     occlusion_blur_pipeline: wgpu::PipelineLayout,
     reflections_pipeline: wgpu::PipelineLayout,
     reflections_blur_pipeline: wgpu::PipelineLayout,
+    fog_pipeline: wgpu::PipelineLayout,
+    fog_blend_pipeline: wgpu::PipelineLayout,
     temporal_pipeline: wgpu::PipelineLayout,
     bloom_down_pipeline: wgpu::PipelineLayout,
     bloom_up_pipeline: wgpu::PipelineLayout,
@@ -168,7 +170,7 @@ impl Layouts {
             })
         };
         // The globals, a sampler and textures.
-        let screen = |label, textures: &[wgpu::BindingType]| {
+        let screen_with = |shared, label, textures: &[wgpu::BindingType]| {
             let sampler = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
             let entries: Vec<_> = [sampler]
                 .iter()
@@ -180,8 +182,9 @@ impl Layouts {
                 label: Some(label),
                 entries: &entries,
             });
-            pipeline_layout(&[Some(&globals), Some(&inputs)])
+            pipeline_layout(&[Some(shared), Some(&inputs)])
         };
+        let screen = |label, textures: &[_]| screen_with(&globals, label, textures);
         let color = texture_binding();
         let depth = wgpu::BindingType::Texture {
             sample_type: wgpu::TextureSampleType::Depth,
@@ -241,6 +244,8 @@ impl Layouts {
             occlusion_blur_pipeline: screen("occlusion blur", &[depth, color, color]),
             reflections_pipeline: screen("reflections", &[depth, color, color, color, color]),
             reflections_blur_pipeline: screen("reflections blur", &[depth, color, color]),
+            fog_pipeline: screen_with(&scene, "fog", &[depth]),
+            fog_blend_pipeline: screen("fog blend", &[depth, color]),
             temporal_pipeline: screen("temporal", &[color, color, depth, color]),
             bloom_down_pipeline: screen("bloom down", &[color]),
             bloom_up_pipeline: screen("bloom up", &[color, color]),
@@ -323,6 +328,8 @@ pub(crate) struct Pipelines {
     pub occlusion_blur: wgpu::RenderPipeline,
     pub reflections: wgpu::RenderPipeline,
     pub reflections_blur: wgpu::RenderPipeline,
+    pub fog: wgpu::RenderPipeline,
+    pub fog_blend: wgpu::RenderPipeline,
     pub temporal: wgpu::RenderPipeline,
     pub bloom_down: wgpu::RenderPipeline,
     pub bloom_up: wgpu::RenderPipeline,
@@ -338,6 +345,20 @@ pub(crate) struct Pipelines {
     /// For [`BakePipelines`].
     sources: ShaderSources,
 }
+
+/// Adds a color to the part of the picture that its alpha leaves.
+const OVER: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::SrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
 
 const VERTEX_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
     array_stride: size_of::<Vertex>() as u64,
@@ -358,6 +379,7 @@ impl Pipelines {
         let shadow_map = sources.shadow_map().compile(device);
         let occlusion = sources.occlusion().compile(device);
         let reflections = sources.reflections().compile(device);
+        let fog = sources.fog().compile(device);
         let temporal = sources.temporal().compile(device);
         let bloom = sources.bloom().compile(device);
         let tonemap = sources.tonemap().compile(device);
@@ -389,6 +411,7 @@ impl Pipelines {
                 depth: Some(depth),
                 samples: 1,
                 formats,
+                blend: None,
             }
             .build(device)
         };
@@ -407,6 +430,7 @@ impl Pipelines {
             depth: None,
             samples: SAMPLES,
             formats: &[format],
+            blend: None,
         };
         let screen = |label, (layout, shader, entry), format: wgpu::TextureFormat| {
             PipelineSpec {
@@ -439,6 +463,7 @@ impl Pipelines {
                 }),
                 samples: 1,
                 formats: &[],
+                blend: None,
             }
             .build(device)
         };
@@ -483,6 +508,18 @@ impl Pipelines {
                 (&layouts.reflections_blur_pipeline, &reflections, "fs_blur"),
                 HDR_FORMAT,
             ),
+            fog: screen("fog", (&layouts.fog_pipeline, &fog, "fs_fog"), HDR_FORMAT),
+            fog_blend: PipelineSpec {
+                label: "fog blend",
+                layout: &layouts.fog_blend_pipeline,
+                shader: &fog,
+                entries: ("vs_main", Some("fs_blend")),
+                samples: 1,
+                formats: &[HDR_FORMAT],
+                blend: Some(OVER),
+                ..generated
+            }
+            .build(device),
             temporal: screen(
                 "temporal",
                 (&layouts.temporal_pipeline, &temporal, "fs_main"),
@@ -545,6 +582,7 @@ impl BakePipelines {
             depth: Some(DepthUse::CLOSEST),
             samples: 1,
             formats: &[HDR_FORMAT],
+            blend: None,
         };
         let mesh = |mirrored: bool, entry| {
             PipelineSpec {
@@ -577,6 +615,7 @@ impl BakePipelines {
                 depth: None,
                 samples: 1,
                 formats: &[format],
+                blend: None,
             }
             .build(device)
         };
@@ -620,6 +659,8 @@ struct PipelineSpec<'a> {
     samples: u32,
     /// Of each color texture.
     formats: &'a [wgpu::TextureFormat],
+    /// `None` replaces what was there.
+    blend: Option<wgpu::BlendState>,
 }
 
 impl PipelineSpec<'_> {
@@ -627,7 +668,13 @@ impl PipelineSpec<'_> {
         let targets: Vec<_> = self
             .formats
             .iter()
-            .map(|&format| Some(format.into()))
+            .map(|&format| {
+                Some(wgpu::ColorTargetState {
+                    format,
+                    blend: self.blend,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })
+            })
             .collect();
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(self.label),

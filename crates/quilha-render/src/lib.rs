@@ -7,6 +7,7 @@ mod bounds;
 mod clusters;
 mod environment;
 mod error;
+mod fog;
 mod gpu;
 mod graph;
 mod handle;

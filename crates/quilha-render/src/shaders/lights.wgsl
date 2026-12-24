@@ -56,18 +56,28 @@ fn respond(surface: Surface, to_light: vec3f) -> vec3f {
     return (surface.diffuse / PI + highlight) * n_l;
 }
 
-fn light_from(light: Light, surface: Surface, world: vec3f) -> vec3f {
-    let offset = light.position - world;
+// How strong a light is at the other end of `offset`, which goes from there to
+// it. Closer than the square root of `closest`, it grows no more.
+fn lamp_strength(light: Light, offset: vec3f, closest: f32) -> f32 {
     let distance2 = dot(offset, offset);
     let reach = distance2 / (light.range * light.range);
     if reach >= 1.0 {
-        return vec3f(0.0);
+        return 0.0;
     }
     let to_light = offset * inverseSqrt(max(distance2, 1e-12));
     // Falls with the square of the distance, and smoothly to zero at the range.
     let window = 1.0 - reach * reach;
     let cone = smoothstep(0.0, 1.0, -dot(light.direction, to_light) * light.cone_scale + light.cone_offset);
-    let strength = window * window * cone / max(distance2, 1e-4);
+    return window * window * cone / max(distance2, closest);
+}
+
+fn light_from(light: Light, surface: Surface, world: vec3f) -> vec3f {
+    let offset = light.position - world;
+    let strength = lamp_strength(light, offset, 1e-4);
+    if strength <= 0.0 {
+        return vec3f(0.0);
+    }
+    let to_light = offset * inverseSqrt(max(dot(offset, offset), 1e-12));
     var arriving = strength * respond(surface, to_light);
     if light.shadow_layer >= 0 && any(arriving > vec3f(0.0)) {
         arriving *= local_shadow(light, world, surface.own_normal, to_light);
@@ -76,11 +86,15 @@ fn light_from(light: Light, surface: Surface, world: vec3f) -> vec3f {
 }
 
 // `pixel` is the position in the picture.
-fn lamp_light(surface: Surface, world: vec3f, pixel: vec2f) -> vec3f {
+fn cluster_of(world: vec3f, pixel: vec2f) -> u32 {
     let depth = max(view_depth(world), 1e-6);
     let slice = log2(depth) * globals.clusters.z + globals.clusters.w;
     let cell = vec3u(clamp(vec3f(pixel * globals.clusters.xy, slice), vec3f(0.0), vec3f(CLUSTER_GRID - 1u)));
-    let cluster = (cell.z * CLUSTER_GRID.y + cell.y) * CLUSTER_GRID.x + cell.x;
+    return (cell.z * CLUSTER_GRID.y + cell.y) * CLUSTER_GRID.x + cell.x;
+}
+
+fn lamp_light(surface: Surface, world: vec3f, pixel: vec2f) -> vec3f {
+    let cluster = cluster_of(world, pixel);
     var sum = vec3f(0.0);
     for (var word = 0u; word < 8u; word++) {
         var bits = clusters[cluster][word];

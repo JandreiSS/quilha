@@ -28,6 +28,7 @@ pub(crate) struct ShaderSources {
     view: Cow<'static, str>,
     occlusion: Cow<'static, str>,
     reflections: Cow<'static, str>,
+    fog: Cow<'static, str>,
     temporal: Cow<'static, str>,
     bloom: Cow<'static, str>,
     tonemap: Cow<'static, str>,
@@ -53,6 +54,7 @@ impl ShaderSources {
         view: Cow::Borrowed(include_str!("shaders/view.wgsl")),
         occlusion: Cow::Borrowed(include_str!("shaders/occlusion.wgsl")),
         reflections: Cow::Borrowed(include_str!("shaders/reflections.wgsl")),
+        fog: Cow::Borrowed(include_str!("shaders/fog.wgsl")),
         temporal: Cow::Borrowed(include_str!("shaders/temporal.wgsl")),
         bloom: Cow::Borrowed(include_str!("shaders/bloom.wgsl")),
         tonemap: Cow::Borrowed(include_str!("shaders/tonemap.wgsl")),
@@ -86,6 +88,7 @@ impl ShaderSources {
             view: file("view.wgsl")?,
             occlusion: file("occlusion.wgsl")?,
             reflections: file("reflections.wgsl")?,
+            fog: file("fog.wgsl")?,
             temporal: file("temporal.wgsl")?,
             bloom: file("bloom.wgsl")?,
             tonemap: file("tonemap.wgsl")?,
@@ -180,6 +183,23 @@ impl ShaderSources {
                 ("screen.wgsl", &self.screen),
                 ("view.wgsl", &self.view),
                 ("reflections.wgsl", &self.reflections),
+            ],
+        }
+    }
+
+    /// Light that the air sends to the camera.
+    pub fn fog(&self) -> ShaderModule<'_> {
+        ShaderModule {
+            label: "fog",
+            files: vec![
+                ("common.wgsl", &self.common),
+                ("brdf.wgsl", &self.brdf),
+                ("baked.wgsl", &self.baked),
+                ("lights.wgsl", &self.lights),
+                ("shadows.wgsl", &self.shadows),
+                ("screen.wgsl", &self.screen),
+                ("view.wgsl", &self.view),
+                ("fog.wgsl", &self.fog),
             ],
         }
     }
