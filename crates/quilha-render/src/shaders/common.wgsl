@@ -15,6 +15,10 @@ struct Globals {
     ground: vec4f,
     // Diffuse light by the height of the normal: constant, linear and squared.
     irradiance: array<vec4f, 3>,
+    // Meters ahead of the camera: dot(xyz, point) + w
+    view_depth: vec4f,
+    // xy: clusters per pixel, zw: scale and offset from log2(depth) to slices
+    clusters: vec4f,
 }
 
 struct Instance {

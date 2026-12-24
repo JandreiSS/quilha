@@ -2,10 +2,11 @@
 //! counterpart, including the alignment.
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat3, Mat4, Vec3, Vec4};
+use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 
+use crate::clusters::{Clusters, GRID};
 use crate::environment::irradiance;
-use crate::{Camera, Object, Projection, Scene};
+use crate::{Camera, Light, LightKind, Object, Projection, Scene};
 
 /// Turns normals so that they stay perpendicular under non-uniform scale. The
 /// length of the result is arbitrary.
@@ -55,10 +56,14 @@ pub(crate) struct Globals {
     horizon: Vec4,
     ground: Vec4,
     irradiance: [Vec4; 3],
+    view_depth: Vec4,
+    clusters: Vec4,
 }
 
 impl Globals {
-    pub fn new(scene: &Scene, aspect: f32) -> Self {
+    pub fn new(scene: &Scene, size: (u32, u32), clusters: &Clusters) -> Self {
+        let size = Vec2::new(size.0 as f32, size.1 as f32);
+        let aspect = size.x / size.y;
         // Leaving the position out keeps the sky steady far from the origin. An
         // orthographic sky would be a single color, since all rays are parallel.
         let sky_camera = Camera {
@@ -67,6 +72,7 @@ impl Globals {
             projection: Projection::Perspective,
             ..scene.camera
         };
+        let forward = scene.camera.forward();
         // Far beyond any use, but inside the limits of f32.
         let exposure = scene.camera.exposure.clamp(-32.0, 32.0).exp2();
         Self {
@@ -84,6 +90,13 @@ impl Globals {
             horizon: scene.sky.horizon.extend(scene.haze_distance.max(1e-3)),
             ground: scene.sky.ground.extend(0.0),
             irradiance: irradiance(&scene.sky).map(|light| light.extend(0.0)),
+            view_depth: forward.extend(-forward.dot(scene.camera.position)),
+            clusters: Vec4::new(
+                GRID[0] as f32 / size.x,
+                GRID[1] as f32 / size.y,
+                clusters.depth_scale,
+                clusters.depth_offset,
+            ),
         }
     }
 }
@@ -120,6 +133,44 @@ impl Instance {
             options: Vec4::new(grid, metallic, 0.0, 0.0),
             emissive: material.emissive.extend(0.0),
             ..Self::from_mesh(object.transform)
+        }
+    }
+}
+
+/// Matches `Light` in `lights.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct GpuLight {
+    position: Vec3,
+    range: f32,
+    color: Vec3,
+    cone_scale: f32,
+    direction: Vec3,
+    cone_offset: f32,
+}
+
+impl GpuLight {
+    pub fn new(light: &Light) -> Self {
+        let (direction, cone_scale, cone_offset) = match light.kind {
+            // The same strength at any angle.
+            LightKind::Point => (Vec3::ZERO, 0.0, 1.0),
+            LightKind::Spot {
+                direction,
+                inner_angle,
+                outer_angle,
+            } => {
+                let outer = outer_angle.cos();
+                let scale = 1.0 / (inner_angle.cos() - outer).max(1e-3);
+                (direction.normalize_or_zero(), scale, -outer * scale)
+            }
+        };
+        Self {
+            position: light.position,
+            range: light.range,
+            color: light.color.max(Vec3::ZERO),
+            cone_scale,
+            direction,
+            cone_offset,
         }
     }
 }

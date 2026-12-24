@@ -13,9 +13,9 @@ use common::{Surface, blurred, gathered};
 use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 use image::Rgba;
 use quilha_render::{
-    Camera, ColorSpace, Filter, Gpu, Material, MaterialData, MaterialHandle, MeshData, MeshHandle,
-    MeshInstance, Object, OffscreenTarget, Projection, RenderError, Renderer, RgbaImage, Sampling,
-    Scene, Shape, Sky, Sun, TextureData, TextureHandle, Vertex, View, Wrap,
+    Camera, ColorSpace, Filter, Gpu, Light, LightKind, Material, MaterialData, MaterialHandle,
+    MeshData, MeshHandle, MeshInstance, Object, OffscreenTarget, Projection, RenderError, Renderer,
+    RgbaImage, Sampling, Scene, Shape, Sky, Sun, TextureData, TextureHandle, Vertex, View, Wrap,
 };
 
 /// Side of the images, in pixels.
@@ -1191,4 +1191,132 @@ fn shapes_can_be_metal_and_give_off_light() {
         ..matte(GOLD.to_array())
     };
     assert_color(&studio.draw(&scene), CENTER, gold.lit(Vec3::Z, 0.0, 1.0));
+}
+
+/// A lamp in front of the square of [`lamp_picture`], away from its middle.
+fn lamp(kind: LightKind) -> Light {
+    Light {
+        position: Vec3::new(1.4, -1.9, 1.2),
+        color: Vec3::new(3.0, 2.0, 1.0),
+        range: 3.0,
+        kind,
+        shadows: false,
+    }
+}
+
+/// Side in meters of what [`lamp_picture`] shows.
+const LAMP_VIEW: f32 = 8.0;
+
+/// A gray square that fills the picture, lit only by `lights`.
+fn lamp_picture(studio: &mut Studio, projection: Projection, lights: Vec<Light>) -> RgbaImage {
+    let mesh = studio.quad();
+    let material = studio.material(MaterialData {
+        base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
+        roughness: 0.6,
+        ..Default::default()
+    });
+    let mut scene = sunlit(Vec3::Z);
+    scene.sun.color = Vec3::ZERO;
+    // Either projection shows the same part of the square.
+    scene.camera.position.z = 5.0;
+    scene.camera.fov_y = 2.0 * (LAMP_VIEW / 2.0 / 5.0).atan();
+    scene.camera.projection = projection;
+    scene.haze_distance = f32::INFINITY;
+    scene.lights = lights;
+    let large = Mat4::from_scale(Vec3::splat(20.0));
+    scene.meshes.push(instance(mesh, material, large));
+    studio.draw(&scene)
+}
+
+const PROJECTIONS: [Projection; 2] = [
+    Projection::Perspective,
+    Projection::Orthographic {
+        height: LAMP_VIEW,
+        far: 100.0,
+    },
+];
+
+/// Every pixel, so a seam between clusters or a lost one would show.
+#[test]
+fn lamps_follow_the_reference_in_every_pixel() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let axis = Vec3::new(0.3, 0.2, -1.0);
+    let (inner, outer) = (0.4, 0.8);
+    let spot = LightKind::Spot {
+        direction: axis * 2.0,
+        inner_angle: inner,
+        outer_angle: outer,
+    };
+    for projection in PROJECTIONS {
+        for kind in [LightKind::Point, spot] {
+            let light = lamp(kind);
+            let picture = lamp_picture(&mut studio, projection, vec![light]);
+            let (mut lit, mut dark) = (0, 0);
+            for (x, y) in (0..SIZE).flat_map(|x| (0..SIZE).map(move |y| (x, y))) {
+                let meters = |pixel: u32| ((pixel as f32 + 0.5) / SIZE as f32 - 0.5) * LAMP_VIEW;
+                let point = Vec3::new(meters(x), -meters(y), 0.0);
+                let offset = light.position - point;
+                let distance = offset.length();
+                let window = (1.0 - (distance / light.range).powi(4)).max(0.0).powi(2);
+                let cone = match kind {
+                    LightKind::Point => 1.0,
+                    LightKind::Spot { .. } => {
+                        let cosine = axis.normalize().dot(-offset.normalize());
+                        let t = (cosine - outer.cos()) / (inner.cos() - outer.cos());
+                        let t = t.clamp(0.0, 1.0);
+                        t * t * (3.0 - 2.0 * t)
+                    }
+                };
+                let surface = Surface {
+                    roughness: 0.6,
+                    view: match projection {
+                        Projection::Perspective => (Vec3::Z * 5.0 - point).normalize(),
+                        Projection::Orthographic { .. } => Vec3::Z,
+                    },
+                    ..matte([0.5; 3])
+                };
+                let strength = window * cone / (distance * distance);
+                let [response, ..] = surface.lit(offset, strength, 0.0);
+                assert_color(&picture, (x, y), (light.color * response).to_array());
+                *(if strength > 0.0 { &mut lit } else { &mut dark }) += 1;
+            }
+            assert!(lit > 200 && dark > 200, "{lit}, {dark}");
+        }
+    }
+}
+
+#[test]
+fn many_lamps_add_up() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let one = lamp(LightKind::Point);
+    let expected = lamp_picture(&mut studio, PROJECTIONS[0], vec![one]);
+    let part = Light {
+        color: one.color / 200.0,
+        ..one
+    };
+    let picture = lamp_picture(&mut studio, PROJECTIONS[0], vec![part; 200]);
+    for (actual, expected) in picture.pixels().zip(expected.pixels()) {
+        for (actual, expected) in actual.0.into_iter().zip(expected.0) {
+            assert!(actual.abs_diff(expected) <= 1, "{actual}, not {expected}");
+        }
+    }
+    // Each one is itself: only the last shines.
+    let mut lamps = vec![
+        Light {
+            color: Vec3::ZERO,
+            ..one
+        };
+        199
+    ];
+    lamps.push(one);
+    assert_eq!(lamp_picture(&mut studio, PROJECTIONS[0], lamps), expected);
+    // More than fit: some are left out, but nothing breaks.
+    lamp_picture(&mut studio, PROJECTIONS[0], vec![one; 1000]);
+    // Gone in the next frame.
+    let dark = lamp_picture(&mut studio, PROJECTIONS[0], Vec::new());
+    assert_color(&dark, CENTER, [0.0; 3]);
 }

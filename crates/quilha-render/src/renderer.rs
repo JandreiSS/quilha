@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use image::{Rgba, RgbaImage};
 
+use crate::clusters::{self, CLUSTERS, MAX_LIGHTS, Mask};
 use crate::environment::Environment;
 use crate::graph::{ColorOutput, Graph, GraphError, PassSpec, TextureId, TexturePool, TextureSpec};
 use crate::handle::RendererId;
@@ -12,7 +13,7 @@ use crate::pipelines::{DEPTH_FORMAT, Faces, HDR_FORMAT, Layouts, Pipelines, SAMP
 use crate::profiler::Profiler;
 use crate::shaders::{ShaderSources, ShaderWatch};
 use crate::texture::{MipmapGenerator, Texture};
-use crate::uniforms::{Globals, Instance, is_mirrored};
+use crate::uniforms::{Globals, GpuLight, Instance, is_mirrored};
 use crate::{
     ColorSpace, FrameTimings, Gpu, MaterialData, MaterialHandle, MeshData, MeshHandle,
     MeshInstance, RenderError, Sampling, Scene, Shape, TextureData, TextureHandle, View,
@@ -47,6 +48,7 @@ pub struct Renderer {
     mipmaps: MipmapGenerator,
     globals: wgpu::Buffer,
     environment: Environment,
+    lights: LightBuffers,
     instances: InstanceBuffer,
     meshes: Vec<Mesh>,
     textures: Vec<Texture>,
@@ -57,6 +59,7 @@ pub struct Renderer {
     /// How many instances fit in one buffer of this GPU.
     max_instances: usize,
     excess_reported: bool,
+    excess_lights_reported: bool,
 }
 
 /// Positions in the renderer's lists.
@@ -90,7 +93,13 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let environment = Environment::new(device, &layouts.environment, &globals);
-        let instances = InstanceBuffer::new(device, &layouts.scene, &globals, &environment, 64);
+        let lights = LightBuffers::new(device);
+        let instances = InstanceBuffer::new(
+            device,
+            &layouts.scene,
+            &fixed_inputs(&globals, &environment, &lights),
+            64,
+        );
         let mipmaps = MipmapGenerator::new(device);
 
         let meshes = vec![
@@ -132,6 +141,7 @@ impl Renderer {
             mipmaps,
             globals,
             environment,
+            lights,
             instances,
             meshes,
             textures,
@@ -140,6 +150,7 @@ impl Renderer {
             foreign_handle_reported: false,
             max_instances: max_instances(&device.limits()),
             excess_reported: false,
+            excess_lights_reported: false,
         };
         if let Some(watch) = &renderer.shader_watch {
             tracing::info!("watching the shaders in {}", watch.folder().display());
@@ -268,7 +279,7 @@ impl Renderer {
     ) -> Result<(), RenderError> {
         self.reload_shaders(gpu);
         if let View::Scene(scene) = view {
-            self.upload(gpu, scene, size.0 as f32 / size.1 as f32);
+            self.upload(gpu, scene, size);
         }
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         // Out of `self` while the passes borrow it.
@@ -387,11 +398,27 @@ impl Renderer {
         );
     }
 
-    fn upload(&mut self, gpu: &Gpu, scene: &Scene, aspect: f32) {
-        gpu.queue.write_buffer(
+    fn upload(&mut self, gpu: &Gpu, scene: &Scene, size: (u32, u32)) {
+        let clusters =
+            clusters::assign(&scene.camera, size.0 as f32 / size.1 as f32, &scene.lights);
+        if clusters.overflow && !self.excess_lights_reported {
+            self.excess_lights_reported = true;
+            tracing::error!(
+                "more than {MAX_LIGHTS} lights are in view; the last ones of the scene are not \
+                 drawn. Remove some or shorten their range"
+            );
+        }
+        let lights: Vec<_> = clusters
+            .lights
+            .iter()
+            .map(|&index| GpuLight::new(&scene.lights[index]))
+            .collect();
+        let write = |buffer, data| gpu.queue.write_buffer(buffer, 0, data);
+        write(&self.lights.lights, bytemuck::cast_slice(&lights));
+        write(&self.lights.masks, bytemuck::cast_slice(&clusters.masks));
+        write(
             &self.globals,
-            0,
-            bytemuck::bytes_of(&Globals::new(scene, aspect)),
+            bytemuck::bytes_of(&Globals::new(scene, size, &clusters)),
         );
         let mut instances = Vec::with_capacity(scene.objects.len() + scene.meshes.len());
         self.draws.clear();
@@ -433,8 +460,7 @@ impl Renderer {
             self.instances = InstanceBuffer::new(
                 &gpu.device,
                 &self.layouts.scene,
-                &self.globals,
-                &self.environment,
+                &fixed_inputs(&self.globals, &self.environment, &self.lights),
                 instances.len().next_power_of_two().min(self.max_instances),
             );
         }
@@ -490,6 +516,48 @@ fn max_instances(limits: &wgpu::Limits) -> usize {
     (bytes / size_of::<Instance>() as u64).min(u64::from(u32::MAX)) as usize
 }
 
+/// Lamps and the clusters they reach.
+struct LightBuffers {
+    lights: wgpu::Buffer,
+    masks: wgpu::Buffer,
+}
+
+impl LightBuffers {
+    fn new(device: &wgpu::Device) -> Self {
+        let buffer = |label, size: usize| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: size as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        Self {
+            lights: buffer("lights", size_of::<GpuLight>() * MAX_LIGHTS),
+            masks: buffer("clusters", size_of::<Mask>() * CLUSTERS),
+        }
+    }
+}
+
+/// What the scene shaders read besides the instances, whose buffer grows.
+fn fixed_inputs<'a>(
+    globals: &'a wgpu::Buffer,
+    environment: &'a Environment,
+    lights: &'a LightBuffers,
+) -> Vec<wgpu::BindGroupEntry<'a>> {
+    let [sky, brdf, sampler] = environment.resources();
+    [
+        (0, globals.as_entire_binding()),
+        (2, lights.lights.as_entire_binding()),
+        (3, lights.masks.as_entire_binding()),
+        (4, sky),
+        (5, brdf),
+        (6, sampler),
+    ]
+    .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
+    .to_vec()
+}
+
 struct InstanceBuffer {
     buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
@@ -500,8 +568,7 @@ impl InstanceBuffer {
     fn new(
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
-        globals: &wgpu::Buffer,
-        environment: &Environment,
+        fixed_inputs: &[wgpu::BindGroupEntry<'_>],
         capacity: usize,
     ) -> Self {
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -510,32 +577,15 @@ impl InstanceBuffer {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let [sky, brdf, sampler] = environment.resources();
+        let mut entries = fixed_inputs.to_vec();
+        entries.push(wgpu::BindGroupEntry {
+            binding: 1,
+            resource: buffer.as_entire_binding(),
+        });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("scene"),
             layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: globals.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: sky,
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: brdf,
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: sampler,
-                },
-            ],
+            entries: &entries,
         });
         Self {
             buffer,
@@ -588,6 +638,7 @@ mod tests {
                 ("sky.wgsl", SKY),
                 ("brdf.wgsl", include_str!("shaders/brdf.wgsl")),
                 ("environment.wgsl", ENVIRONMENT),
+                ("lights.wgsl", LIGHTS),
                 ("scene.wgsl", SCENE),
                 ("tonemap.wgsl", TONEMAP),
                 ("triangle.wgsl", include_str!("shaders/triangle.wgsl")),
@@ -612,6 +663,7 @@ mod tests {
     const COMMON: &str = include_str!("shaders/common.wgsl");
     const SKY: &str = include_str!("shaders/sky.wgsl");
     const ENVIRONMENT: &str = include_str!("shaders/environment.wgsl");
+    const LIGHTS: &str = include_str!("shaders/lights.wgsl");
     const SCENE: &str = include_str!("shaders/scene.wgsl");
     const TONEMAP: &str = include_str!("shaders/tonemap.wgsl");
 
@@ -707,6 +759,13 @@ mod tests {
                 (
                     "environment.wgsl",
                     edited(ENVIRONMENT, "fn fs_brdf(", "fn renamed(").into_bytes(),
+                ),
+            ),
+            (
+                "larger light",
+                (
+                    "lights.wgsl",
+                    edited(LIGHTS, "    range: f32,", "    range: f32, more: vec4f,").into_bytes(),
                 ),
             ),
             ("tonemap syntax", tonemap("fn fs_main(", "fn fs_main((")),

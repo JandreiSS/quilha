@@ -1,4 +1,4 @@
-// Meshes, lit by the sun and the sky.
+// Meshes, lit by the sun, the sky and the lamps.
 
 struct Material {
     base_color: vec4f,
@@ -157,15 +157,9 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     let mirrored = reflect(-to_camera, normal);
     var lit = emissive + diffuse * sky_irradiance(normal) + specular * sky_light(mirrored, roughness);
 
-    let to_sun = globals.to_sun.xyz;
-    let n_l = dot(normal, to_sun);
-    if n_l > 0.0 {
-        let half_vector = normalize(to_sun + to_camera);
-        let fresnel = mix(f0, vec3f(f90), fresnel_weight(dot(to_camera, half_vector)));
-        let highlight = fresnel * bounces
-            * distribution(normal, half_vector, alpha) * visibility(n_l, n_v, alpha);
-        lit += (diffuse / PI + highlight) * globals.sun_color.rgb * n_l;
-    }
+    let point = Surface(normal, to_camera, n_v, alpha, f0, f90, bounces, diffuse);
+    lit += globals.sun_color.rgb * respond(point, globals.to_sun.xyz);
+    lit += lamp_light(point, in.world, in.position.xy);
 
     let haze = (1.0 - exp(-pow(distance / globals.horizon.a, 2.0))) * globals.camera.w;
     return vec4f(expose(mix(lit, globals.horizon.rgb, haze)), 1.0);

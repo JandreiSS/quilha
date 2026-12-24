@@ -1,14 +1,16 @@
+use crate::clusters::{CLUSTERS, MAX_LIGHTS, Mask};
 use crate::environment::{BRDF_FORMAT, SKY_FORMAT};
 use crate::material::create_material_layout;
 use crate::mesh::Vertex;
 use crate::shaders::ShaderSources;
 use crate::texture::texture_binding;
-use crate::uniforms::{Globals, Instance};
+use crate::uniforms::{Globals, GpuLight, Instance};
 
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Holds light of any strength until the tone curve.
 pub(crate) const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub(crate) const SAMPLES: u32 = 4;
+
 /// What shaders receive from the renderer. Buffer sizes are declared, so a
 /// shader that expects more data fails when built instead of when drawing.
 pub(crate) struct Layouts {
@@ -41,6 +43,16 @@ impl Layouts {
             ty,
             count: None,
         };
+        let storage = |binding, size: usize| {
+            fragment(
+                binding,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(size as u64),
+                },
+            )
+        };
         let scene = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("scene"),
             entries: &[
@@ -50,6 +62,8 @@ impl Layouts {
                     wgpu::BufferBindingType::Storage { read_only: true },
                     size_of::<Instance>(),
                 ),
+                storage(2, size_of::<GpuLight>() * MAX_LIGHTS),
+                storage(3, size_of::<Mask>() * CLUSTERS),
                 fragment(4, texture_binding()),
                 fragment(5, texture_binding()),
                 fragment(

@@ -23,7 +23,8 @@ pub struct Scene {
     pub objects: Vec<Object>,
     /// Loaded meshes, drawn along with `objects`.
     pub meshes: Vec<MeshInstance>,
-    /// Lamps. Not drawn yet: they have no effect on the image.
+    /// Lamps. The first 256 in view are drawn; those with values that are not
+    /// finite, or without range or direction, are not.
     pub lights: Vec<Light>,
     /// Meters at which the horizon color covers about two thirds of a surface.
     /// Raise it for large scenes; infinity turns the haze off.
@@ -149,7 +150,7 @@ impl Default for Sun {
 }
 
 /// A lamp: light that comes from a point and fades with the square of the
-/// distance. No effect yet: see [`Scene::lights`].
+/// distance.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Light {
     pub position: Vec3,
@@ -158,6 +159,7 @@ pub struct Light {
     /// Meters at which the light has faded to nothing.
     pub range: f32,
     pub kind: LightKind,
+    /// No effect yet: nothing casts shadows.
     pub shadows: bool,
 }
 
