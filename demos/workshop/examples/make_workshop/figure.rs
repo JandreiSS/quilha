@@ -554,9 +554,9 @@ fn turned(x: f32, y: f32, z: f32) -> Quat {
 fn idle(at: f32) -> Pose {
     let (sway, breath) = (at.sin(), (at * 2.0 - 0.6).sin());
     let mut turns = [Quat::IDENTITY; 17];
-    turns[HIPS] = turned(0.0, 1.5 * sway, -1.0 * sway);
-    turns[SPINE] = turned(0.4 * breath, -1.0 * sway, 1.2 * sway);
-    turns[CHEST] = turned(-1.0 * breath, 1.0 * sway, 0.6 * sway);
+    turns[HIPS] = turned(0.0, 1.5 * sway, -sway);
+    turns[SPINE] = turned(0.4 * breath, -sway, 1.2 * sway);
+    turns[CHEST] = turned(-breath, 1.0 * sway, 0.6 * sway);
     turns[NECK] = turned(0.6 * breath, 5.0 * (at - 0.5).sin(), 0.0);
     turns[HEAD] = turned(
         1.5 * (at * 2.0).cos() + 1.0,
