@@ -7,7 +7,7 @@ use std::path::Path;
 use demo_model::ModelDemo;
 use quilha_engine::render::{Gpu, OffscreenTarget, Renderer, View};
 use quilha_engine::render::{RenderError, RgbaImage};
-use quilha_engine::scene::{Document, Model, SceneApp, check_models};
+use quilha_engine::scene::{Document, LightStatus, Model, SceneApp, check_light, check_models};
 use quilha_engine::{App, CaptureOptions, EngineError, Input, capture};
 
 const SIZE: (u32, u32) = (480, 270);
@@ -134,6 +134,23 @@ fn scene_files_place_models() {
         };
         assert_golden(name, &image);
     }
+}
+
+/// A closed room, lit by the light in `scenes/room.light`.
+#[test]
+fn the_room_shows_its_baked_light() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes/room.ron");
+    let document = Document::open(&path).expect("the scene is valid");
+    let status = check_light(&document).expect("the light can be read");
+    assert_eq!(
+        status,
+        LightStatus::Current,
+        "run `quilha bake demos/model/scenes/room.ron`"
+    );
+    let Some(image) = draw(&mut SceneApp::from_document("room", &document)) else {
+        return;
+    };
+    assert_golden("room", &image);
 }
 
 #[test]
