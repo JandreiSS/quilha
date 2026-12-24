@@ -19,6 +19,7 @@ pub mod scene;
 mod script;
 mod window;
 
+pub use animation::rest_poses;
 pub use app::{App, CursorMode, WindowMode};
 pub use audio::{Audio, Play, Sound, SoundData, Voice};
 pub use bake::bake;
@@ -28,6 +29,7 @@ pub use character::Eye;
 pub use error::EngineError;
 pub use input::{Action, Input};
 pub use model::upload_model;
+pub use physics::{Impact, Physics, RayHit};
 pub use profile::{
     Device, PassProfile, Profile, ProfileOptions, Spread, Times, profile, profile_with,
 };

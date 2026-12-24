@@ -7,8 +7,8 @@ use quilha_render::{Gpu, OffscreenTarget, Renderer};
 
 use crate::EngineError;
 use crate::scene::{
-    Document, LightFile, bake_settings, extract, light_path, load_models, scene_key, spawn,
-    static_entities, write_atomic,
+    Document, LightFile, bake_settings, extract, light_path, read_models, scene_key, spawn,
+    static_entities, upload_models, write_atomic,
 };
 
 /// Bakes the light of the `LightVolume` and of the `ReflectionProbe`s of the
@@ -30,10 +30,13 @@ pub fn bake(document: &Document) -> Result<PathBuf, EngineError> {
     let gpu = Gpu::headless()?;
     let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
     let folder = scene_file.parent().unwrap_or(Path::new(""));
-    let (models, fingerprints) = load_models(&mut world, folder, &gpu, &mut renderer)?;
+    let (models, fingerprints) = {
+        let mut files = read_models(&mut world, folder)?;
+        upload_models(&mut files, folder, &gpu, &mut renderer)?
+    };
     let key = scene_key(document, fingerprints)?;
     // Without baked light: the bake starts from the sky and the lamps.
-    let scene = extract(&mut world, &models);
+    let scene = extract(&mut world, &models, 1.0);
     tracing::info!("baking the light of {}", scene_file.display());
     let light = renderer.bake(&gpu, &scene, &settings)?;
 
@@ -48,6 +51,7 @@ pub fn bake(document: &Document) -> Result<PathBuf, EngineError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::animation::tests::{Folder, gpu};
     use crate::scene::{LightStatus, check_light};
 
     #[test]
@@ -110,5 +114,34 @@ mod tests {
             [camera, floor],
             [LightStatus::Current, LightStatus::Outdated]
         );
+    }
+
+    #[test]
+    fn a_figure_neither_enters_the_bake_nor_outdates_it() {
+        if gpu().is_none() {
+            return;
+        }
+        let folder = Folder::new("baked-figure");
+        let room = r#"
+            (id: "floor", components: [Shape(Plane)]),
+            (id: "volume", components: [Transform(scale: (2.0, 2.0, 2.0)), LightVolume()]),
+        "#;
+        let figure = |components: &str| {
+            let model = "Model(path: \"figure.glb\")";
+            format!("{room} (id: \"figure\", components: [{model}{components}]),")
+        };
+        let light = |scene: &str| std::fs::read(bake(&folder.scene(scene)).unwrap()).unwrap();
+        let resting = light(&figure(""));
+        let empty = light(room);
+        // In the middle of the volume, one that stays there does count.
+        assert_ne!(resting, empty);
+        let status = |scene: &str| check_light(&folder.scene(scene)).unwrap();
+        for clip in ["stand", "bend"] {
+            let playing = figure(&format!(", Animation(clip: \"{clip}\")"));
+            assert_eq!(status(&playing), LightStatus::Current);
+            assert_eq!(light(&playing), empty);
+        }
+        assert_eq!(status(room), LightStatus::Current);
+        assert_eq!(status(&figure("")), LightStatus::Outdated);
     }
 }

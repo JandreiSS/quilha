@@ -1,7 +1,7 @@
 //! A scene as an [`App`]: it can be flown around in a window or captured
 //! headless, and a game changes it through its `World`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use bevy_ecs::entity::Entity;
@@ -11,9 +11,12 @@ use glam::Vec3;
 use quilha_render::{self as render, Gpu, Renderer, View};
 
 use super::light_file::{bake_command, find_light};
-use super::models::{Fingerprints, load_models};
+use super::models::{Fingerprints, ModelFiles, missing_clip, read_models, upload_models};
 use super::world::{FallbackCamera, active_camera};
-use super::{Camera, Document, EntityRecord, Model, Models, Transform, extract, spawn};
+use super::{
+    Animation, Camera, Document, EntityRecord, GpuModel, Model, Models, Transform, extract, spawn,
+};
+use crate::animation::advance;
 use crate::{App, EngineError, FlyCamera, Input};
 
 pub struct SceneApp {
@@ -24,7 +27,11 @@ pub struct SceneApp {
     scene: render::Scene,
     /// Where the paths of `Model` start.
     folder: PathBuf,
+    /// Read, but without their images once `loaded`.
+    files: Option<ModelFiles>,
     models: Models,
+    /// Already in the log, by model and name.
+    missing_clips: HashSet<(String, String)>,
     loaded: bool,
     /// The scene as written, for its baked light.
     document: Option<Document>,
@@ -48,7 +55,7 @@ impl SceneApp {
         let mut world = World::new();
         let ids = spawn(&mut world, entities);
         let models = Models::new();
-        let scene = extract(&mut world, &models);
+        let scene = extract(&mut world, &models, 1.0);
         Self {
             title: title.into(),
             world,
@@ -56,7 +63,9 @@ impl SceneApp {
             fly: FlyCamera::default(),
             scene,
             folder: PathBuf::new(),
+            files: None,
             models,
+            missing_clips: HashSet::new(),
             loaded: false,
             document: None,
             light: None,
@@ -76,6 +85,17 @@ impl SceneApp {
     /// The entity spawned from the record with this id.
     pub fn entity(&self, id: &str) -> Option<Entity> {
         self.ids.get(id).copied()
+    }
+
+    /// The world and its models on the CPU, for physics. Needs no GPU: reads the
+    /// files the first time, which [`App::load`] then does not repeat.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the game loop calls it"))]
+    pub(crate) fn world_and_files(&mut self) -> Result<(&mut World, &ModelFiles), EngineError> {
+        let files = match self.files.take() {
+            Some(files) => files,
+            None => read_models(&mut self.world, &self.folder)?,
+        };
+        Ok((&mut self.world, self.files.insert(files)))
     }
 
     /// Sends the baked light of the scene to the GPU. A scene that cannot have
@@ -110,10 +130,24 @@ impl SceneApp {
         Ok(())
     }
 
-    /// What to draw now.
-    fn refresh(&mut self) {
-        self.scene = extract(&mut self.world, &self.models);
+    /// What to draw now. `alpha` as in [`extract`].
+    pub(crate) fn refresh(&mut self, alpha: f32) {
+        self.warn_about_missing_clips();
+        self.scene = extract(&mut self.world, &self.models, alpha);
         self.scene.light = self.light;
+    }
+
+    /// Says once that a clip does not exist: the model stays at rest.
+    fn warn_about_missing_clips(&mut self) {
+        let mut query = self.world.query::<(&Model, &Animation)>();
+        for (Model { path }, Animation { clip, .. }) in query.iter(&self.world) {
+            let rig = self.models.get(path).and_then(|model| model.rig.as_ref());
+            if let Some(problem) = rig.and_then(|rig| missing_clip(rig, clip, path))
+                && self.missing_clips.insert((path.clone(), clip.clone()))
+            {
+                tracing::warn!("{problem}");
+            }
+        }
     }
 
     /// Says once that a model added while running is not on the GPU.
@@ -127,7 +161,7 @@ impl SceneApp {
                     "was not loaded. Call SceneApp::load from the load of your App"
                 };
                 tracing::warn!("model {:?} is not drawn: it {cause}", model.path);
-                self.models.insert(model.path.clone(), Vec::new());
+                self.models.insert(model.path.clone(), GpuModel::default());
             }
         }
     }
@@ -182,18 +216,26 @@ impl App for SceneApp {
     }
 
     fn load(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<(), EngineError> {
-        let (models, fingerprints) = load_models(&mut self.world, &self.folder, gpu, renderer)?;
+        // Loading again needs the images again.
+        let read = self.files.take().filter(|_| !self.loaded);
+        let mut files = match read {
+            Some(files) => files,
+            None => read_models(&mut self.world, &self.folder)?,
+        };
+        let (models, fingerprints) = upload_models(&mut files, &self.folder, gpu, renderer)?;
+        self.files = Some(files);
         self.models = models;
         self.loaded = true;
         self.load_light(gpu, renderer, fingerprints)?;
-        self.refresh();
+        self.refresh(1.0);
         Ok(())
     }
 
     fn update(&mut self, input: &Input, dt: f32) {
         self.fly_camera(input, dt);
         self.warn_about_missing_models();
-        self.refresh();
+        advance(&mut self.world, dt);
+        self.refresh(1.0);
         self.world.clear_trackers();
     }
 
@@ -262,8 +304,39 @@ mod tests {
         let mut app = SceneApp::new("Test", &[record("ship", None, vec![model])]);
         assert!(app.models.is_empty());
         app.update(&Input::default(), 0.016);
-        assert!(app.models["a.glb"].is_empty());
+        assert!(app.models["a.glb"].parts.is_empty());
         assert!(scene(&app).meshes.is_empty());
+    }
+
+    #[test]
+    fn models_are_read_for_physics_before_any_gpu() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../demos/model/scenes");
+        let document = Document::open(folder.join("harbor.ron")).unwrap();
+        let mut app = SceneApp::from_document("Test", &document);
+        let (_, files) = app.world_and_files().unwrap();
+        assert!(!files.is_empty());
+        let has_images = |app: &SceneApp| {
+            let mut files = app.files.iter().flat_map(|files| files.values());
+            files.any(|model| !model.images.is_empty())
+        };
+        let textured = has_images(&app);
+
+        let gpu = match Gpu::headless() {
+            Ok(gpu) => gpu,
+            Err(RenderError::NoAdapter { .. }) if std::env::var("QUILHA_REQUIRE_GPU").is_err() => {
+                eprintln!("SKIPPED: no GPU available");
+                return;
+            }
+            Err(error) => panic!("{error}"),
+        };
+        // Twice, as when two pictures are taken of the same app.
+        for _ in 0..2 {
+            let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+            app.load(&gpu, &mut renderer).unwrap();
+            assert!(!scene(&app).meshes.is_empty());
+            assert!(!has_images(&app));
+        }
+        assert!(textured, "a scene without textures tests nothing");
     }
 
     #[test]

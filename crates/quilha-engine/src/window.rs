@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use glam::Vec2;
 use quilha_core::FrameClock;
-use quilha_render::{Gpu, Renderer, WindowSurface};
+use quilha_render::{Gpu, Renderer, WindowSurface, point_size};
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
@@ -335,12 +335,6 @@ fn looks(mode: CursorMode, focused: bool, right_held: bool) -> bool {
     }
 }
 
-/// Pixels of one point of the interface.
-// Same rule as `quilha_render::point_size`, which replaces this when it exists.
-fn point_size((width, height): (u32, u32)) -> f32 {
-    (height as f32 / 720.0).min(width as f32 / 960.0)
-}
-
 /// From pixels of the window to points from the center of the picture.
 fn to_points(at: PhysicalPosition<f64>, size: (u32, u32)) -> Vec2 {
     let center = Vec2::new(size.0 as f32, size.1 as f32) / 2.0;
@@ -356,15 +350,6 @@ fn is_exit_key(key: PhysicalKey, state: ElementState, is_synthetic: bool) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_point_follows_the_height_or_a_narrow_width() {
-        assert_eq!(point_size((1280, 720)), 1.0);
-        assert_eq!(point_size((2560, 1440)), 2.0);
-        // Wider than 4:3, the height decides; narrower, the width.
-        assert_eq!(point_size((3440, 1440)), 2.0);
-        assert_eq!(point_size((480, 720)), 0.5);
-    }
 
     #[test]
     fn the_cursor_is_measured_from_the_center() {

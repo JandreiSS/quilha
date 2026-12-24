@@ -274,7 +274,13 @@ fn physics(entities: &[EntityRecord], ids: &HashMap<&str, usize>, issues: &mut V
                         issue(place, Problem::MovingMeshCollider { body });
                     }
                 }
-                ComponentData::Walker(_) => {
+                ComponentData::Walker(walker) => {
+                    // It is a capsule: a ball at each end.
+                    if walker.height < 2.0 * walker.radius {
+                        let place = Place::Field(ComponentKind::Walker, "height");
+                        let (height, radius) = (walker.height, walker.radius);
+                        issue(place, Problem::ShortWalker { height, radius });
+                    }
                     if entity.component(ComponentKind::Body).is_some() {
                         issue(place, Problem::WalkerWithBody);
                     }
@@ -503,7 +509,9 @@ mod tests {
                     found.retain(|problem| {
                         !matches!(
                             problem,
-                            Problem::SpotAngles { .. } | Problem::MeshColliderWithoutModel
+                            Problem::SpotAngles { .. }
+                                | Problem::ShortWalker { .. }
+                                | Problem::MeshColliderWithoutModel
                         )
                     });
                     assert_eq!(found.is_empty(), valid, "{text}");
@@ -852,6 +860,22 @@ mod tests {
             first: "a".to_owned(),
         };
         assert_eq!(found(&two), [("b", second)]);
+    }
+
+    #[test]
+    fn a_walker_is_at_least_as_tall_as_it_is_wide() {
+        let sized = |height, radius| {
+            problems(vec![ComponentData::Walker(Walker {
+                height,
+                radius,
+                ..Walker::default()
+            })])
+        };
+        assert_eq!(sized(0.6, 0.3), []);
+        let (height, radius) = (0.5, 0.3);
+        let short = Problem::ShortWalker { height, radius };
+        assert!(short.to_string().contains("at least 0.6"), "{short}");
+        assert_eq!(sized(height, radius), [short]);
     }
 
     #[test]

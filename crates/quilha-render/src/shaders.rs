@@ -32,6 +32,7 @@ pub(crate) struct ShaderSources {
     temporal: Cow<'static, str>,
     bloom: Cow<'static, str>,
     tonemap: Cow<'static, str>,
+    overlay: Cow<'static, str>,
     triangle: Cow<'static, str>,
 }
 
@@ -58,6 +59,7 @@ impl ShaderSources {
         temporal: Cow::Borrowed(include_str!("shaders/temporal.wgsl")),
         bloom: Cow::Borrowed(include_str!("shaders/bloom.wgsl")),
         tonemap: Cow::Borrowed(include_str!("shaders/tonemap.wgsl")),
+        overlay: Cow::Borrowed(include_str!("shaders/overlay.wgsl")),
         triangle: Cow::Borrowed(include_str!("shaders/triangle.wgsl")),
     };
 
@@ -92,6 +94,7 @@ impl ShaderSources {
             temporal: file("temporal.wgsl")?,
             bloom: file("bloom.wgsl")?,
             tonemap: file("tonemap.wgsl")?,
+            overlay: file("overlay.wgsl")?,
             triangle: file("triangle.wgsl")?,
         })
     }
@@ -235,6 +238,17 @@ impl ShaderSources {
         }
     }
 
+    /// Text and boxes over the finished picture.
+    pub fn overlay(&self) -> ShaderModule<'_> {
+        ShaderModule {
+            label: "overlay",
+            files: vec![
+                ("common.wgsl", &self.common),
+                ("overlay.wgsl", &self.overlay),
+            ],
+        }
+    }
+
     pub fn triangle(&self) -> ShaderModule<'_> {
         ShaderModule {
             label: "triangle",
@@ -255,6 +269,7 @@ impl ShaderSources {
             self.temporal(),
             self.bloom(),
             self.tonemap(),
+            self.overlay(),
             self.triangle(),
             self.capture(),
             self.probes(),
@@ -371,6 +386,6 @@ mod tests {
             assert!(guide.contains(&format!("{name} at line ")), "{name}");
             files += 1;
         }
-        assert!(files > 20, "{files}");
+        assert!(files > 21, "{files}");
     }
 }

@@ -32,7 +32,7 @@ Variáveis:
 
 - `QUILHA_LOG=debug`: log.
 - `WGPU_BACKEND=dx12`: backend gráfico; o padrão é Vulkan.
-- `QUILHA_SHADER_DIR=crates/quilha-render/src/shaders`: lê os 22 arquivos `.wgsl` dessa pasta (a lista está em `crates/quilha-render/src/shaders.rs`) e aplica cada edição na janela aberta. Um arquivo faltando ou um shader inválido vira erro no log e o anterior continua em uso. Sem a variável, valem os shaders embutidos.
+- `QUILHA_SHADER_DIR=crates/quilha-render/src/shaders`: lê os 23 arquivos `.wgsl` dessa pasta (a lista está em `crates/quilha-render/src/shaders.rs`) e aplica cada edição na janela aberta. Um arquivo faltando ou um shader inválido vira erro no log e o anterior continua em uso. Sem a variável, valem os shaders embutidos.
 
 ## Verificação
 

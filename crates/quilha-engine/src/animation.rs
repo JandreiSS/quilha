@@ -1,1 +1,785 @@
 //! Plays the clips of skinned models.
+//!
+//! [`advance`] moves the clocks at each step, and a [`Poser`] works out where the
+//! joints are when it is time to draw.
+
+use bevy_ecs::component::Component;
+use bevy_ecs::entity::Entity;
+use bevy_ecs::query::{With, Without};
+use bevy_ecs::world::World;
+use glam::Mat4;
+use quilha_assets::{Channel, Clip, Model, Node, Placement, Skin, Values};
+use quilha_render::Pose;
+
+use crate::scene::Animation;
+
+/// Clips that can be mixed. Only changing clips many times within a fade needs
+/// more, and by then the oldest one hardly shows.
+const MAX_LAYERS: usize = 4;
+
+/// What bends the meshes of a model.
+#[derive(Debug, Clone)]
+pub(crate) struct Rig {
+    nodes: Vec<Node>,
+    pub skins: Vec<Skin>,
+    clips: Vec<Clip>,
+}
+
+impl Rig {
+    /// `None` if nothing in the model bends.
+    pub fn of(model: &Model) -> Option<Self> {
+        (!model.skins.is_empty()).then(|| Self {
+            nodes: model.nodes.clone(),
+            skins: model.skins.clone(),
+            clips: model.clips.clone(),
+        })
+    }
+
+    /// The clip that [`Animation::clip`] names.
+    fn clip(&self, name: &str) -> Option<&Clip> {
+        if name.is_empty() {
+            self.clips.first()
+        } else {
+            self.clips.iter().find(|clip| clip.name == name)
+        }
+    }
+
+    /// The names of the clips, if [`Animation::clip`] is none of them.
+    pub fn names_without(&self, name: &str) -> Option<Vec<String>> {
+        let missing = !name.is_empty() && self.clip(name).is_none();
+        missing.then(|| self.clips.iter().map(|clip| clip.name.clone()).collect())
+    }
+}
+
+/// The clocks of an [`Animation`]. Clips are kept by name, as they are only
+/// looked up in the model to draw them.
+#[derive(Component, Debug)]
+pub(crate) struct Playing {
+    /// Never empty. Each one covers the ones before it as it fades in.
+    layers: Vec<Layer>,
+    /// How far the last step took the clips, and the fades.
+    moved: f64,
+    dt: f32,
+}
+
+#[derive(Debug)]
+struct Layer {
+    clip: String,
+    repeat: bool,
+    /// Seconds of the clip already played, not wrapped.
+    time: f64,
+    /// Seconds since it began to fade in, out of `fade`.
+    faded: f32,
+    fade: f32,
+}
+
+impl Layer {
+    fn new(animation: &Animation, fade: f32) -> Self {
+        Self {
+            clip: animation.clip.clone(),
+            repeat: animation.repeat,
+            time: 0.0,
+            faded: 0.0,
+            fade,
+        }
+    }
+
+    /// From 0 to 1, `back` seconds ago.
+    fn weight(&self, back: f32) -> f32 {
+        if self.fade > 0.0 {
+            ((self.faded - back) / self.fade).clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
+    }
+}
+
+impl Playing {
+    fn new(animation: &Animation) -> Self {
+        Self {
+            layers: vec![Layer::new(animation, 0.0)],
+            moved: 0.0,
+            dt: 0.0,
+        }
+    }
+
+    /// Starts a step that may not move the clocks: from now on, the pose is drawn
+    /// as it is.
+    pub fn hold(&mut self) {
+        (self.moved, self.dt) = (0.0, 0.0);
+    }
+
+    fn advance(&mut self, animation: &Animation, dt: f32) {
+        let covered = self.layers.iter().rposition(|l| l.weight(0.0) >= 1.0);
+        self.layers.drain(..covered.unwrap_or(0));
+        match self.layers.last_mut() {
+            Some(top) if top.clip == animation.clip => top.repeat = animation.repeat,
+            _ => {
+                if self.layers.len() == MAX_LAYERS {
+                    self.layers.remove(0);
+                }
+                self.layers.push(Layer::new(animation, animation.fade));
+            }
+        }
+        self.moved = f64::from(dt) * f64::from(animation.speed);
+        self.dt = dt;
+        for layer in &mut self.layers {
+            layer.time += self.moved;
+            layer.faded += dt;
+        }
+    }
+}
+
+/// Moves the clocks of every [`Animation`] by `dt` seconds, and notices the ones
+/// that changed.
+pub(crate) fn advance(world: &mut World, dt: f32) {
+    let mut stopped = world.query_filtered::<Entity, (With<Playing>, Without<Animation>)>();
+    let stopped: Vec<Entity> = stopped.iter(world).collect();
+    for entity in stopped {
+        world.entity_mut(entity).remove::<Playing>();
+    }
+    let mut started = world.query_filtered::<(Entity, &Animation), Without<Playing>>();
+    let started: Vec<_> = started
+        .iter(world)
+        .map(|(entity, animation)| (entity, Playing::new(animation)))
+        .collect();
+    for (entity, playing) in started {
+        world.entity_mut(entity).insert(playing);
+    }
+    let mut playing = world.query::<(&Animation, &mut Playing)>();
+    for (animation, mut playing) in playing.iter_mut(world) {
+        playing.advance(animation, dt);
+    }
+}
+
+/// Works out poses, one after the other in the same memory.
+#[derive(Default)]
+pub(crate) struct Poser {
+    nodes: Vec<Placement>,
+    /// Of the layer being mixed in.
+    layer: Vec<Placement>,
+    /// From each node to the model.
+    worlds: Vec<Mat4>,
+}
+
+impl Poser {
+    /// Places the nodes as `entity` has them, `alpha` of the way from the step
+    /// before the last one (0) to the last one (1). Without an [`Animation`] they
+    /// are at rest.
+    pub fn pose(&mut self, rig: &Rig, world: &World, entity: Entity, alpha: f32) {
+        rest(&mut self.nodes, rig);
+        if let Some(animation) = world.get::<Animation>(entity) {
+            if let Some(playing) = world.get::<Playing>(entity) {
+                self.mix(rig, playing, alpha);
+            } else if let Some(clip) = rig.clip(&animation.clip) {
+                // No step was taken yet.
+                apply(&mut self.nodes, clip, 0.0);
+            }
+        }
+        self.connect(rig);
+    }
+
+    fn mix(&mut self, rig: &Rig, playing: &Playing, alpha: f32) {
+        let back = playing.moved * f64::from(1.0 - alpha);
+        for (index, layer) in playing.layers.iter().enumerate() {
+            let weight = layer.weight(playing.dt * (1.0 - alpha));
+            if index > 0 && weight <= 0.0 {
+                continue;
+            }
+            rest(&mut self.layer, rig);
+            if let Some(clip) = rig.clip(&layer.clip) {
+                let (time, duration) = (layer.time - back, f64::from(clip.duration));
+                let time = if layer.repeat && duration > 0.0 {
+                    time.rem_euclid(duration)
+                } else {
+                    time
+                };
+                apply(&mut self.layer, clip, time as f32);
+            }
+            if index == 0 || weight >= 1.0 {
+                std::mem::swap(&mut self.nodes, &mut self.layer);
+                continue;
+            }
+            for (below, above) in self.nodes.iter_mut().zip(&self.layer) {
+                below.translation = below.translation.lerp(above.translation, weight);
+                below.rotation = below.rotation.slerp(above.rotation, weight);
+                below.scale = below.scale.lerp(above.scale, weight);
+            }
+        }
+    }
+
+    fn connect(&mut self, rig: &Rig) {
+        self.worlds.clear();
+        // Parents come first.
+        for (node, place) in rig.nodes.iter().zip(&self.nodes) {
+            let local = place.matrix();
+            let world = node
+                .parent
+                .map_or(local, |parent| self.worlds[parent] * local);
+            self.worlds.push(world);
+        }
+    }
+
+    /// [`Pose::joints`] of a skin of the rig last posed.
+    pub fn joints(&self, skin: &Skin) -> Vec<Mat4> {
+        skin.joints
+            .iter()
+            .zip(&skin.inverse_binds)
+            .map(|(&node, bind)| self.worlds[node] * bind)
+            .collect()
+    }
+}
+
+fn rest(nodes: &mut Vec<Placement>, rig: &Rig) {
+    nodes.clear();
+    nodes.extend(rig.nodes.iter().map(|node| node.rest));
+}
+
+/// Moves what the clip moves. Before its first key and after its last one, the
+/// value is the nearest.
+fn apply(nodes: &mut [Placement], clip: &Clip, time: f32) {
+    for channel in &clip.channels {
+        let Channel { times, steps, .. } = channel;
+        let after = times.partition_point(|&key| key <= time);
+        let from = after.saturating_sub(1);
+        let to = if after == 0 || *steps || after == times.len() {
+            from
+        } else {
+            after
+        };
+        let part = if to == from {
+            0.0
+        } else {
+            (time - times[from]) / (times[to] - times[from])
+        };
+        let node = &mut nodes[channel.node];
+        match &channel.values {
+            Values::Translation(keys) => node.translation = keys[from].lerp(keys[to], part),
+            Values::Rotation(keys) => node.rotation = keys[from].slerp(keys[to], part),
+            Values::Scale(keys) => node.scale = keys[from].lerp(keys[to], part),
+        }
+    }
+}
+
+/// The skins of a model at rest, for [`Scene::poses`](quilha_render::Scene::poses):
+/// where the instances of [`upload_model`](crate::upload_model) look for them.
+pub fn rest_poses(model: &Model) -> Vec<Pose> {
+    let Some(rig) = Rig::of(model) else {
+        return Vec::new();
+    };
+    let mut poser = Poser::default();
+    rest(&mut poser.nodes, &rig);
+    poser.connect(&rig);
+    let joints = rig.skins.iter().map(|skin| poser.joints(skin));
+    joints.map(|joints| Pose { key: 0, joints }).collect()
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::path::PathBuf;
+
+    use glam::{Quat, Vec3};
+    use quilha_core::FIXED_DT;
+    use quilha_render::{Gpu, OffscreenTarget, RenderError, Renderer, RgbaImage, Scene, View};
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::scene::{Document, SceneApp, remember_places};
+    use crate::{App, Input};
+
+    /// The angle of the bent figure, in radians.
+    const BEND: f32 = -1.2;
+    /// Where the skeleton is in the model.
+    const AWAY: Vec3 = Vec3::new(0.25, 0.0, 0.0);
+
+    /// A GLB with a wall of tiles of four colors, 2 m tall, whose upper half
+    /// turns around the middle. Its clips are `stand`, with a single key, and
+    /// `bend`, which goes to [`BEND`] in 1 s and comes back in another. With
+    /// `modeled`, the wall has no skeleton and is already bent by that angle.
+    pub(crate) fn figure(modeled: Option<f32>) -> Vec<u8> {
+        let mut bin: Vec<u8> = Vec::new();
+        let (mut views, mut accessors) = (Vec::new(), Vec::new());
+        let mut accessor = |floats: &[f32], kind: &str, width: usize| {
+            views.push(json!({
+                "buffer": 0, "byteOffset": bin.len(), "byteLength": floats.len() * 4,
+            }));
+            bin.extend(floats.iter().flat_map(|number| number.to_le_bytes()));
+            accessors.push(json!({
+                "bufferView": views.len() - 1, "componentType": 5126, "type": kind,
+                "count": floats.len() / width,
+            }));
+            accessors.len() - 1
+        };
+        let mut primitives = Vec::new();
+        for color in 0..4 {
+            let (mut positions, mut normals) = (Vec::new(), Vec::new());
+            let (mut joints, mut weights) = (Vec::new(), Vec::new());
+            for (x, y) in (0..8).flat_map(|x| (0..16).map(move |y| (x, y))) {
+                if (x * 5 + y * 3) % 4 != color {
+                    continue;
+                }
+                for (dx, dy) in [(0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1)] {
+                    let point = Vec3::new((x + dx) as f32 - 4.0, (y + dy) as f32, 0.0) / 8.0;
+                    let top = if y >= 8 { 1.0 } else { 0.0 };
+                    let turn = Quat::from_rotation_z(modeled.unwrap_or(0.0) * top);
+                    let place = match modeled {
+                        Some(_) => AWAY + Vec3::Y + turn * (point - Vec3::Y),
+                        None => point,
+                    };
+                    positions.extend(place.to_array());
+                    normals.extend([0.0, 0.0, 1.0]);
+                    joints.push([0_u8, 1, 0, 0]);
+                    weights.extend([1.0 - top, top, 0.0, 0.0]);
+                }
+            }
+            let mut attributes = json!({
+                "POSITION": accessor(&positions, "VEC3", 3),
+                "NORMAL": accessor(&normals, "VEC3", 3),
+            });
+            if modeled.is_none() {
+                // Bytes, in the same buffer as if they were floats.
+                let bytes: Vec<f32> = joints.iter().map(|&j| f32::from_le_bytes(j)).collect();
+                let index = accessor(&bytes, "SCALAR", 1);
+                attributes["JOINTS_0"] = json!(index);
+                attributes["WEIGHTS_0"] = json!(accessor(&weights, "VEC4", 4));
+            }
+            primitives.push(json!({"attributes": attributes, "material": color}));
+        }
+        let colors = [
+            [0.9, 0.1, 0.1],
+            [0.1, 0.8, 0.1],
+            [0.1, 0.2, 0.9],
+            [0.9, 0.9, 0.9],
+        ];
+        let materials: Vec<Value> = colors
+            .iter()
+            .map(|[r, g, b]| {
+                json!({"doubleSided": true, "pbrMetallicRoughness": {
+                    "baseColorFactor": [r, g, b, 1.0], "metallicFactor": 0.0,
+                }})
+            })
+            .collect();
+        let mut doc = json!({
+            "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+            "nodes": [{"mesh": 0}], "meshes": [{"primitives": primitives}],
+            "materials": materials,
+        });
+        if modeled.is_none() {
+            let column = |y: f32| Mat4::from_translation(Vec3::Y * y).to_cols_array();
+            let binds = accessor(&[column(0.0), column(-1.0)].concat(), "MAT4", 16);
+            let times = accessor(&[0.0, 1.0, 2.0], "SCALAR", 1);
+            let turn = |angle| Quat::from_rotation_z(angle).to_array();
+            let turns = accessor(&[turn(0.0), turn(BEND), turn(0.0)].concat(), "VEC4", 4);
+            let start = accessor(&[0.0], "SCALAR", 1);
+            let still = accessor(&turn(0.0), "VEC4", 4);
+            let clip = |name: &str, times: usize, values: usize| {
+                json!({
+                    "name": name, "samplers": [{"input": times, "output": values}],
+                    "channels": [{"sampler": 0, "target": {"node": 2, "path": "rotation"}}],
+                })
+            };
+            doc["scenes"] = json!([{"nodes": [0, 1]}]);
+            doc["nodes"] = json!([
+                {"mesh": 0, "skin": 0},
+                {"translation": AWAY.to_array(), "children": [2]},
+                {"translation": [0, 1, 0]},
+            ]);
+            doc["skins"] = json!([{"joints": [1, 2], "inverseBindMatrices": binds}]);
+            doc["animations"] = json!([clip("stand", start, still), clip("bend", times, turns)]);
+        }
+        for primitive in doc["meshes"][0]["primitives"].as_array().unwrap() {
+            if let Some(joints) = primitive["attributes"]["JOINTS_0"].as_u64() {
+                let joints = &mut accessors[joints as usize];
+                joints["componentType"] = json!(5121);
+                joints["type"] = json!("VEC4");
+            }
+        }
+        doc["bufferViews"] = json!(views);
+        doc["accessors"] = json!(accessors);
+        doc["buffers"] = json!([{"byteLength": bin.len()}]);
+
+        let mut text = doc.to_string().into_bytes();
+        text.resize(text.len().next_multiple_of(4), b' ');
+        let mut glb = b"glTF".to_vec();
+        glb.extend(2_u32.to_le_bytes());
+        glb.extend(((12 + 8 + text.len() + 8 + bin.len()) as u32).to_le_bytes());
+        for (kind, chunk) in [(b"JSON", text), (b"BIN\0", bin)] {
+            glb.extend((chunk.len() as u32).to_le_bytes());
+            glb.extend(kind);
+            glb.extend(chunk);
+        }
+        glb
+    }
+
+    /// A folder with `figure.glb`, removed at the end.
+    pub(crate) struct Folder(pub PathBuf);
+
+    impl Folder {
+        pub(crate) fn new(name: &str) -> Self {
+            let name = format!("quilha-{name}-{}", std::process::id());
+            let folder = std::env::temp_dir().join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("figure.glb"), figure(None)).unwrap();
+            Self(folder)
+        }
+
+        /// Writes and opens a scene of these entities.
+        pub(crate) fn scene(&self, entities: &str) -> Document {
+            let path = self.0.join("scene.ron");
+            let text = format!("(version: 1, entities: [{entities}])");
+            std::fs::write(&path, text).unwrap();
+            Document::open(&path).unwrap()
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    pub(crate) fn gpu() -> Option<Gpu> {
+        match Gpu::headless() {
+            Ok(gpu) => Some(gpu),
+            Err(RenderError::NoAdapter { .. }) if std::env::var("QUILHA_REQUIRE_GPU").is_err() => {
+                eprintln!("SKIPPED: no GPU available");
+                None
+            }
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    fn channel(node: usize, times: &[f32], values: Values, steps: bool) -> Channel {
+        let times = times.to_vec();
+        Channel {
+            node,
+            times,
+            values,
+            steps,
+        }
+    }
+
+    /// A node under another, moved along X by `there`, from 0 to 2 and back in 2
+    /// s, and by `high`, which stays at 10. `jump` has steps, and `still` holds
+    /// both nodes at a single key.
+    fn rig() -> Rig {
+        let rest = Placement {
+            translation: Vec3::Y,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+        };
+        let xs = |xs: &[f32]| Values::Translation(xs.iter().map(|&x| Vec3::X * x).collect());
+        let clip = |name: &str, channel: Channel| Clip {
+            name: name.to_owned(),
+            duration: *channel.times.last().unwrap(),
+            channels: vec![channel],
+        };
+        Rig {
+            nodes: vec![
+                Node { parent: None, rest },
+                Node {
+                    parent: Some(0),
+                    rest,
+                },
+            ],
+            skins: vec![Skin {
+                joints: vec![1],
+                inverse_binds: vec![Mat4::from_translation(Vec3::Z)],
+            }],
+            clips: vec![
+                clip(
+                    "there",
+                    channel(1, &[0.0, 1.0, 2.0], xs(&[0.0, 2.0, 0.0]), false),
+                ),
+                clip("high", channel(1, &[0.0, 1.0], xs(&[10.0, 10.0]), false)),
+                clip("jump", channel(1, &[0.5, 1.0], xs(&[3.0, 4.0]), true)),
+                clip("still", channel(1, &[0.0], xs(&[7.0]), false)),
+            ],
+        }
+    }
+
+    fn playing(clip: &str) -> Animation {
+        Animation {
+            clip: clip.to_owned(),
+            ..Default::default()
+        }
+    }
+
+    /// Where the second node is, along X.
+    fn x(world: &World, entity: Entity, alpha: f32) -> f32 {
+        let (mut poser, rig) = (Poser::default(), rig());
+        poser.pose(&rig, world, entity, alpha);
+        poser.joints(&rig.skins[0])[0].w_axis.x
+    }
+
+    #[track_caller]
+    fn close(found: f32, expected: f32) {
+        assert!((found - expected).abs() < 1e-4, "{found} is not {expected}");
+    }
+
+    #[test]
+    fn a_joint_is_under_its_parents_and_its_bind() {
+        let mut world = World::new();
+        let entity = world.spawn(playing("still")).id();
+        let (mut poser, rig) = (Poser::default(), rig());
+        let mut place = |world: &World| {
+            poser.pose(&rig, world, entity, 1.0);
+            poser.joints(&rig.skins[0])[0].w_axis.truncate()
+        };
+        // The clip replaces the place at rest of the second node only.
+        assert_eq!(place(&world), Vec3::new(7.0, 1.0, 1.0));
+        world.entity_mut(entity).remove::<Animation>();
+        assert_eq!(place(&world), Vec3::new(0.0, 2.0, 1.0));
+    }
+
+    #[test]
+    fn keys_are_joined_or_held() {
+        let rig = rig();
+        for (name, time, expected) in [
+            ("there", 0.25, 0.5),
+            ("there", 1.0, 2.0),
+            ("there", 1.75, 0.5),
+            ("there", 9.0, 0.0),
+            ("jump", 0.1, 3.0),
+            ("jump", 0.99, 3.0),
+            ("jump", 1.0, 4.0),
+            ("still", 0.0, 7.0),
+            ("still", 5.0, 7.0),
+        ] {
+            let mut nodes = Vec::new();
+            rest(&mut nodes, &rig);
+            apply(&mut nodes, rig.clip(name).unwrap(), time);
+            assert_eq!(nodes[1].translation.x, expected, "{name} at {time}");
+        }
+    }
+
+    #[test]
+    fn clips_start_over_without_a_jump_or_hold_their_end() {
+        let mut world = World::new();
+        let looped = world.spawn(playing("there")).id();
+        let half = Animation {
+            speed: 0.25,
+            repeat: false,
+            ..playing("there")
+        };
+        let held = world.spawn(half).id();
+        let mut before = x(&world, looped, 1.0);
+        assert_eq!(before, 0.0);
+        for step in 1..=300 {
+            advance(&mut world, FIXED_DT);
+            let now = x(&world, looped, 1.0);
+            assert!((now - before).abs() < 0.04, "{before} to {now} at {step}");
+            before = now;
+            if step == 90 {
+                close(now, 1.0);
+                close(x(&world, held, 1.0), 0.75);
+            }
+        }
+        close(before, 2.0);
+        for _ in 0..300 {
+            advance(&mut world, FIXED_DT);
+        }
+        assert_eq!(x(&world, held, 1.0), 0.0);
+        assert_eq!(rig().clip("").unwrap().name, "there");
+    }
+
+    #[test]
+    fn halfway_through_a_fade_the_pose_is_the_average_and_both_move() {
+        let mut world = World::new();
+        let slow = Animation {
+            fade: 0.5,
+            ..playing("there")
+        };
+        let entity = world.spawn(slow).id();
+        advance(&mut world, 0.25);
+        world.get_mut::<Animation>(entity).unwrap().clip = "high".to_owned();
+        // Not before the next step.
+        close(x(&world, entity, 1.0), 0.5);
+        advance(&mut world, 0.25);
+        close(x(&world, entity, 1.0), (1.0 + 10.0) / 2.0);
+        advance(&mut world, 0.25);
+        close(x(&world, entity, 1.0), 10.0);
+        advance(&mut world, 0.25);
+        assert_eq!(world.get::<Playing>(entity).unwrap().layers.len(), 1);
+
+        let mut animation = world.get_mut::<Animation>(entity).unwrap();
+        (animation.clip, animation.fade) = ("still".to_owned(), 0.0);
+        advance(&mut world, FIXED_DT);
+        close(x(&world, entity, 1.0), 7.0);
+    }
+
+    #[test]
+    fn changing_clips_during_a_fade_does_not_jump() {
+        let mut world = World::new();
+        let entity = world.spawn(playing("there")).id();
+        let mut before = x(&world, entity, 1.0);
+        for step in 0..120 {
+            if step % 7 == 3 {
+                let clip = ["high", "there", "still"][step / 7 % 3];
+                world.get_mut::<Animation>(entity).unwrap().clip = clip.to_owned();
+            }
+            advance(&mut world, FIXED_DT);
+            // Up to two fades at once, each of at most 10 in 15 steps.
+            let now = x(&world, entity, 1.0);
+            assert!((now - before).abs() < 1.4, "{before} to {now} at {step}");
+            // What was drawn is where the next drawing starts from.
+            close(x(&world, entity, 0.0), before);
+            before = now;
+            let layers = world.get::<Playing>(entity).unwrap().layers.len();
+            assert!(layers <= MAX_LAYERS, "{layers}");
+        }
+    }
+
+    #[test]
+    fn poses_are_drawn_between_two_steps_and_wait_in_a_pause() {
+        let mut world = World::new();
+        let twice = Animation {
+            speed: 2.0,
+            ..playing("there")
+        };
+        let entity = world.spawn(twice).id();
+        advance(&mut world, 0.1);
+        advance(&mut world, 0.1);
+        for (alpha, expected) in [(0.0, 0.4), (0.5, 0.6), (1.0, 0.8)] {
+            close(x(&world, entity, alpha), expected);
+        }
+        remember_places(&mut world);
+        for alpha in [0.0, 0.5, 1.0] {
+            close(x(&world, entity, alpha), 0.8);
+        }
+    }
+
+    #[test]
+    fn an_animation_put_back_starts_over() {
+        let mut world = World::new();
+        let entity = world.spawn(playing("there")).id();
+        advance(&mut world, 0.5);
+        let animation = world.entity_mut(entity).take::<Animation>().unwrap();
+        advance(&mut world, 0.5);
+        world.entity_mut(entity).insert(animation);
+        assert_eq!(x(&world, entity, 1.0), 0.0);
+        advance(&mut world, 0.25);
+        close(x(&world, entity, 1.0), 0.5);
+    }
+
+    const SIZE: u32 = 192;
+    const STAGE: &str = r#"
+        (id: "camera", components: [Transform(position: (0.4, 1.0, 3.0)), Camera()]),
+        (id: "floor", components: [Transform(scale: (9.0, 1.0, 9.0)), Shape(Plane)]),
+    "#;
+
+    fn drawn(app: &SceneApp) -> &Scene {
+        match app.view() {
+            View::Scene(scene) => scene,
+            View::Triangle => panic!("a scene app shows a scene"),
+        }
+    }
+
+    fn still(gpu: &Gpu, renderer: &mut Renderer, scene: &Scene) -> RgbaImage {
+        let target = OffscreenTarget::new(gpu, SIZE, SIZE).unwrap();
+        target.capture(gpu, renderer, View::Scene(scene)).unwrap()
+    }
+
+    /// Average difference per channel.
+    fn difference(a: &RgbaImage, b: &RgbaImage) -> f32 {
+        let pairs = a.iter().zip(b.iter());
+        let sum: u32 = pairs.map(|(a, b)| u32::from(a.abs_diff(*b))).sum();
+        sum as f32 / (SIZE * SIZE * 3) as f32
+    }
+
+    #[test]
+    fn a_figure_is_drawn_bent_by_its_clip() {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let folder = Folder::new("bent");
+        for (name, angle) in [("modeled.glb", BEND), ("straight.glb", 0.0)] {
+            std::fs::write(folder.0.join(name), figure(Some(angle))).unwrap();
+        }
+        let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+        let mut draw = |components: &str| {
+            let place = "Transform(position: (0.2, 0.0, -0.5), rotation: (0.0, 20.0, 0.0))";
+            let text = format!("{STAGE} (id: \"it\", components: [{place}, {components}]),");
+            let mut app = SceneApp::from_document("Test", &folder.scene(&text));
+            app.load(&gpu, &mut renderer).unwrap();
+            for _ in 0..60 {
+                app.update(&Input::default(), FIXED_DT);
+            }
+            still(&gpu, &mut renderer, drawn(&app))
+        };
+        let bent = draw("Model(path: \"figure.glb\"), Animation(clip: \"bend\")");
+        let modeled = draw("Model(path: \"modeled.glb\")");
+        let resting = draw("Model(path: \"figure.glb\")");
+        let straight = draw("Model(path: \"straight.glb\")");
+        let (error, effect) = (difference(&bent, &modeled), difference(&bent, &straight));
+        assert!(error < 0.05 && effect > 2.0, "bent: {error}, {effect}");
+        let error = difference(&resting, &straight);
+        assert!(error < 0.05, "at rest: {error}");
+    }
+
+    /// The history of a moving figure is only found where the previous pose had
+    /// it: otherwise its tiles blur or shimmer.
+    #[test]
+    fn a_figure_brings_its_history_along() {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let folder = Folder::new("history");
+        let text = format!(
+            "{STAGE} (id: \"it\", components: [Model(path: \"figure.glb\"), \
+             Animation(clip: \"bend\")]),"
+        );
+        let document = folder.scene(&text);
+        let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+        let mut film = |known: bool| {
+            let mut app = SceneApp::from_document("Test", &document);
+            app.load(&gpu, &mut renderer).unwrap();
+            let target = OffscreenTarget::new(&gpu, SIZE, SIZE).unwrap();
+            let mut last = None;
+            let mut keys = Vec::new();
+            for _ in 0..20 {
+                app.update(&Input::default(), FIXED_DT);
+                let mut scene = drawn(&app).clone();
+                assert_eq!(scene.meshes.len(), 4);
+                assert!(scene.meshes.iter().all(|mesh| mesh.pose == Some(0)));
+                keys.extend(scene.poses.iter().map(|pose| pose.key));
+                if !known {
+                    scene.poses[0].key = 0;
+                }
+                let view = View::Scene(&scene);
+                last = Some(target.frame(&gpu, &mut renderer, view).unwrap());
+            }
+            assert_eq!(keys.len(), 20);
+            assert!(keys[0] != 0 && keys.iter().all(|&key| key == keys[0]));
+            let expected = still(&gpu, &mut renderer, drawn(&app));
+            difference(&last.unwrap(), &expected)
+        };
+        let (known, unknown) = (film(true), film(false));
+        assert!(unknown > 1.6 * known, "{known}, {unknown}");
+    }
+
+    #[test]
+    fn each_figure_has_its_own_pose() {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let folder = Folder::new("two");
+        let document = folder.scene(
+            r#"(id: "a", components: [Model(path: "figure.glb"), Animation(clip: "bend")]),
+               (id: "b", components: [Model(path: "figure.glb"), Animation(clip: "nod")]),"#,
+        );
+        let mut app = SceneApp::from_document("Test", &document);
+        let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+        app.load(&gpu, &mut renderer).unwrap();
+        app.update(&Input::default(), 0.5);
+        let scene = drawn(&app);
+        let poses: Vec<_> = scene.meshes.iter().map(|mesh| mesh.pose.unwrap()).collect();
+        assert_eq!(poses, [0, 0, 0, 0, 1, 1, 1, 1]);
+        assert_ne!(scene.poses[0].key, scene.poses[1].key);
+        assert_ne!(scene.poses[0].joints, scene.poses[1].joints);
+        // Without the clip, as with `upload_model` alone.
+        let model = quilha_assets::load_gltf(&folder.0.join("figure.glb")).unwrap();
+        assert_eq!(scene.poses[1].joints, rest_poses(&model)[0].joints);
+        assert_eq!(rest_poses(&Model::default()), []);
+    }
+}
