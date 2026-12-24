@@ -146,7 +146,8 @@ pub(crate) fn validate(entities: &[EntityRecord]) -> Vec<Issue> {
     issues
 }
 
-/// Whether the path means the same file on every computer and system.
+/// Whether the path has a form that works on every system. The case of the name
+/// is compared to the disk by [`check_models`](super::check_models).
 fn is_model_path(path: &str) -> bool {
     let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
     let is_model = ["gltf", "glb"]

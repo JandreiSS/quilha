@@ -5,9 +5,10 @@
 use std::path::Path;
 
 use demo_model::ModelDemo;
+use quilha_engine::render::{Gpu, OffscreenTarget, Renderer, View};
 use quilha_engine::render::{RenderError, RgbaImage};
-use quilha_engine::scene::{Document, SceneApp, check_models};
-use quilha_engine::{App, CaptureOptions, EngineError, capture};
+use quilha_engine::scene::{Document, Model, SceneApp, check_models};
+use quilha_engine::{App, CaptureOptions, EngineError, Input, capture};
 
 const SIZE: (u32, u32) = (480, 270);
 /// Highest accepted average difference per channel (0 to 255).
@@ -128,6 +129,43 @@ fn a_scene_file_places_models() {
         return;
     };
     assert_golden("harbor", &image);
+}
+
+#[test]
+fn models_can_be_removed_and_swapped_while_running() {
+    let gpu = match Gpu::headless() {
+        Ok(gpu) => gpu,
+        Err(RenderError::NoAdapter { .. }) if !enabled("QUILHA_REQUIRE_GPU") => {
+            eprintln!("SKIPPED: no GPU available");
+            return;
+        }
+        Err(error) => panic!("{error}"),
+    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes/harbor.ron");
+    let document = Document::open(&path).unwrap();
+    let mut app = SceneApp::from_document("Harbor", &document);
+    let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+    app.load(&gpu, &mut renderer).unwrap();
+    let count = |app: &SceneApp| match app.view() {
+        View::Scene(scene) => scene.meshes.len(),
+        View::Triangle => panic!("a scene app shows a scene"),
+    };
+    let both = count(&app);
+    assert!(both > 0 && both % 2 == 0, "{both}");
+
+    let boat = app.entity("small-boat").unwrap();
+    let set = |app: &mut SceneApp, path: Option<&str>| {
+        let mut world = app.world_mut().entity_mut(boat);
+        match path {
+            Some(path) => world.insert(Model { path: path.into() }),
+            None => world.remove::<Model>(),
+        };
+        app.update(&Input::default(), 0.016);
+        count(app)
+    };
+    assert_eq!(set(&mut app, None), both / 2);
+    assert_eq!(set(&mut app, Some("../assets/boat.glb")), both);
+    assert_eq!(set(&mut app, Some("late.glb")), both / 2);
 }
 
 #[test]

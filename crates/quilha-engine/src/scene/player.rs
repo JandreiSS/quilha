@@ -24,6 +24,7 @@ pub struct SceneApp {
     /// Where the paths of `Model` start.
     folder: PathBuf,
     models: Models,
+    loaded: bool,
 }
 
 impl SceneApp {
@@ -50,6 +51,7 @@ impl SceneApp {
             scene,
             folder: PathBuf::new(),
             models,
+            loaded: false,
         }
     }
 
@@ -73,11 +75,12 @@ impl SceneApp {
         let mut query = self.world.query::<&Model>();
         for model in query.iter(&self.world) {
             if !self.models.contains_key(&model.path) {
-                tracing::warn!(
-                    "model {:?} was added after loading and is not drawn. Put it in the scene \
-                     from the start",
-                    model.path
-                );
+                let cause = if self.loaded {
+                    "was added after loading. Put it in the scene from the start"
+                } else {
+                    "was not loaded. Call SceneApp::load from the load of your App"
+                };
+                tracing::warn!("model {:?} is not drawn: it {cause}", model.path);
                 self.models.insert(model.path.clone(), Vec::new());
             }
         }
@@ -134,6 +137,7 @@ impl App for SceneApp {
 
     fn load(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<(), EngineError> {
         self.models = load_models(&mut self.world, &self.folder, gpu, renderer)?;
+        self.loaded = true;
         self.scene = extract(&mut self.world, &self.models);
         Ok(())
     }
@@ -199,6 +203,18 @@ mod tests {
         input.set_looking(true);
         input.mouse_motion((x, y));
         input
+    }
+
+    #[test]
+    fn a_missing_model_is_remembered_so_it_warns_once() {
+        let model = ComponentData::Model(Model {
+            path: "a.glb".to_owned(),
+        });
+        let mut app = SceneApp::new("Test", &[record("ship", None, vec![model])]);
+        assert!(app.models.is_empty());
+        app.update(&Input::default(), 0.016);
+        assert!(app.models["a.glb"].is_empty());
+        assert!(scene(&app).meshes.is_empty());
     }
 
     #[test]

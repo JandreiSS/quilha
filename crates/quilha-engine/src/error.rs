@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use quilha_assets::AssetError;
 use quilha_render::RenderError;
 use thiserror::Error;
@@ -11,6 +13,10 @@ pub enum EngineError {
 
     #[error(transparent)]
     Asset(#[from] AssetError),
+
+    /// A valid model that this GPU cannot take.
+    #[error("model {}: {source}", path.display())]
+    Model { path: PathBuf, source: RenderError },
 
     #[error("the window system failed: {0}. A graphical session is required to open a window")]
     EventLoop(#[from] EventLoopError),

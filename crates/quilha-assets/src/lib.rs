@@ -21,6 +21,8 @@ pub use image::RgbaImage;
 /// Loads a `.gltf` or `.glb` file and the files it refers to.
 pub fn load_gltf(path: &Path) -> Result<Model, AssetError> {
     let name = path.display().to_string();
+    // Names the file in every warning about it.
+    let _span = tracing::warn_span!("model", file = %name).entered();
     let bytes = source::read_file(path, source::MAX_BYTES).map_err(|cause| AssetError::Read {
         file: name.clone(),
         path: name.clone(),

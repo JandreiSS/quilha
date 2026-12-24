@@ -1,6 +1,6 @@
 //! The authored scene and its history. Every change goes through [`Command`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::mem;
@@ -185,19 +185,24 @@ impl Document {
     /// Saving to another folder changes what the paths of models mean.
     fn warn_about_missing_models(&self, scene: &Path) {
         let folder = scene.parent().unwrap_or(Path::new(""));
-        for entity in &self.entities {
-            for data in &entity.components {
-                if let ComponentData::Model(model) = data
-                    && !folder.join(&model.path).is_file()
-                {
-                    tracing::warn!(
-                        "entity \"{}\": no model at {}. Model.path is relative to the scene file",
-                        entity.id,
-                        folder.join(&model.path).display()
-                    );
-                }
+        for (path, users) in self.missing_models(folder) {
+            tracing::warn!(
+                "no model at {}, used by {users} entities. Model.path is relative to the scene file",
+                folder.join(path).display()
+            );
+        }
+    }
+
+    /// Each model path without a file and how many entities use it.
+    fn missing_models(&self, folder: &Path) -> BTreeMap<&str, usize> {
+        let mut users = BTreeMap::new();
+        for data in self.entities.iter().flat_map(|entity| &entity.components) {
+            if let ComponentData::Model(model) = data {
+                *users.entry(model.path.as_str()).or_insert(0) += 1;
             }
         }
+        users.retain(|path, _| !folder.join(path).is_file());
+        users
     }
 
     /// Edits a copy and commits it only if the whole scene is still valid.
@@ -522,6 +527,18 @@ mod tests {
         assert_eq!(found.path, expected.path);
         assert_eq!(found.undo, expected.undo);
         assert_eq!(found.redo, expected.redo);
+    }
+
+    #[test]
+    fn missing_models_are_counted_once_per_file() {
+        let text = r#"(version: 1, entities: [
+            (id: "a", components: [Model(path: "Cargo.glb")]),
+            (id: "b", components: [Model(path: "Cargo.glb")]),
+            (id: "c", components: [Model(path: "../../demos/model/assets/boat.glb")]),
+        ])"#;
+        let document = Document::from_ron(text, Path::new("s.ron")).unwrap();
+        let missing = document.missing_models(Path::new(env!("CARGO_MANIFEST_DIR")));
+        assert_eq!(missing.into_iter().collect::<Vec<_>>(), [("Cargo.glb", 2)]);
     }
 
     #[test]
