@@ -1,1 +1,397 @@
+//! The one place where records become a `World` and a `World` becomes what the
+//! renderer draws.
 
+use std::collections::HashMap;
+
+use bevy_ecs::component::Component;
+use bevy_ecs::entity::Entity;
+use bevy_ecs::hierarchy::{ChildOf, Children};
+use bevy_ecs::name::Name;
+use bevy_ecs::query::Without;
+use bevy_ecs::world::World;
+use glam::{Mat4, Vec3};
+use quilha_render as render;
+
+use super::{Camera, EntityRecord, Material, Shape, Sky, Sun, Transform};
+
+/// The id the entity has in its scene.
+#[derive(Component, Clone, Debug, PartialEq, Eq)]
+pub struct SceneId(pub String);
+
+/// Adds the entities to `world` and returns them by id.
+pub fn spawn(world: &mut World, entities: &[EntityRecord]) -> HashMap<String, Entity> {
+    let mut ids = HashMap::with_capacity(entities.len());
+    let spawned: Vec<Entity> = entities
+        .iter()
+        .map(|record| {
+            let mut entity =
+                world.spawn((SceneId(record.id.clone()), Name::new(record.name.clone())));
+            for data in &record.components {
+                data.clone().insert_into(&mut entity);
+            }
+            let entity = entity.id();
+            ids.insert(record.id.clone(), entity);
+            entity
+        })
+        .collect();
+    // A second pass, as a parent may come after its child. The order of
+    // insertion is the order of the siblings.
+    for (record, &entity) in entities.iter().zip(&spawned) {
+        if let Some(&parent) = record.parent.as_ref().and_then(|id| ids.get(id)) {
+            world.entity_mut(entity).insert(ChildOf(parent));
+        }
+    }
+    ids
+}
+
+/// Every entity reachable from a root with its local-to-world matrix, parents
+/// before children and siblings in order.
+fn walk(world: &mut World) -> Vec<(Entity, Mat4)> {
+    let mut roots = world.query_filtered::<Entity, Without<ChildOf>>();
+    let mut roots: Vec<Entity> = roots.iter(world).collect();
+    // Queries group entities by their components, so without this, adding one
+    // could change which of two coplanar faces is drawn on top.
+    roots.sort_unstable_by_key(|root| root.index_u32());
+    let mut stack: Vec<_> = roots
+        .into_iter()
+        .rev()
+        .map(|root| (root, Mat4::IDENTITY))
+        .collect();
+    let mut placed = Vec::with_capacity(stack.len());
+    while let Some((entity, parent)) = stack.pop() {
+        let matrix = world
+            .get::<Transform>(entity)
+            .map_or(parent, |local| parent * local.matrix());
+        if let Some(children) = world.get::<Children>(entity) {
+            stack.extend(children.iter().rev().map(|&child| (child, matrix)));
+        }
+        placed.push((entity, matrix));
+    }
+    placed
+}
+
+/// The camera [`extract`] looks through: the first one in the hierarchy.
+pub(crate) fn active_camera(world: &mut World) -> Option<Entity> {
+    walk(world)
+        .into_iter()
+        .map(|(entity, _)| entity)
+        .find(|&entity| world.get::<Camera>(entity).is_some())
+}
+
+/// What the renderer draws for `world`. A missing camera, sun or sky takes the
+/// renderer's default, so the scene is never black.
+pub fn extract(world: &mut World) -> render::Scene {
+    let placed = walk(world);
+    let mut scene = render::Scene::default();
+    for &(entity, matrix) in &placed {
+        let Some(&shape) = world.get::<Shape>(entity) else {
+            continue;
+        };
+        let material = world.get::<Material>(entity);
+        scene.objects.push(render::Object {
+            shape: match shape {
+                Shape::Cube => render::Shape::Cube,
+                Shape::Sphere => render::Shape::Sphere,
+                Shape::Plane => render::Shape::Plane,
+            },
+            // Never decomposed: a scaled parent of a rotated child shears it.
+            transform: matrix,
+            material: material.map_or_else(Default::default, |material| render::Material {
+                color: Vec3::from_array(material.color),
+                roughness: material.roughness,
+                grid: material.grid,
+            }),
+        });
+    }
+    if let Some((lens, matrix)) = placed
+        .iter()
+        .find_map(|&(entity, matrix)| Some((world.get::<Camera>(entity)?, matrix)))
+    {
+        place_camera(&mut scene.camera, lens, matrix);
+    }
+    if let Some(sun) = placed
+        .iter()
+        .find_map(|&(entity, _)| world.get::<Sun>(entity))
+    {
+        scene.sun = render::Sun {
+            direction: Vec3::from_array(sun.direction),
+            color: Vec3::from_array(sun.color),
+        };
+    }
+    if let Some(sky) = placed
+        .iter()
+        .find_map(|&(entity, _)| world.get::<Sky>(entity))
+    {
+        scene.sky = render::Sky {
+            zenith: Vec3::from_array(sky.zenith),
+            horizon: Vec3::from_array(sky.horizon),
+            ground: Vec3::from_array(sky.ground),
+        };
+    }
+    scene
+}
+
+/// The renderer's camera has no roll or scale, so only the position and the
+/// direction of `matrix` are kept.
+fn place_camera(camera: &mut render::Camera, lens: &Camera, matrix: Mat4) {
+    let forward = matrix
+        .transform_vector3(Vec3::NEG_Z)
+        .normalize_or(Vec3::NEG_Z);
+    let level = forward.x * forward.x + forward.z * forward.z;
+    camera.position = matrix.transform_point3(Vec3::ZERO);
+    // `asin(y)` would lose precision close to straight up or down.
+    camera.pitch = forward.y.atan2(level.sqrt());
+    camera.yaw = if level < 1e-8 {
+        // Straight up or down, only the right axis still tells the yaw.
+        let right = matrix.transform_vector3(Vec3::X);
+        (-right.z).atan2(right.x)
+    } else {
+        (-forward.x).atan2(-forward.z)
+    };
+    camera.fov_y = lens.fov_y.to_radians();
+    camera.near = lens.near;
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::scene::ComponentData;
+
+    pub(crate) fn record(
+        id: &str,
+        parent: Option<&str>,
+        components: Vec<ComponentData>,
+    ) -> EntityRecord {
+        EntityRecord {
+            id: id.to_owned(),
+            name: format!("Name of {id}"),
+            parent: parent.map(str::to_owned),
+            components,
+        }
+    }
+
+    pub(crate) fn placed(position: [f32; 3], rotation: [f32; 3]) -> ComponentData {
+        ComponentData::Transform(Transform {
+            position,
+            rotation,
+            ..Default::default()
+        })
+    }
+
+    fn painted(red: f32) -> ComponentData {
+        ComponentData::Material(Material {
+            color: [red, 0.0, 0.0],
+            ..Default::default()
+        })
+    }
+
+    fn extracted(entities: &[EntityRecord]) -> render::Scene {
+        let mut world = World::new();
+        spawn(&mut world, entities);
+        extract(&mut world)
+    }
+
+    fn position(object: &render::Object) -> Vec3 {
+        object.transform.transform_point3(Vec3::ZERO)
+    }
+
+    #[test]
+    fn spawn_returns_every_entity_with_its_id_and_name() {
+        let mut world = World::new();
+        let ids = spawn(
+            &mut world,
+            &[
+                record("b", Some("a"), Vec::new()),
+                record("a", None, Vec::new()),
+            ],
+        );
+        assert_eq!(ids.len(), 2);
+        for (id, &entity) in &ids {
+            assert_eq!(&world.get::<SceneId>(entity).unwrap().0, id);
+            let name = world.get::<Name>(entity).unwrap();
+            assert_eq!(name.as_str(), format!("Name of {id}"));
+        }
+        assert_eq!(world.get::<ChildOf>(ids["b"]).unwrap().parent(), ids["a"]);
+    }
+
+    #[test]
+    fn children_are_placed_relative_to_their_parents() {
+        let cube = ComponentData::Shape(Shape::Cube);
+        // Listed child first, which spawn accepts.
+        let scene = extracted(&[
+            record(
+                "grandchild",
+                Some("child"),
+                vec![placed([0.0, 0.0, -1.0], [0.0; 3]), cube.clone()],
+            ),
+            record(
+                "child",
+                Some("parent"),
+                vec![placed([2.0, 0.0, 0.0], [0.0, 90.0, 0.0]), cube.clone()],
+            ),
+            record(
+                "parent",
+                None,
+                vec![placed([10.0, 1.0, 0.0], [0.0, 90.0, 0.0]), cube],
+            ),
+        ]);
+        let expected = [
+            Vec3::new(10.0, 1.0, 0.0),
+            Vec3::new(10.0, 1.0, -2.0),
+            Vec3::new(10.0, 1.0, -1.0),
+        ];
+        assert_eq!(scene.objects.len(), 3);
+        for (object, expected) in scene.objects.iter().zip(expected) {
+            assert!(
+                position(object).abs_diff_eq(expected, 1e-5),
+                "{}",
+                position(object)
+            );
+        }
+    }
+
+    #[test]
+    fn siblings_keep_their_order() {
+        let child = |id, red| {
+            let cube = ComponentData::Shape(Shape::Cube);
+            record(id, Some("group"), vec![cube, painted(red)])
+        };
+        let scene = extracted(&[
+            child("first", 0.1),
+            child("second", 0.2),
+            record("group", None, Vec::new()),
+            child("third", 0.3),
+        ]);
+        let reds: Vec<f32> = scene.objects.iter().map(|o| o.material.color.x).collect();
+        assert_eq!(reds, [0.1, 0.2, 0.3]);
+    }
+
+    #[test]
+    fn roots_keep_their_order_whatever_their_components() {
+        let ball = |id| record(id, None, vec![ComponentData::Shape(Shape::Sphere)]);
+        let cube = ComponentData::Shape(Shape::Cube);
+        let scene = extracted(&[
+            ball("first"),
+            record("second", None, vec![cube, painted(0.5)]),
+            ball("third"),
+        ]);
+        let shapes: Vec<_> = scene.objects.iter().map(|object| object.shape).collect();
+        use render::Shape::{Cube, Sphere};
+        assert_eq!(shapes, [Sphere, Cube, Sphere]);
+    }
+
+    #[test]
+    fn what_a_scene_omits_takes_the_render_defaults() {
+        let scene = extracted(&[record(
+            "ball",
+            None,
+            vec![ComponentData::Shape(Shape::Sphere)],
+        )]);
+        assert_eq!(scene.objects[0].shape, render::Shape::Sphere);
+        assert_eq!(scene.objects[0].transform, Mat4::IDENTITY);
+        assert_eq!(
+            scene.objects[0].material.color,
+            render::Material::default().color
+        );
+        assert_eq!(scene.camera.position, render::Camera::default().position);
+        assert_eq!(scene.sun.color, render::Sun::default().color);
+        assert_eq!(scene.sky.zenith, render::Sky::default().zenith);
+    }
+
+    #[test]
+    fn components_reach_the_renderer() {
+        let scene = extracted(&[
+            record(
+                "floor",
+                None,
+                vec![
+                    ComponentData::Shape(Shape::Plane),
+                    ComponentData::Material(Material {
+                        color: [0.1, 0.2, 0.3],
+                        roughness: 0.4,
+                        grid: true,
+                    }),
+                ],
+            ),
+            record(
+                "camera",
+                None,
+                vec![ComponentData::Camera(Camera {
+                    fov_y: 90.0,
+                    near: 0.5,
+                })],
+            ),
+            record(
+                "sun",
+                None,
+                vec![ComponentData::Sun(Sun {
+                    direction: [1.0, -2.0, 3.0],
+                    color: [4.0, 5.0, 6.0],
+                })],
+            ),
+            record(
+                "sky",
+                None,
+                vec![ComponentData::Sky(Sky {
+                    zenith: [0.1, 0.0, 0.0],
+                    horizon: [0.0, 0.2, 0.0],
+                    ground: [0.0, 0.0, 0.3],
+                })],
+            ),
+        ]);
+        let floor = &scene.objects[0];
+        assert_eq!(floor.shape, render::Shape::Plane);
+        assert_eq!(floor.material.color, Vec3::new(0.1, 0.2, 0.3));
+        assert_eq!(floor.material.roughness, 0.4);
+        assert!(floor.material.grid);
+        assert_eq!(scene.camera.fov_y, 90_f32.to_radians());
+        assert_eq!(scene.camera.near, 0.5);
+        assert_eq!(scene.sun.direction, Vec3::new(1.0, -2.0, 3.0));
+        assert_eq!(scene.sun.color, Vec3::new(4.0, 5.0, 6.0));
+        assert_eq!(scene.sky.zenith, Vec3::new(0.1, 0.0, 0.0));
+        assert_eq!(scene.sky.horizon, Vec3::new(0.0, 0.2, 0.0));
+        assert_eq!(scene.sky.ground, Vec3::new(0.0, 0.0, 0.3));
+    }
+
+    #[test]
+    fn the_camera_looks_where_its_transform_points() {
+        for pitch in [-90.0, -89.999, -35.0, 0.0, 50.0, 89.999, 90.0] {
+            for yaw in [30.0, -120.0, 180.0] {
+                let parent = placed([1.0, 2.0, 3.0], [0.0, 25.0, 0.0]);
+                let local = placed([0.0, 0.0, -2.0], [pitch, yaw, 0.0]);
+                let camera = ComponentData::Camera(Camera::default());
+                let scene = extracted(&[
+                    record("rig", None, vec![parent.clone()]),
+                    record("camera", Some("rig"), vec![local.clone(), camera]),
+                ]);
+                let (ComponentData::Transform(parent), ComponentData::Transform(local)) =
+                    (parent, local)
+                else {
+                    unreachable!()
+                };
+                let world = parent.matrix() * local.matrix();
+                let case = format!("pitch {pitch}, yaw {yaw}");
+                let forward = world.transform_vector3(Vec3::NEG_Z);
+                assert!(
+                    scene.camera.forward().abs_diff_eq(forward, 1e-5),
+                    "{case}: {}",
+                    scene.camera.forward()
+                );
+                // At the poles `forward` ignores the yaw: `right` does not.
+                let right = world.transform_vector3(Vec3::X);
+                assert!(
+                    scene.camera.right().abs_diff_eq(right, 1e-5),
+                    "{case}: {}",
+                    scene.camera.right()
+                );
+                assert!(
+                    scene
+                        .camera
+                        .position
+                        .abs_diff_eq(world.transform_point3(Vec3::ZERO), 1e-5),
+                    "{case}"
+                );
+            }
+        }
+    }
+}

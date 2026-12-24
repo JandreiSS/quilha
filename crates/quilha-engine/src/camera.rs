@@ -1,4 +1,4 @@
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use quilha_render::Camera;
 
 use crate::{Input, Key};
@@ -30,8 +30,11 @@ impl FlyCamera {
     pub fn update(&self, camera: &mut Camera, input: &Input, dt: f32) {
         // Not scaled by `dt`: the delta is already the movement of this frame.
         let look = input.look_delta() * self.sensitivity;
-        camera.yaw -= look.x;
-        camera.pitch = (camera.pitch - look.y).clamp(-MAX_PITCH, MAX_PITCH);
+        // Without movement, a pitch authored beyond the limit is left alone.
+        if look != Vec2::ZERO {
+            camera.yaw -= look.x;
+            camera.pitch = (camera.pitch - look.y).clamp(-MAX_PITCH, MAX_PITCH);
+        }
 
         let axis = |positive, negative| {
             f32::from(u8::from(input.is_down(positive)))
