@@ -269,8 +269,37 @@ pub enum LightStatus {
     Current,
 }
 
+impl LightStatus {
+    /// What to tell about the light of the scene at `scene`, if anything.
+    pub fn advice(self, scene: &Path) -> Option<String> {
+        let cause = match self {
+            Self::NotUsed | Self::Current => return None,
+            Self::Missing => "the light of this scene is not baked, so the sky lights it",
+            Self::Outdated => "the baked light is from before the last changes to the scene",
+        };
+        Some(format!("{cause}. Run `{}`", bake_command(scene)))
+    }
+}
+
+/// The command that bakes the scene at `scene`.
+pub(crate) fn bake_command(scene: &Path) -> String {
+    let scene = scene.display().to_string();
+    if scene.contains(char::is_whitespace) {
+        format!("quilha bake \"{scene}\"")
+    } else {
+        format!("quilha bake {scene}")
+    }
+}
+
 /// Compares the light file next to the scene with the scene and its models.
 pub fn check_light(document: &Document) -> Result<LightStatus, LightFileError> {
+    find_light(document).map(|(status, _)| status)
+}
+
+/// [`check_light`], along with the file it read.
+pub(crate) fn find_light(
+    document: &Document,
+) -> Result<(LightStatus, Option<LightFile>), LightFileError> {
     let components = || document.entities().iter().flat_map(|e| &e.components);
     let used = components().any(|data| {
         matches!(
@@ -279,17 +308,28 @@ pub fn check_light(document: &Document) -> Result<LightStatus, LightFileError> {
         )
     });
     if !used {
-        return Ok(LightStatus::NotUsed);
+        return Ok((LightStatus::NotUsed, None));
     }
     let Some(scene) = document.path() else {
-        return Ok(LightStatus::Missing);
+        return Ok((LightStatus::Missing, None));
     };
     let Some(file) = read_light(&light_path(scene))? else {
-        return Ok(LightStatus::Missing);
+        return Ok((LightStatus::Missing, None));
     };
-    let folder = scene.parent().unwrap_or(Path::new(""));
+    let status = if file.key == scene_key(document)? {
+        LightStatus::Current
+    } else {
+        LightStatus::Outdated
+    };
+    Ok((status, Some(file)))
+}
+
+/// [`light_key`] of the document and of the model files it refers to.
+pub(crate) fn scene_key(document: &Document) -> Result<u64, LightFileError> {
+    let folder = document.path().and_then(Path::parent);
+    let folder = folder.unwrap_or(Path::new(""));
     let mut models = HashMap::new();
-    for data in components() {
+    for data in document.entities().iter().flat_map(|e| &e.components) {
         if let ComponentData::Model(model) = data
             && !models.contains_key(&model.path)
         {
@@ -297,11 +337,7 @@ pub fn check_light(document: &Document) -> Result<LightStatus, LightFileError> {
             models.insert(model.path.clone(), fingerprint);
         }
     }
-    Ok(if file.key == light_key(document, &models) {
-        LightStatus::Current
-    } else {
-        LightStatus::Outdated
-    })
+    Ok(light_key(document, &models))
 }
 
 /// A number that changes with whatever in the scene changes its baked light, and

@@ -10,6 +10,7 @@ use bevy_ecs::world::World;
 use glam::Vec3;
 use quilha_render::{self as render, Gpu, Renderer, View};
 
+use super::light_file::{bake_command, find_light};
 use super::models::load_models;
 use super::world::{FallbackCamera, active_camera};
 use super::{Camera, Document, EntityRecord, Model, Models, Transform, extract, spawn};
@@ -25,12 +26,17 @@ pub struct SceneApp {
     folder: PathBuf,
     models: Models,
     loaded: bool,
+    /// The scene as written, for its baked light.
+    document: Option<Document>,
+    light: Option<render::LightHandle>,
 }
 
 impl SceneApp {
-    /// Plays the document. Its models are read from the folder of its file.
+    /// Plays the document. Its models are read from the folder of its file, and
+    /// so is its baked light.
     pub fn from_document(title: impl Into<String>, document: &Document) -> Self {
         let mut app = Self::new(title, document.entities());
+        app.document = Some(document.clone());
         if let Some(folder) = document.path().and_then(Path::parent) {
             app.folder = folder.to_owned();
         }
@@ -52,6 +58,8 @@ impl SceneApp {
             folder: PathBuf::new(),
             models,
             loaded: false,
+            document: None,
+            light: None,
         }
     }
 
@@ -68,6 +76,39 @@ impl SceneApp {
     /// The entity spawned from the record with this id.
     pub fn entity(&self, id: &str) -> Option<Entity> {
         self.ids.get(id).copied()
+    }
+
+    /// Sends the baked light of the scene to the GPU. A scene that cannot have
+    /// its own is still played, lit by the sky, and the log tells why.
+    fn load_light(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<(), EngineError> {
+        self.light = None;
+        let Some(document) = &self.document else {
+            return Ok(());
+        };
+        let Some(scene) = document.path() else {
+            return Ok(());
+        };
+        match find_light(document) {
+            Ok((status, file)) => {
+                if let Some(advice) = status.advice(scene) {
+                    tracing::warn!("{advice}");
+                }
+                if let Some(file) = file {
+                    self.light = Some(renderer.add_light(gpu, &file.light)?);
+                }
+            }
+            Err(error) => tracing::warn!(
+                "{error}. The sky lights the scene until then. The command is `{}`",
+                bake_command(scene)
+            ),
+        }
+        Ok(())
+    }
+
+    /// What to draw now.
+    fn refresh(&mut self) {
+        self.scene = extract(&mut self.world, &self.models);
+        self.scene.light = self.light;
     }
 
     /// Says once that a model added while running is not on the GPU.
@@ -138,14 +179,15 @@ impl App for SceneApp {
     fn load(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<(), EngineError> {
         self.models = load_models(&mut self.world, &self.folder, gpu, renderer)?;
         self.loaded = true;
-        self.scene = extract(&mut self.world, &self.models);
+        self.load_light(gpu, renderer)?;
+        self.refresh();
         Ok(())
     }
 
     fn update(&mut self, input: &Input, dt: f32) {
         self.fly_camera(input, dt);
         self.warn_about_missing_models();
-        self.scene = extract(&mut self.world, &self.models);
+        self.refresh();
         self.world.clear_trackers();
     }
 
@@ -157,12 +199,13 @@ impl App for SceneApp {
 #[cfg(test)]
 mod tests {
     use bevy_ecs::query::Changed;
+    use quilha_render::{BakedLight, OffscreenTarget, RenderError};
     use winit::event::ElementState;
     use winit::keyboard::{KeyCode, PhysicalKey};
 
     use super::*;
     use crate::scene::world::tests::{placed, record};
-    use crate::scene::{ComponentData, Document, Shape};
+    use crate::scene::{ComponentData, Document, LightFile, Shape, light_key, light_path};
 
     fn app(position: [f32; 3], rotation: [f32; 3]) -> SceneApp {
         let camera = ComponentData::Camera(Camera::default());
@@ -378,6 +421,51 @@ mod tests {
             .transform_point3(Vec3::ZERO);
         assert_eq!(position, Vec3::new(0.0, 7.0, 0.0));
         assert_eq!(app.entity("missing"), None);
+    }
+
+    #[test]
+    fn the_baked_light_of_a_scene_is_drawn_in_every_frame() {
+        let gpu = match Gpu::headless() {
+            Ok(gpu) => gpu,
+            Err(RenderError::NoAdapter { .. }) if std::env::var("QUILHA_REQUIRE_GPU").is_err() => {
+                eprintln!("SKIPPED: no GPU available");
+                return;
+            }
+            Err(error) => panic!("{error}"),
+        };
+        let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+        let folder = std::env::temp_dir().join(format!("quilha-play-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("room.ron");
+        let text = "(version: 1, entities: [(id: \"room\", components: [LightVolume()])])";
+        std::fs::write(&path, text).unwrap();
+        let document = Document::open(&path).unwrap();
+        let mut lit = || {
+            let mut app = SceneApp::from_document("Test", &document);
+            app.load(&gpu, &mut renderer).unwrap();
+            let loaded = scene(&app).light;
+            app.update(&Input::default(), 0.016);
+            assert_eq!(scene(&app).light, loaded);
+            loaded.is_some()
+        };
+
+        let missing = lit();
+        let mut file = LightFile {
+            key: 0,
+            light: BakedLight::default(),
+        };
+        std::fs::write(light_path(&path), file.to_bytes()).unwrap();
+        let outdated = lit();
+        file.key = light_key(&document, &HashMap::new());
+        std::fs::write(light_path(&path), file.to_bytes()).unwrap();
+        let current = lit();
+        std::fs::write(light_path(&path), "broken").unwrap();
+        let broken = lit();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(
+            [missing, outdated, current, broken],
+            [false, true, true, false]
+        );
     }
 
     #[test]
