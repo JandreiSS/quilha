@@ -8,16 +8,17 @@ use quilha_render::{Gpu, OffscreenTarget, Renderer};
 use crate::EngineError;
 use crate::scene::{
     Document, LightFile, bake_settings, extract, light_path, load_models, scene_key, spawn,
-    write_atomic,
+    static_entities, write_atomic,
 };
 
 /// Bakes the light of the `LightVolume` and of the `ReflectionProbe`s of the
-/// document and saves it next to its file, whose path it returns. The scene is
+/// document, leaving out what moves, and saves it next to its file, whose path it returns. The scene is
 /// the one in the document, which should be saved: that is what gets played.
 pub fn bake(document: &Document) -> Result<PathBuf, EngineError> {
     let scene_file = document.path().ok_or(EngineError::NoSceneFile)?;
     let mut world = World::new();
-    spawn(&mut world, document.entities());
+    // What moves would leave its shadow behind.
+    spawn(&mut world, &static_entities(document));
     let settings = bake_settings(&mut world);
     if settings.volume.is_none() && settings.probes.is_empty() {
         let path = scene_file.to_owned();
@@ -90,6 +91,18 @@ mod tests {
             std::fs::write(&path, text.replace(from, to)).unwrap();
             check_light(&Document::open(&path).unwrap()).unwrap()
         };
+        let baked = std::fs::read(&saved).unwrap();
+        let crated = text.replace(
+            "(id: \"volume\"",
+            "(id: \"crate\", components: [Shape(Cube), Body(Dynamic), BoxCollider()]),
+            (id: \"volume\"",
+        );
+        assert_ne!(crated, text);
+        std::fs::write(&path, crated).unwrap();
+        bake(&Document::open(&path).unwrap()).unwrap();
+        // A cube in the middle of the volume would change the light.
+        assert_eq!(std::fs::read(&saved).unwrap(), baked);
+
         let camera = status("Camera()", "Camera(fov_y: 40.0)");
         let floor = status("Shape(Plane)", "Shape(Cube)");
         std::fs::remove_dir_all(&folder).unwrap();

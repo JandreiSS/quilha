@@ -24,7 +24,7 @@ pub use {command::*, document::*, format::*, models::*, player::*, validate::*, 
 
 // What baking takes from here.
 pub(crate) use format::write_atomic;
-pub(crate) use light_file::scene_key;
+pub(crate) use light_file::{scene_key, static_entities};
 pub(crate) use models::load_models;
 pub(crate) use world::bake_settings;
 

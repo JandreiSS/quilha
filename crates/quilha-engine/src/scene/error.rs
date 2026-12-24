@@ -117,6 +117,26 @@ pub enum Problem {
     /// why.
     #[error("{0}")]
     BadBox(String),
+    #[error(
+        "MeshCollider uses the triangles of the Model of the same entity, and there is none. Add a Model, or use BoxCollider or BallCollider instead"
+    )]
+    MeshColliderWithoutModel,
+    #[error(
+        "MeshCollider is for what does not move, and \"{body}\" is a Body(Dynamic). Use BoxCollider or BallCollider, or change that body"
+    )]
+    MovingMeshCollider { body: String },
+    #[error(
+        "Body(Dynamic) is below \"{mover}\", which moves by itself, so two would place it. Take it out of \"{mover}\", or remove one of the two"
+    )]
+    TwoMovers { mover: String },
+    #[error(
+        "a moving Body has no collider, here or below. Add a BoxCollider or a BallCollider before the Body"
+    )]
+    BodyWithoutCollider,
+    #[error("a Walker already moves the entity. Remove the Body or the Walker")]
+    WalkerWithBody,
+    #[error("a Walker stands upright. Set the first and third values of Transform.rotation to 0")]
+    TiltedWalker,
     #[error("a camera cannot have roll. Set the third value of Transform.rotation to 0")]
     CameraRoll,
     #[error(

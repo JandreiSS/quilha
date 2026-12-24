@@ -9,7 +9,7 @@ use quilha_render::BakedLight;
 
 use super::error::did_you_mean;
 use super::schema::{field_limits, field_values};
-use super::{ComponentData, ComponentKind, EntityRecord, FieldValue, Problem, is_valid_id};
+use super::{Body, ComponentData, ComponentKind, EntityRecord, FieldValue, Problem, is_valid_id};
 
 /// The part of an entity a problem is about.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -79,6 +79,7 @@ pub(crate) fn validate(entities: &[EntityRecord]) -> Vec<Issue> {
                     | ComponentKind::Sky
                     | ComponentKind::Fog
                     | ComponentKind::LightVolume
+                    | ComponentKind::Walker
             ) {
                 if let Some(&first) = singletons.get(&kind) {
                     let first = first.to_owned();
@@ -168,9 +169,130 @@ pub(crate) fn validate(entities: &[EntityRecord]) -> Vec<Issue> {
         }
     }
     cycles(entities, &ids, &mut issues);
+    physics(entities, &ids, &mut issues);
 
     issues.sort_by_key(|issue| issue.entity);
     issues
+}
+
+/// What an entity and those above it are to physics, as indices.
+#[derive(Clone, Copy, Default)]
+struct Chain {
+    /// The nearest with a `Body`: the one its colliders belong to.
+    body: Option<usize>,
+    /// The nearest `Body(Dynamic)`.
+    dynamic: Option<usize>,
+    /// The nearest that moves by itself: a moving `Body` or a `Walker`.
+    mover: Option<usize>,
+}
+
+/// Visits every entity once. What a cycle gives does not matter: it is already
+/// refused.
+fn chains(entities: &[EntityRecord], parents: &[Option<usize>]) -> Vec<Chain> {
+    let mut chains = vec![Chain::default(); entities.len()];
+    let mut reached = vec![false; entities.len()];
+    for start in 0..entities.len() {
+        let mut path = Vec::new();
+        let mut next = Some(start);
+        while let Some(index) = next.filter(|&index| !reached[index]) {
+            reached[index] = true;
+            path.push(index);
+            next = parents[index];
+        }
+        let mut chain = next.map(|index| chains[index]).unwrap_or_default();
+        for index in path.into_iter().rev() {
+            let entity = &entities[index];
+            if let Some(ComponentData::Body(body)) = entity.component(ComponentKind::Body) {
+                chain.body = Some(index);
+                if *body == Body::Dynamic {
+                    chain.dynamic = Some(index);
+                }
+                if *body != Body::Fixed {
+                    chain.mover = Some(index);
+                }
+            }
+            if entity.component(ComponentKind::Walker).is_some() {
+                chain.mover = Some(index);
+            }
+            chains[index] = chain;
+        }
+    }
+    chains
+}
+
+/// The rules of bodies, colliders and walkers, which depend on the hierarchy.
+fn physics(entities: &[EntityRecord], ids: &HashMap<&str, usize>, issues: &mut Vec<Issue>) {
+    let parents: Vec<Option<usize>> = entities
+        .iter()
+        .map(|entity| ids.get(entity.parent.as_deref()?).copied())
+        .collect();
+    let chains = chains(entities, &parents);
+    let mut has_collider = vec![false; entities.len()];
+    for (entity, chain) in entities.iter().zip(&chains) {
+        let collides = entity.components.iter().any(|data| {
+            matches!(
+                data.kind(),
+                ComponentKind::BoxCollider
+                    | ComponentKind::BallCollider
+                    | ComponentKind::MeshCollider
+            )
+        });
+        if collides && let Some(body) = chain.body {
+            has_collider[body] = true;
+        }
+    }
+
+    for (index, entity) in entities.iter().enumerate() {
+        let mut issue = |place, problem| {
+            issues.push(Issue {
+                entity: index,
+                place,
+                problem,
+            });
+        };
+        for (position, data) in entity.components.iter().enumerate() {
+            let place = Place::Component(position);
+            match data {
+                ComponentData::Body(body) => {
+                    let above = parents[index].and_then(|parent| chains[parent].mover);
+                    if *body == Body::Dynamic
+                        && let Some(mover) = above
+                    {
+                        let mover = entities[mover].id.clone();
+                        issue(place, Problem::TwoMovers { mover });
+                    }
+                    if *body != Body::Fixed && !has_collider[index] {
+                        issue(place, Problem::BodyWithoutCollider);
+                    }
+                }
+                ComponentData::MeshCollider(_) => {
+                    if entity.component(ComponentKind::Model).is_none() {
+                        issue(place, Problem::MeshColliderWithoutModel);
+                    }
+                    if let Some(body) = chains[index].dynamic {
+                        let body = entities[body].id.clone();
+                        issue(place, Problem::MovingMeshCollider { body });
+                    }
+                }
+                ComponentData::Walker(_) => {
+                    if entity.component(ComponentKind::Body).is_some() {
+                        issue(place, Problem::WalkerWithBody);
+                    }
+                    if let Some(ComponentData::Transform(transform)) =
+                        entity.component(ComponentKind::Transform)
+                    {
+                        let [pitch, _, roll] = transform.rotation;
+                        // Non-finite values are already reported.
+                        if [pitch, roll].iter().any(|a| a.is_finite() && *a != 0.0) {
+                            let place = Place::Field(ComponentKind::Transform, "rotation");
+                            issue(place, Problem::TiltedWalker);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 /// Whether the path has a form that works on every system. The case of the name
@@ -292,7 +414,10 @@ fn report_cycle(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::{Camera, Material, Model, SpotLight, Sun, Transform, schemas};
+    use crate::scene::{
+        BallCollider, BoxCollider, Camera, Material, MeshCollider, Model, SpotLight, Sun,
+        Transform, Walker, schemas,
+    };
 
     fn entity(id: &str, components: Vec<ComponentData>) -> EntityRecord {
         EntityRecord {
@@ -371,10 +496,16 @@ mod tests {
                         .from_str::<ComponentData>(&text)
                         .unwrap();
                     assert_eq!(data.kind(), kind);
-                    // One angle at its limit may pass the other's default,
-                    // which `spot_angles_are_ordered` covers.
+                    // Rules between values or components, tested on their own:
+                    // one angle at its limit may pass the other's default, and
+                    // a `MeshCollider` alone has no model.
                     let mut found = problems(vec![data]);
-                    found.retain(|problem| !matches!(problem, Problem::SpotAngles { .. }));
+                    found.retain(|problem| {
+                        !matches!(
+                            problem,
+                            Problem::SpotAngles { .. } | Problem::MeshColliderWithoutModel
+                        )
+                    });
                     assert_eq!(found.is_empty(), valid, "{text}");
                     checked += 1;
                 }
@@ -581,5 +712,151 @@ mod tests {
         assert_eq!(found[0].entity, 1);
         let chain = ["a", "b", "a"].map(str::to_owned).to_vec();
         assert_eq!(found[0].problem, Problem::Cycle { chain });
+    }
+
+    fn child(id: &str, parent: &str, components: Vec<ComponentData>) -> EntityRecord {
+        EntityRecord {
+            parent: Some(parent.to_owned()),
+            ..entity(id, components)
+        }
+    }
+
+    /// The problems of a list, with the id of the entity of each.
+    fn found(list: &[EntityRecord]) -> Vec<(&str, Problem)> {
+        validate(list)
+            .into_iter()
+            .map(|issue| (list[issue.entity].id.as_str(), issue.problem))
+            .collect()
+    }
+
+    fn body(body: Body) -> ComponentData {
+        ComponentData::Body(body)
+    }
+
+    fn cube() -> ComponentData {
+        ComponentData::BoxCollider(BoxCollider::default())
+    }
+
+    fn walker() -> ComponentData {
+        ComponentData::Walker(Walker::default())
+    }
+
+    fn mesh() -> ComponentData {
+        ComponentData::MeshCollider(MeshCollider::default())
+    }
+
+    fn model() -> ComponentData {
+        ComponentData::Model(Model {
+            path: "a.glb".to_owned(),
+        })
+    }
+
+    #[test]
+    fn a_mesh_collider_needs_the_model_of_its_entity() {
+        let missing = Problem::MeshColliderWithoutModel;
+        assert_eq!(problems(vec![mesh()]), std::slice::from_ref(&missing));
+        assert_eq!(problems(vec![model(), mesh()]), []);
+        // The model of the parent is not enough.
+        let list = [entity("a", vec![model()]), child("b", "a", vec![mesh()])];
+        assert_eq!(found(&list), [("b", missing)]);
+    }
+
+    #[test]
+    fn a_mesh_collider_is_not_dynamic() {
+        let refused = |body: &str| Problem::MovingMeshCollider {
+            body: body.to_owned(),
+        };
+        let own = vec![model(), body(Body::Dynamic), mesh()];
+        assert_eq!(problems(own), [refused("a")]);
+        for kind in [Body::Fixed, Body::Kinematic] {
+            assert_eq!(problems(vec![model(), body(kind), mesh()]), []);
+        }
+        // Far below, and written before the body.
+        let list = [
+            child("c", "b", vec![model(), mesh()]),
+            child("b", "a", Vec::new()),
+            entity("a", vec![body(Body::Dynamic), cube()]),
+        ];
+        assert_eq!(found(&list), [("c", refused("a"))]);
+    }
+
+    #[test]
+    fn a_dynamic_body_has_nothing_that_moves_above_it() {
+        let list = |above: ComponentData| {
+            [
+                entity("a", vec![above, cube()]),
+                child("b", "a", Vec::new()),
+                child("c", "b", vec![body(Body::Dynamic), cube()]),
+            ]
+        };
+        let mover = || Problem::TwoMovers {
+            mover: "a".to_owned(),
+        };
+        for above in [body(Body::Dynamic), body(Body::Kinematic), walker()] {
+            assert_eq!(found(&list(above)), [("c", mover())]);
+        }
+        assert_eq!(found(&list(body(Body::Fixed))), []);
+        // Only a dynamic one is refused below another.
+        let kinematic = [
+            entity("a", vec![walker()]),
+            child("b", "a", vec![body(Body::Kinematic), cube()]),
+        ];
+        assert_eq!(found(&kinematic), []);
+    }
+
+    #[test]
+    fn a_moving_body_needs_a_collider_of_its_own() {
+        for kind in [Body::Dynamic, Body::Kinematic] {
+            let alone = problems(vec![body(kind)]);
+            assert_eq!(alone, [Problem::BodyWithoutCollider], "{kind:?}");
+            let ball = ComponentData::BallCollider(BallCollider::default());
+            assert_eq!(problems(vec![body(kind), ball]), []);
+            let below = [
+                entity("a", vec![body(kind)]),
+                child("b", "a", Vec::new()),
+                child("c", "b", vec![cube()]),
+            ];
+            assert_eq!(found(&below), []);
+        }
+        assert_eq!(problems(vec![body(Body::Fixed)]), []);
+        // The collider under another body belongs to that one.
+        let taken = [
+            entity("a", vec![body(Body::Kinematic)]),
+            child("b", "a", vec![body(Body::Fixed), cube()]),
+        ];
+        assert_eq!(found(&taken), [("a", Problem::BodyWithoutCollider)]);
+    }
+
+    #[test]
+    fn a_walker_stands_alone_and_upright() {
+        for kind in [Body::Fixed, Body::Dynamic, Body::Kinematic] {
+            let found = problems(vec![body(kind), cube(), walker()]);
+            assert_eq!(found, [Problem::WalkerWithBody], "{kind:?}");
+        }
+        let turned = |rotation| {
+            problems(vec![
+                ComponentData::Transform(Transform {
+                    rotation,
+                    ..Transform::default()
+                }),
+                walker(),
+            ])
+        };
+        assert_eq!(turned([0.0, 35.0, 0.0]), []);
+        assert_eq!(turned([1.0, 0.0, 0.0]), [Problem::TiltedWalker]);
+        assert_eq!(turned([0.0, 0.0, -1.0]), [Problem::TiltedWalker]);
+
+        let two = [entity("a", vec![walker()]), entity("b", vec![walker()])];
+        let second = Problem::SecondOfKind {
+            kind: ComponentKind::Walker,
+            first: "a".to_owned(),
+        };
+        assert_eq!(found(&two), [("b", second)]);
+    }
+
+    #[test]
+    fn a_cycle_of_bodies_is_only_reported_as_a_cycle() {
+        let list = [child("a", "b", vec![cube()]), child("b", "a", vec![cube()])];
+        assert!(matches!(found(&list)[..], [("a", Problem::Cycle { .. })]));
     }
 }

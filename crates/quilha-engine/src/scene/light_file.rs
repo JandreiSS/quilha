@@ -14,7 +14,7 @@
 //!     each:    position [f32; 3], transform [f32; 16], texels
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -26,7 +26,7 @@ use thiserror::Error;
 
 use super::models::Fingerprints;
 use super::{
-    Camera, ComponentData, ComponentKind, Document, EntityRecord, Fog, LightVolume, Material,
+    Body, Camera, ComponentData, ComponentKind, Document, EntityRecord, Fog, LightVolume, Material,
     Model, PointLight, ReflectionProbe, Shape, Sky, SpotLight, Sun, Transform,
 };
 
@@ -292,6 +292,34 @@ pub(crate) fn bake_command(scene: &Path) -> String {
     }
 }
 
+/// What stays where the scene puts it: without `Walker`, `Animation` and moving
+/// bodies, and without what is below them. The baked light is made of this.
+pub(crate) fn static_entities(document: &Document) -> Vec<EntityRecord> {
+    let mut moving = HashSet::new();
+    let mut still = Vec::new();
+    // A document has parents before their children.
+    for entity in document.entities() {
+        let moves = entity.components.iter().any(|data| {
+            matches!(
+                data,
+                ComponentData::Walker(_)
+                    | ComponentData::Animation(_)
+                    | ComponentData::Body(Body::Dynamic | Body::Kinematic)
+            )
+        });
+        let carried = entity
+            .parent
+            .as_deref()
+            .is_some_and(|parent| moving.contains(parent));
+        if moves || carried {
+            moving.insert(entity.id.as_str());
+        } else {
+            still.push(entity.clone());
+        }
+    }
+    still
+}
+
 /// Compares the light file next to the scene with the scene and its models.
 pub fn check_light(document: &Document) -> Result<LightStatus, LightFileError> {
     find_light(document, Fingerprints::new()).map(|(status, _)| status)
@@ -303,8 +331,8 @@ pub(crate) fn find_light(
     document: &Document,
     loaded: Fingerprints,
 ) -> Result<(LightStatus, Option<LightFile>), LightFileError> {
-    let components = || document.entities().iter().flat_map(|e| &e.components);
-    let used = components().any(|data| {
+    let entities = static_entities(document);
+    let used = entities.iter().flat_map(|e| &e.components).any(|data| {
         matches!(
             data.kind(),
             ComponentKind::LightVolume | ComponentKind::ReflectionProbe
@@ -333,7 +361,7 @@ pub(crate) fn scene_key(document: &Document, loaded: Fingerprints) -> Result<u64
     let folder = document.path().and_then(Path::parent);
     let folder = folder.unwrap_or(Path::new(""));
     let mut models = loaded;
-    for data in document.entities().iter().flat_map(|e| &e.components) {
+    for data in static_entities(document).iter().flat_map(|e| &e.components) {
         if let ComponentData::Model(model) = data
             && !models.contains_key(&model.path)
         {
@@ -350,9 +378,11 @@ pub(crate) fn scene_key(document: &Document, loaded: Fingerprints) -> Result<u64
 ///
 /// It is made of the values written in the scene, not of matrices, whose sines
 /// and cosines differ between systems. The camera, the fog, the shadow distance
-/// of the sun, names and ids do not count.
+/// of the sun, names and ids do not count, and neither does what moves (see
+/// [`Body`], [`Walker`](super::Walker) and [`Animation`](super::Animation)) nor
+/// physics.
 pub fn light_key(document: &Document, models: &HashMap<String, u64>) -> u64 {
-    let entities = document.entities();
+    let entities = static_entities(document);
     let by_id: HashMap<&str, &EntityRecord> = entities.iter().map(|e| (&*e.id, e)).collect();
     let mut key = Key(FNV_START);
     key.number(BAKE_VERSION.into());
@@ -381,7 +411,7 @@ pub fn light_key(document: &Document, models: &HashMap<String, u64>) -> u64 {
     key.floats(&horizon);
     key.floats(&ground);
 
-    for entity in entities {
+    for entity in &entities {
         let EntityRecord {
             id: _,
             name: _,
@@ -397,6 +427,13 @@ pub fn light_key(document: &Document, models: &HashMap<String, u64>) -> u64 {
                 ComponentData::Sun(_) | ComponentData::Sky(_) => continue,
                 // Only counts along with a shape.
                 ComponentData::Material(_) => continue,
+                // Physics gives no light, and what moves is not here.
+                ComponentData::Body(_)
+                | ComponentData::BoxCollider(_)
+                | ComponentData::BallCollider(_)
+                | ComponentData::MeshCollider(_)
+                | ComponentData::Walker(_)
+                | ComponentData::Animation(_) => continue,
                 _ => {}
             }
             key.number(data.kind() as u64);
@@ -662,6 +699,65 @@ mod tests {
             assert!(changed(from, to), "{from} -> {to}");
         }
         assert_ne!(key_of(SCENE, 2), key, "model");
+    }
+
+    #[test]
+    fn what_moves_does_not_change_the_key() {
+        let key = key_of(SCENE, 1);
+        let with = |more: &str| {
+            let text = SCENE.replace("LightVolume()]),", &format!("LightVolume()]), {more}"));
+            assert_ne!(text, SCENE);
+            key_of(&text, 1)
+        };
+        let crate_at = |x: f32| {
+            with(&format!(
+                r#"(id: "crate", components: [Transform(position: ({x:?}, 0.0, 0.0)),
+                    Shape(Cube), Body(Dynamic), BoxCollider()]),
+                (id: "lid", parent: "crate", components: [Shape(Plane), PointLight()]),"#
+            ))
+        };
+        // Creating, moving and deleting it.
+        assert_eq!(crate_at(1.0), key);
+        assert_eq!(crate_at(2.0), key);
+        for moving in [
+            r#"(id: "a", components: [Shape(Cube), Body(Kinematic), BoxCollider()]),"#,
+            r#"(id: "a", components: [Model(path: "other.glb"), Animation()]),"#,
+            r#"(id: "a", components: [Walker()]),
+               (id: "b", parent: "a", components: [SpotLight()]),"#,
+        ] {
+            assert_eq!(with(moving), key, "{moving}");
+        }
+        // Physics alone changes nothing, and what has it still counts.
+        let solid = SCENE.replace("Shape(Cube)", "Shape(Cube), Body(Fixed), BoxCollider()");
+        let ball = SCENE.replace("Shape(Cube)", "Shape(Cube), BallCollider()");
+        let mesh = SCENE.replace(
+            r#"Model(path: "boat.glb")"#,
+            r#"Model(path: "boat.glb"), MeshCollider()"#,
+        );
+        for text in [solid, ball, mesh] {
+            assert_ne!(text, SCENE);
+            assert_eq!(key_of(&text, 1), key, "{text}");
+        }
+        let wall = SCENE.replace(
+            "Shape(Cube)",
+            "Transform(position: (0.0, 1.0, 0.0)), Shape(Cube)",
+        );
+        assert_ne!(key_of(&wall, 1), key);
+        assert_ne!(
+            with(r#"(id: "a", components: [Shape(Cube), BoxCollider()]),"#),
+            key
+        );
+    }
+
+    #[test]
+    fn a_box_that_moves_is_not_baked_or_asked_for() {
+        let text = r#"(version: 1, entities: [
+            (id: "player", components: [Walker()]),
+            (id: "volume", parent: "player", components: [LightVolume()]),
+        ])"#;
+        let document = Document::from_ron(text, Path::new("test.ron")).unwrap();
+        // Else it would ask for a bake that finds nothing to do.
+        assert_eq!(check_light(&document).unwrap(), LightStatus::NotUsed);
     }
 
     #[test]
