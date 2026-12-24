@@ -82,7 +82,7 @@ fn walls(glb: &mut Glb) -> Result<Parts, Box<dyn Error>> {
     let mut plaster = |name, rgb: [f32; 3]| {
         glb.material(json!({
             "name": name,
-            "normalTexture": { "index": relief, "scale": 0.35 },
+            "normalTexture": { "index": relief, "scale": 0.14 },
             "pbrMetallicRoughness": {
                 "baseColorFactor": [rgb[0], rgb[1], rgb[2], 1.0],
                 "metallicFactor": 0.0, "roughnessFactor": 0.92,
@@ -655,7 +655,7 @@ fn bookcase(glb: &mut Glb) -> Result<Parts, Box<dyn Error>> {
     Ok(parts)
 }
 
-/// A floor lamp. The scene puts its light at 1.5 m, inside of the shade.
+/// A floor lamp. The scene puts its lights at 1.5 m, inside of the shade.
 fn lamp(glb: &mut Glb) -> Result<Parts, Box<dyn Error>> {
     let brass = glb.material(json!({
         "name": "brass",
@@ -663,9 +663,14 @@ fn lamp(glb: &mut Glb) -> Result<Parts, Box<dyn Error>> {
             "baseColorFactor": [0.8, 0.6, 0.3, 1.0], "metallicFactor": 1.0, "roughnessFactor": 0.28,
         },
     }));
-    // The light behind the cloth.
+    // The light behind the cloth, which is brightest next to the bulb.
+    let glow = glb.texture(&RgbaImage::from_fn(4, 64, |_, y| {
+        let from_bulb = (y as f32 / 63.0 - 0.55).abs() / 0.55;
+        color([255.0, 200.0, 138.0], 1.0 - 0.55 * from_bulb * from_bulb)
+    }))?;
     let cloth = glb.material(json!({
-        "name": "shade", "doubleSided": true, "emissiveFactor": [1.0, 0.56, 0.24],
+        "name": "shade", "doubleSided": true, "emissiveFactor": [1.0, 1.0, 1.0],
+        "emissiveTexture": { "index": glow },
         "pbrMetallicRoughness": {
             "baseColorFactor": [0.8, 0.7, 0.55, 1.0], "metallicFactor": 0.0, "roughnessFactor": 1.0,
         },
@@ -688,7 +693,11 @@ fn lamp(glb: &mut Glb) -> Result<Parts, Box<dyn Error>> {
         ring.transform(Mat4::from_translation(Vec3::Y * y));
         stand.append(ring);
     }
-    let shade = Surface::lathe(&[(0.21, 1.36), (0.15, 1.68)], 64);
+    let mut shade = Surface::lathe(&[(0.21, 1.36), (0.15, 1.68)], 64);
+    // One texture from top to bottom, without its edges, which repeat.
+    for (uv, position) in shade.uvs.iter_mut().zip(&shade.positions) {
+        uv.y = 0.02 + 0.96 * (1.68 - position.y) / 0.32;
+    }
     Ok(vec![(brass, stand), (cloth, shade)])
 }
 
@@ -808,7 +817,7 @@ fn plant(glb: &mut Glb) -> Result<Parts, Box<dyn Error>> {
 fn walnut(glb: &mut Glb) -> Result<usize, Box<dyn Error>> {
     let colors = glb.texture(&RgbaImage::from_fn(512, 512, |x, y| {
         color(
-            [118.0, 72.0, 43.0],
+            [112.0, 77.0, 52.0],
             0.55 + 0.75 * wood_grain((x, y), (512, 512), 3),
         )
     }))?;
