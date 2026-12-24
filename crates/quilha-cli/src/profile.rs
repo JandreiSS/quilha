@@ -87,6 +87,10 @@ mod tests {
             frames: 120,
             warmup: 30,
             total: times(10.0),
+            update: Spread {
+                median: 0.25,
+                p95: 0.5,
+            },
             passes: vec![PassProfile {
                 name: "a long pass",
                 frames: 7,
@@ -122,6 +126,7 @@ mod tests {
                 "cpu": { "median": 10.0, "p95": 20.0 },
                 "gpu": { "median": 30.0, "p95": 40.0 },
             },
+            "update": { "median": 0.25, "p95": 0.5 },
             "passes": [{
                 "name": "a long pass",
                 "frames": 7,

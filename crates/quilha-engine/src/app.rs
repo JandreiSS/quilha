@@ -2,6 +2,39 @@ use quilha_render::{Gpu, Renderer, View};
 
 use crate::{EngineError, Input};
 
+/// What the window does with the cursor while the app runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CursorMode {
+    /// Free, until the right button is held to look around.
+    #[default]
+    LookWithRightButton,
+    /// Locked and hidden while the window has focus; the mouse always looks.
+    /// Losing focus presses [`Action::Pause`](crate::Action::Pause).
+    Captured,
+    /// Free and visible, reported by [`Input::cursor`].
+    Free,
+}
+
+/// How an app wants its window to behave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowMode {
+    pub cursor: CursorMode,
+    /// Without it, Escape is only [`Action::Pause`](crate::Action::Pause).
+    pub escape_closes: bool,
+    /// Closes the window.
+    pub quit: bool,
+}
+
+impl Default for WindowMode {
+    fn default() -> Self {
+        Self {
+            cursor: CursorMode::LookWithRightButton,
+            escape_closes: true,
+            quit: false,
+        }
+    }
+}
+
 /// A game or demo, independent of how it is driven.
 pub trait App {
     /// Window title; the frame rate is appended to it.
@@ -18,4 +51,13 @@ pub trait App {
 
     /// What to draw after the latest update.
     fn view(&self) -> View<'_>;
+
+    /// How the window treats the cursor and Escape. Read after every update.
+    fn window_mode(&self) -> WindowMode {
+        WindowMode::default()
+    }
+
+    /// The app is on a real window: from now on it may play sounds. Called by
+    /// [`run`](crate::run) only, after `load`.
+    fn window_opened(&mut self) {}
 }
