@@ -19,16 +19,19 @@ pub mod scene;
 mod script;
 mod window;
 
-pub use app::App;
+pub use app::{App, CursorMode, WindowMode};
 pub use audio::{Audio, Play, Sound, SoundData, Voice};
 pub use bake::bake;
 pub use camera::FlyCamera;
-pub use capture::{CaptureOptions, capture};
+pub use capture::{CaptureOptions, capture, capture_after, simulate};
 pub use character::Eye;
 pub use error::EngineError;
-pub use input::{Input, Key};
+pub use input::{Action, Input};
 pub use model::upload_model;
-pub use profile::{Device, PassProfile, Profile, ProfileOptions, Spread, Times, profile};
+pub use profile::{
+    Device, PassProfile, Profile, ProfileOptions, Spread, Times, profile, profile_with,
+};
+pub use script::{InputScript, ScriptError};
 pub use window::{RunOptions, run};
 
 pub use bevy_ecs as ecs;

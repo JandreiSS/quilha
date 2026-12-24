@@ -1,6 +1,6 @@
 //! How long an app takes to draw, measured without a window.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use quilha_core::FIXED_DT;
 use quilha_render::{FrameTimings, Gpu, OffscreenTarget, Renderer};
@@ -43,6 +43,8 @@ pub struct Profile {
     /// waiting for the GPU; its GPU time, from the start of the first pass to
     /// the end of the last.
     pub total: Times,
+    /// CPU time of [`App::update`]: rules, physics, animation and extraction.
+    pub update: Spread,
     /// In the order they first run.
     pub passes: Vec<PassProfile>,
 }
@@ -84,6 +86,16 @@ pub struct Spread {
 /// Simulates `app` with no input, as [`capture`](crate::capture) does, and
 /// measures each frame after the warm-up. Waits for the GPU between frames.
 pub fn profile(app: &mut dyn App, options: ProfileOptions) -> Result<Profile, EngineError> {
+    profile_with(app, std::iter::empty(), options)
+}
+
+/// [`profile`](fn@profile) with one input per frame, warm-up included. After
+/// the last input the frames get none.
+pub fn profile_with(
+    app: &mut dyn App,
+    inputs: impl IntoIterator<Item = Input>,
+    options: ProfileOptions,
+) -> Result<Profile, EngineError> {
     if options.frames == 0 {
         return Err(EngineError::NoFramesToProfile);
     }
@@ -93,17 +105,23 @@ pub fn profile(app: &mut dyn App, options: ProfileOptions) -> Result<Profile, En
     let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
     app.load(&gpu, &mut renderer)?;
 
-    let input = Input::default();
+    let mut inputs = inputs.into_iter();
     let mut draw = || {
+        let input = inputs.next().unwrap_or_default();
+        let start = Instant::now();
         app.update(&input, FIXED_DT);
-        target.profile(&gpu, &mut renderer, app.view())
+        let update = start.elapsed();
+        let frame = target.profile(&gpu, &mut renderer, app.view())?;
+        Ok::<_, EngineError>((update, frame))
     };
     for _ in 0..options.warmup {
         draw()?;
     }
-    let measured = (0..options.frames)
+    let (updates, measured): (Vec<_>, Vec<_>) = (0..options.frames)
         .map(|_| draw())
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .unzip();
 
     let (total, passes) = summarize(&measured);
     let info = gpu.info();
@@ -117,6 +135,7 @@ pub fn profile(app: &mut dyn App, options: ProfileOptions) -> Result<Profile, En
         frames: options.frames,
         warmup: options.warmup,
         total,
+        update: spread(updates),
         passes,
     })
 }
@@ -174,6 +193,7 @@ mod tests {
     use quilha_render::{PassTiming, RenderError, View};
 
     use super::*;
+    use crate::Action;
 
     /// Counts its updates.
     #[derive(Default)]
@@ -217,6 +237,55 @@ mod tests {
         assert_eq!((profile.size, profile.frames), ([64, 32], 3));
         let passes: Vec<_> = profile.passes.iter().map(|pass| pass.frames).collect();
         assert_eq!(passes, [3], "{profile:?}");
+    }
+
+    /// Keeps the steps of the inputs that press something.
+    #[derive(Default)]
+    struct Presses {
+        updates: u32,
+        at: Vec<u32>,
+    }
+
+    impl App for Presses {
+        fn title(&self) -> &str {
+            "presses"
+        }
+
+        fn update(&mut self, input: &Input, _dt: f32) {
+            if input.pressed(Action::Jump) {
+                self.at.push(self.updates);
+            }
+            self.updates += 1;
+            // Long enough for the measurement not to round to zero.
+            std::thread::sleep(ms(2));
+        }
+
+        fn view(&self) -> View<'_> {
+            View::Triangle
+        }
+    }
+
+    #[test]
+    fn the_inputs_go_one_per_frame_and_then_stop() {
+        let options = ProfileOptions {
+            size: (64, 32),
+            frames: 3,
+            warmup: 1,
+        };
+        let jump = Input::default().with_pressed(Action::Jump);
+        let mut app = Presses::default();
+        let profile = match profile_with(&mut app, [Input::default(), jump], options) {
+            Ok(profile) => profile,
+            Err(EngineError::Render(RenderError::NoAdapter { .. }))
+                if std::env::var("QUILHA_REQUIRE_GPU").is_err() =>
+            {
+                eprintln!("SKIPPED: no GPU available");
+                return;
+            }
+            Err(error) => panic!("{error}"),
+        };
+        assert_eq!((app.updates, app.at), (4, vec![1]));
+        assert!(profile.update.median >= 2.0, "{:?}", profile.update);
     }
 
     #[test]

@@ -1,10 +1,11 @@
 use glam::Vec2;
-use winit::event::ElementState;
+use serde::{Deserialize, Serialize};
+use winit::event::{ElementState, MouseButton};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
-/// An action the engine understands, independent of the key that triggers it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Key {
+/// Something the player does, independent of the key or button that does it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Action {
     Forward,
     Back,
     Left,
@@ -12,50 +13,171 @@ pub enum Key {
     Up,
     Down,
     Fast,
+    Jump,
+    Interact,
+    Pause,
+    Confirm,
+    Click,
 }
 
-/// Physical keys, so the movement cluster stays in place in any layout.
-const BINDINGS: [(KeyCode, Key); 8] = [
-    (KeyCode::KeyW, Key::Forward),
-    (KeyCode::KeyS, Key::Back),
-    (KeyCode::KeyA, Key::Left),
-    (KeyCode::KeyD, Key::Right),
-    (KeyCode::KeyE, Key::Up),
-    (KeyCode::KeyQ, Key::Down),
-    (KeyCode::ShiftLeft, Key::Fast),
-    (KeyCode::ShiftRight, Key::Fast),
+impl Action {
+    /// In the order of the declaration.
+    pub(crate) const ALL: [Self; 12] = [
+        Self::Forward,
+        Self::Back,
+        Self::Left,
+        Self::Right,
+        Self::Up,
+        Self::Down,
+        Self::Fast,
+        Self::Jump,
+        Self::Interact,
+        Self::Pause,
+        Self::Confirm,
+        Self::Click,
+    ];
+
+    fn bit(self) -> u16 {
+        1 << self as u16
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Trigger {
+    /// A physical key, so the movement cluster stays in place in any layout.
+    Key(KeyCode),
+    Button(MouseButton),
+}
+
+use Trigger::{Button, Key};
+
+/// A key with two actions has two bindings.
+const BINDINGS: [(Trigger, Action); 18] = [
+    (Key(KeyCode::KeyW), Action::Forward),
+    (Key(KeyCode::KeyS), Action::Back),
+    (Key(KeyCode::KeyA), Action::Left),
+    (Key(KeyCode::KeyD), Action::Right),
+    (Key(KeyCode::ArrowUp), Action::Forward),
+    (Key(KeyCode::ArrowDown), Action::Back),
+    (Key(KeyCode::ArrowLeft), Action::Left),
+    (Key(KeyCode::ArrowRight), Action::Right),
+    (Key(KeyCode::KeyE), Action::Up),
+    (Key(KeyCode::KeyQ), Action::Down),
+    (Key(KeyCode::ShiftLeft), Action::Fast),
+    (Key(KeyCode::ShiftRight), Action::Fast),
+    (Key(KeyCode::Space), Action::Jump),
+    (Key(KeyCode::KeyE), Action::Interact),
+    (Key(KeyCode::Escape), Action::Pause),
+    (Key(KeyCode::Enter), Action::Confirm),
+    (Key(KeyCode::NumpadEnter), Action::Confirm),
+    (Button(MouseButton::Left), Action::Click),
 ];
 
 /// What the player is doing during one update.
-#[derive(Debug, Clone, Default)]
+///
+/// A window builds it from the keyboard and the mouse. Without one, start from
+/// [`Input::default`] and add to it with the `with_` methods.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Input {
     /// Tracked per binding, so releasing one Shift keeps the other in effect.
     held: [bool; BINDINGS.len()],
+    /// One bit per action that went down since the last step.
+    pressed: u16,
     looking: bool,
     look_delta: Vec2,
+    cursor: Option<Vec2>,
 }
 
 impl Input {
-    pub fn is_down(&self, key: Key) -> bool {
-        BINDINGS
-            .iter()
-            .zip(self.held)
-            .any(|(&(_, bound), held)| held && bound == key)
+    /// Held now, or pressed since the last step: a tap shorter than a step
+    /// still counts for one.
+    pub fn is_down(&self, action: Action) -> bool {
+        self.pressed(action) || self.held(action)
     }
 
-    /// Mouse movement in pixels during this frame while looking around, with
+    /// Went down since the last step, even if it is already up.
+    pub fn pressed(&self, action: Action) -> bool {
+        self.pressed & action.bit() != 0
+    }
+
+    /// Mouse movement in pixels during this step while looking around, with
     /// `+x` to the right and `+y` down. Zero otherwise.
     pub fn look_delta(&self) -> Vec2 {
         self.look_delta
     }
 
-    pub(crate) fn key_event(&mut self, key: PhysicalKey, state: ElementState) {
-        let binding = BINDINGS
-            .iter()
-            .position(|&(code, _)| key == PhysicalKey::Code(code));
-        if let Some(index) = binding {
-            self.held[index] = state.is_pressed();
+    /// Free cursor, in points from the center of the picture; `+y` down.
+    pub fn cursor(&self) -> Option<Vec2> {
+        self.cursor
+    }
+
+    /// With `action` held down, as it was before this step.
+    pub fn with_held(mut self, action: Action) -> Self {
+        if let Some(index) = BINDINGS.iter().position(|&(_, bound)| bound == action) {
+            self.held[index] = true;
         }
+        self
+    }
+
+    /// With `action` going down in this step. It does not stay held.
+    pub fn with_pressed(mut self, action: Action) -> Self {
+        self.press(action);
+        self
+    }
+
+    pub fn with_look(mut self, delta: Vec2) -> Self {
+        self.look_delta = delta;
+        self
+    }
+
+    pub fn with_cursor(mut self, points: Vec2) -> Self {
+        self.cursor = Some(points);
+        self
+    }
+
+    /// Whether a key or button of `action` is down right now.
+    pub(crate) fn held(&self, action: Action) -> bool {
+        BINDINGS
+            .iter()
+            .zip(self.held)
+            .any(|(&(_, bound), held)| held && bound == action)
+    }
+
+    pub(crate) fn press(&mut self, action: Action) {
+        self.pressed |= action.bit();
+    }
+
+    pub(crate) fn key_event(&mut self, key: PhysicalKey, state: ElementState) {
+        if let PhysicalKey::Code(code) = key {
+            self.trigger(Key(code), state.is_pressed(), true);
+        }
+    }
+
+    /// A key that is down without having just gone down: a repetition of the
+    /// keyboard, or a key already down when the window gained focus.
+    pub(crate) fn key_still_down(&mut self, key: PhysicalKey) {
+        if let PhysicalKey::Code(code) = key {
+            self.trigger(Key(code), true, false);
+        }
+    }
+
+    pub(crate) fn button_event(&mut self, button: MouseButton, state: ElementState) {
+        self.trigger(Button(button), state.is_pressed(), true);
+    }
+
+    fn trigger(&mut self, trigger: Trigger, down: bool, fresh: bool) {
+        for (index, &(bound, action)) in BINDINGS.iter().enumerate() {
+            if bound == trigger {
+                if down && fresh && !self.held(action) {
+                    self.press(action);
+                }
+                self.held[index] = down;
+            }
+        }
+    }
+
+    pub(crate) fn set_cursor(&mut self, cursor: Option<Vec2>) {
+        self.cursor = cursor;
     }
 
     pub(crate) fn is_looking(&self) -> bool {
@@ -75,6 +197,7 @@ impl Input {
 
     /// Forgets what only lasts one frame.
     pub(crate) fn end_frame(&mut self) {
+        self.pressed = 0;
         self.look_delta = Vec2::ZERO;
     }
 
@@ -95,13 +218,57 @@ mod tests {
 
     #[test]
     fn physical_keys_map_to_actions() {
-        for (code, action) in BINDINGS {
+        for (trigger, action) in BINDINGS {
             let mut input = Input::default();
-            key(&mut input, code, Pressed);
-            assert!(input.is_down(action), "{code:?}");
-            key(&mut input, code, Released);
-            assert!(!input.is_down(action), "{code:?}");
+            let mut send = |state| match trigger {
+                Trigger::Key(code) => {
+                    key(&mut input, code, state);
+                    input.clone()
+                }
+                Trigger::Button(button) => {
+                    input.button_event(button, state);
+                    input.clone()
+                }
+            };
+            let down = send(Pressed);
+            assert!(down.is_down(action) && down.pressed(action), "{trigger:?}");
+            let mut up = send(Released);
+            up.end_frame();
+            assert!(!up.is_down(action), "{trigger:?}");
         }
+    }
+
+    #[test]
+    fn a_tap_between_steps_is_seen_once() {
+        let mut input = Input::default();
+        key(&mut input, KeyCode::Space, Pressed);
+        key(&mut input, KeyCode::Space, Released);
+        assert!(input.pressed(Action::Jump) && input.is_down(Action::Jump));
+        input.end_frame();
+        assert!(!input.pressed(Action::Jump) && !input.is_down(Action::Jump));
+    }
+
+    #[test]
+    fn a_repeated_key_is_held_but_not_pressed_again() {
+        let code = PhysicalKey::Code(KeyCode::KeyE);
+        let mut input = Input::default();
+        input.key_event(code, Pressed);
+        input.end_frame();
+        input.key_still_down(code);
+        assert!(input.is_down(Action::Interact) && input.is_down(Action::Up));
+        assert!(!input.pressed(Action::Interact) && !input.pressed(Action::Up));
+        // The same after a second event that does not say it is a repetition.
+        input.key_event(code, Pressed);
+        assert!(!input.pressed(Action::Interact));
+    }
+
+    #[test]
+    fn a_second_key_of_a_held_action_is_not_a_new_press() {
+        let mut input = Input::default();
+        key(&mut input, KeyCode::KeyW, Pressed);
+        input.end_frame();
+        key(&mut input, KeyCode::ArrowUp, Pressed);
+        assert!(!input.pressed(Action::Forward));
     }
 
     #[test]
@@ -117,7 +284,7 @@ mod tests {
         key(&mut input, KeyCode::ShiftLeft, Pressed);
         key(&mut input, KeyCode::ShiftRight, Pressed);
         key(&mut input, KeyCode::ShiftLeft, Released);
-        assert!(input.is_down(Key::Fast));
+        assert!(input.is_down(Action::Fast));
     }
 
     #[test]
@@ -140,7 +307,7 @@ mod tests {
         input.mouse_motion((2.0, 2.0));
         input.end_frame();
         assert_eq!(input.look_delta(), Vec2::ZERO);
-        assert!(input.is_down(Key::Forward));
+        assert!(input.is_down(Action::Forward));
         assert!(input.is_looking());
     }
 
@@ -151,7 +318,7 @@ mod tests {
         input.set_looking(true);
         input.mouse_motion((2.0, 2.0));
         input.clear();
-        assert!(!input.is_down(Key::Forward));
+        assert!(!input.is_down(Action::Forward));
         assert!(!input.is_looking());
         assert_eq!(input.look_delta(), Vec2::ZERO);
     }

@@ -1,7 +1,7 @@
 use glam::{Vec2, Vec3};
 use quilha_render::Camera;
 
-use crate::{Input, Key};
+use crate::{Action, Input};
 
 /// Short of straight up or down, where the view would flip.
 const MAX_PITCH: f32 = 89_f32.to_radians();
@@ -42,11 +42,11 @@ impl FlyCamera {
         };
         // Limited rather than normalized, so keys that nearly cancel out (up
         // while flying forward and down) do not add up to full speed.
-        let direction = (camera.forward() * axis(Key::Forward, Key::Back)
-            + camera.right() * axis(Key::Right, Key::Left)
-            + Vec3::Y * axis(Key::Up, Key::Down))
+        let direction = (camera.forward() * axis(Action::Forward, Action::Back)
+            + camera.right() * axis(Action::Right, Action::Left)
+            + Vec3::Y * axis(Action::Up, Action::Down))
         .clamp_length_max(1.0);
-        let boost = if input.is_down(Key::Fast) {
+        let boost = if input.is_down(Action::Fast) {
             FAST_FACTOR
         } else {
             1.0
@@ -117,6 +117,8 @@ mod tests {
             (KeyCode::KeyD, camera.right()),
             (KeyCode::KeyA, -camera.right()),
             (KeyCode::KeyE, Vec3::Y),
+            (KeyCode::ArrowUp, camera.forward()),
+            (KeyCode::ArrowLeft, -camera.right()),
             (KeyCode::KeyQ, Vec3::NEG_Y),
         ];
         for (code, direction) in cases {
