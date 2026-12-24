@@ -1,11 +1,15 @@
 //! `quilha`: runs and inspects the engine from the terminal.
 
+mod scene;
+
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use demo_basic::{BasicDemo, TriangleDemo};
 use demo_model::{AssetError, ModelDemo};
+use quilha_engine::scene::{BatchError, Document, SceneApp, SceneErrors};
 use quilha_engine::{App, CaptureOptions, EngineError, RunOptions, render};
 
 #[derive(Parser)]
@@ -36,14 +40,34 @@ enum Command {
         #[arg(long, short, default_value = "out/shot.png", value_parser = parse_png)]
         out: PathBuf,
     },
+    /// Validate a scene file and report everything wrong with it
+    Check {
+        /// Scene file ending in .ron
+        file: PathBuf,
+    },
+    /// List the entities of a scene file
+    Inspect {
+        /// Scene file ending in .ron
+        file: PathBuf,
+        /// Print the whole scene as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Describe the components, their fields and limits, as JSON
+    Schema,
+    /// Run a list of commands on an empty document and print what each did
+    Apply {
+        /// RON list of commands; it does its own Load and Save
+        file: PathBuf,
+    },
     /// Show the GPU in use
     Info,
 }
 
 #[derive(Args)]
 struct ViewArgs {
-    #[arg(value_enum, default_value_t = SceneName::Demo)]
-    scene: SceneName,
+    #[arg(default_value = "demo", value_parser = parse_scene, help = scene_help())]
+    scene: SceneSource,
     /// Size in pixels, as WIDTHxHEIGHT
     #[arg(long, default_value = "1280x720", value_parser = parse_size)]
     size: (u32, u32),
@@ -58,7 +82,12 @@ impl ViewArgs {
             Some(path) => ModelDemo::open(path),
             None => ModelDemo::boat(),
         };
-        Ok(match self.scene {
+        let name = match &self.scene {
+            SceneSource::Named(name) => *name,
+            SceneSource::File(_) if self.file.is_some() => return Err(CliError::FileWithoutModel),
+            SceneSource::File(path) => return open_scene(path),
+        };
+        Ok(match name {
             SceneName::Model => Box::new(model()?),
             SceneName::ModelOrtho => Box::new(model()?.orthographic()),
             _ if self.file.is_some() => return Err(CliError::FileWithoutModel),
@@ -66,6 +95,13 @@ impl ViewArgs {
             SceneName::Triangle => Box::new(TriangleDemo),
         })
     }
+}
+
+fn open_scene(path: &Path) -> Result<Box<dyn App>, CliError> {
+    let document = Document::open(path)?;
+    let file = path.file_name().unwrap_or_default().to_string_lossy();
+    let title = format!("Quilha - {file}");
+    Ok(Box::new(SceneApp::new(title, document.entities())))
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -78,6 +114,48 @@ enum SceneName {
     Model,
     /// The same model, without perspective
     ModelOrtho,
+}
+
+#[derive(Clone)]
+enum SceneSource {
+    Named(SceneName),
+    File(PathBuf),
+}
+
+fn parse_scene(text: &str) -> Result<SceneSource, String> {
+    let path = Path::new(text);
+    if path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("ron"))
+    {
+        return Ok(SceneSource::File(path.to_owned()));
+    }
+    SceneName::from_str(text, false)
+        .map(SceneSource::Named)
+        .map_err(|_| {
+            let names: Vec<_> = SceneName::value_variants()
+                .iter()
+                .filter_map(ValueEnum::to_possible_value)
+                .map(|value| value.get_name().to_owned())
+                .collect();
+            format!(
+                "unknown scene. Use {} or a scene file ending in .ron",
+                names.join(", ")
+            )
+        })
+}
+
+/// Built from the variants, so a new named scene shows up by itself.
+fn scene_help() -> String {
+    let names: Vec<_> = SceneName::value_variants()
+        .iter()
+        .filter_map(ValueEnum::to_possible_value)
+        .map(|value| match value.get_help() {
+            Some(help) => format!("{} ({help})", value.get_name()),
+            None => value.get_name().to_owned(),
+        })
+        .collect();
+    format!("Scene: {}, or a file.ron", names.join(", "))
 }
 
 fn parse_size(text: &str) -> Result<(u32, u32), String> {
@@ -106,6 +184,20 @@ enum CliError {
     FileWithoutModel,
     #[error("could not save {path}: {reason}. Check the folder and its permissions")]
     Save { path: PathBuf, reason: String },
+    #[error(transparent)]
+    Scene(#[from] SceneErrors),
+    #[error("{}:{line}: {error}", file.display())]
+    Batch {
+        file: PathBuf,
+        line: usize,
+        error: BatchError,
+    },
+    #[error("could not read {path}: {source}. Check that the file exists and is UTF-8 text")]
+    Read { path: PathBuf, source: io::Error },
+    #[error("could not write the output: {0}. Check where stdout is redirected to")]
+    Output(#[from] io::Error),
+    #[error("could not write JSON: {0}. Use file paths that are valid UTF-8")]
+    Json(#[from] serde_json::Error),
 }
 
 fn main() -> ExitCode {
@@ -137,14 +229,28 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
             };
             let image = quilha_engine::capture(view.open()?.as_mut(), options)?;
             save(&image, &out)?;
-            println!("{}", out.display());
+            print(&out.display().to_string())?;
         }
+        Some(Command::Check { file }) => scene::check(&file)?,
+        Some(Command::Inspect { file, json }) => scene::inspect(&file, json)?,
+        Some(Command::Schema) => scene::schema()?,
+        Some(Command::Apply { file }) => scene::apply(&file)?,
         Some(Command::Info) => {
             let gpu = render::Gpu::headless().map_err(EngineError::from)?;
-            println!("{}", gpu.info());
+            print(&gpu.info().to_string())?;
         }
     }
     Ok(())
+}
+
+/// Writes data to stdout. A reader that stops early, as `head` does, is not
+/// an error.
+fn print(text: &str) -> Result<(), CliError> {
+    let mut out = io::stdout().lock();
+    match writeln!(out, "{text}").and_then(|()| out.flush()) {
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(error.into()),
+        _ => Ok(()),
+    }
 }
 
 fn save(image: &render::RgbaImage, path: &Path) -> Result<(), CliError> {
@@ -174,7 +280,7 @@ mod tests {
     fn model_files_only_open_in_model_scenes() {
         let open = |scene, file: &str| {
             let view = ViewArgs {
-                scene,
+                scene: SceneSource::Named(scene),
                 size: (1, 1),
                 file: Some(file.into()),
             };
@@ -182,8 +288,38 @@ mod tests {
         };
         let error = open(SceneName::Triangle, "boat.glb").unwrap();
         assert!(error.contains("--file"), "{error}");
+        let scene = ViewArgs {
+            scene: SceneSource::File("scene.ron".into()),
+            size: (1, 1),
+            file: Some("boat.glb".into()),
+        };
+        let error = scene.open().err().unwrap().to_string();
+        assert!(error.contains("--file"), "{error}");
         let error = open(SceneName::Model, "missing.glb").unwrap();
         assert!(error.contains("missing.glb"), "{error}");
+    }
+
+    #[test]
+    fn scenes_are_names_or_ron_files() {
+        for (text, name) in [("demo", "demo"), ("triangle", "triangle")] {
+            let Ok(SceneSource::Named(scene)) = parse_scene(text) else {
+                panic!("{text} is not a named scene");
+            };
+            let value = scene.to_possible_value();
+            assert_eq!(value.unwrap().get_name(), name);
+        }
+        for text in ["a.RON", "scenes/demo.ron"] {
+            assert!(
+                matches!(parse_scene(text), Ok(SceneSource::File(path)) if path == Path::new(text)),
+                "{text}"
+            );
+        }
+        let error = parse_scene("nope").err().unwrap();
+        assert!(
+            error.contains("demo, triangle") && error.contains(".ron"),
+            "{error}"
+        );
+        assert!(scene_help().contains("triangle (") && scene_help().ends_with("file.ron"));
     }
 
     #[test]

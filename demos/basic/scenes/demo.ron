@@ -1,0 +1,158 @@
+(
+    version: 1,
+    entities: [
+        (
+            id: "camera",
+            name: "Camera",
+            components: [
+                Transform(
+                    position: (2.6, 2.3, 5.2),
+                    rotation: (-15.387351, 26.565052, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Camera(
+                    fov_y: 60.0,
+                    near: 0.05,
+                ),
+            ],
+        ),
+        (
+            id: "sun",
+            name: "Sun",
+            components: [
+                Sun(
+                    direction: (0.7, -1.0, -0.4),
+                    color: (4.4, 4.0, 3.4),
+                ),
+            ],
+        ),
+        (
+            id: "sky",
+            name: "Sky",
+            components: [
+                Sky(
+                    zenith: (0.05, 0.15, 0.42),
+                    horizon: (0.42, 0.55, 0.7),
+                    ground: (0.12, 0.11, 0.1),
+                ),
+            ],
+        ),
+        (
+            id: "floor",
+            name: "Floor",
+            components: [
+                Transform(
+                    position: (0.0, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (400.0, 1.0, 400.0),
+                ),
+                Shape(Plane),
+                Material(
+                    color: (0.2, 0.2, 0.2),
+                    roughness: 0.9,
+                    grid: true,
+                ),
+            ],
+        ),
+        (
+            id: "cube",
+            name: "Cube",
+            components: [
+                Transform(
+                    position: (0.0, 0.7, -0.8),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.4, 1.4, 1.4),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.75, 0.73, 0.7),
+                    roughness: 0.5,
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "spheres",
+            name: "Spheres",
+            components: [
+                Transform(
+                    position: (0.0, 0.5, 1.4),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+            ],
+        ),
+        (
+            id: "red-sphere",
+            name: "Red sphere",
+            parent: "spheres",
+            components: [
+                Transform(
+                    position: (-2.1, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.7, 0.1, 0.08),
+                    roughness: 0.1,
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "orange-sphere",
+            name: "Orange sphere",
+            parent: "spheres",
+            components: [
+                Transform(
+                    position: (-0.7, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.8, 0.5, 0.08),
+                    roughness: 0.4,
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "green-sphere",
+            name: "Green sphere",
+            parent: "spheres",
+            components: [
+                Transform(
+                    position: (0.7, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.1, 0.42, 0.16),
+                    roughness: 0.7,
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "blue-sphere",
+            name: "Blue sphere",
+            parent: "spheres",
+            components: [
+                Transform(
+                    position: (2.1, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.08, 0.22, 0.65),
+                    roughness: 1.0,
+                    grid: false,
+                ),
+            ],
+        ),
+    ],
+)

@@ -6,6 +6,7 @@ mod camera;
 mod capture;
 mod error;
 mod input;
+pub mod scene;
 mod window;
 
 pub use app::App;
@@ -15,5 +16,6 @@ pub use error::EngineError;
 pub use input::{Input, Key};
 pub use window::{RunOptions, run};
 
+pub use bevy_ecs as ecs;
 pub use glam;
 pub use quilha_render as render;
