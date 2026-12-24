@@ -27,6 +27,7 @@ pub fn capture(app: &mut dyn App, options: CaptureOptions) -> Result<RgbaImage, 
     // Created first so that a bad size fails before any simulation.
     let target = OffscreenTarget::new(&gpu, options.size.0, options.size.1)?;
     let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+    app.load(&gpu, &mut renderer)?;
 
     let input = Input::default();
     for _ in 0..options.frames {

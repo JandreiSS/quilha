@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use demo_basic::{BasicDemo, TriangleDemo};
+use demo_model::{AssetError, ModelDemo};
 use quilha_engine::{App, CaptureOptions, EngineError, RunOptions, render};
 
 #[derive(Parser)]
@@ -46,6 +47,25 @@ struct ViewArgs {
     /// Size in pixels, as WIDTHxHEIGHT
     #[arg(long, default_value = "1280x720", value_parser = parse_size)]
     size: (u32, u32),
+    /// glTF or GLB file for the model scenes, instead of the built-in boat
+    #[arg(long, value_name = "PATH")]
+    file: Option<PathBuf>,
+}
+
+impl ViewArgs {
+    fn open(&self) -> Result<Box<dyn App>, CliError> {
+        let model = || match &self.file {
+            Some(path) => ModelDemo::open(path),
+            None => ModelDemo::boat(),
+        };
+        Ok(match self.scene {
+            SceneName::Model => Box::new(model()?),
+            SceneName::ModelOrtho => Box::new(model()?.orthographic()),
+            _ if self.file.is_some() => return Err(CliError::FileWithoutModel),
+            SceneName::Demo => Box::new(BasicDemo::default()),
+            SceneName::Triangle => Box::new(TriangleDemo),
+        })
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -54,15 +74,10 @@ enum SceneName {
     Demo,
     /// A single triangle, to check the GPU
     Triangle,
-}
-
-impl SceneName {
-    fn open(self) -> Box<dyn App> {
-        match self {
-            Self::Demo => Box::new(BasicDemo::default()),
-            Self::Triangle => Box::new(TriangleDemo),
-        }
-    }
+    /// A glTF model with a free camera
+    Model,
+    /// The same model, without perspective
+    ModelOrtho,
 }
 
 fn parse_size(text: &str) -> Result<(u32, u32), String> {
@@ -85,6 +100,10 @@ fn parse_png(text: &str) -> Result<PathBuf, String> {
 enum CliError {
     #[error(transparent)]
     Engine(#[from] EngineError),
+    #[error(transparent)]
+    Asset(#[from] AssetError),
+    #[error("--file only works with a model scene, for example: run model --file boat.glb")]
+    FileWithoutModel,
     #[error("could not save {path}: {reason}. Check the folder and its permissions")]
     Save { path: PathBuf, reason: String },
 }
@@ -109,14 +128,14 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
                 size: view.size,
                 frames,
             };
-            quilha_engine::run(view.scene.open().as_mut(), options)?;
+            quilha_engine::run(view.open()?.as_mut(), options)?;
         }
         Some(Command::Shot { view, frames, out }) => {
             let options = CaptureOptions {
                 size: view.size,
                 frames,
             };
-            let image = quilha_engine::capture(view.scene.open().as_mut(), options)?;
+            let image = quilha_engine::capture(view.open()?.as_mut(), options)?;
             save(&image, &out)?;
             println!("{}", out.display());
         }
@@ -149,6 +168,22 @@ mod tests {
         for invalid in ["1920", "0x10", "10x", "-1x5", "axb"] {
             assert!(parse_size(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn model_files_only_open_in_model_scenes() {
+        let open = |scene, file: &str| {
+            let view = ViewArgs {
+                scene,
+                size: (1, 1),
+                file: Some(file.into()),
+            };
+            view.open().err().map(|error| error.to_string())
+        };
+        let error = open(SceneName::Triangle, "boat.glb").unwrap();
+        assert!(error.contains("--file"), "{error}");
+        let error = open(SceneName::Model, "missing.glb").unwrap();
+        assert!(error.contains("missing.glb"), "{error}");
     }
 
     #[test]

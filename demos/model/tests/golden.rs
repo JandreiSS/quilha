@@ -1,0 +1,134 @@
+//! Draws the model demo without a window: checks that hold on any GPU, then a
+//! comparison to reference images. Same variables as `demos/basic`:
+//! `QUILHA_UPDATE_GOLDEN=1` and `QUILHA_REQUIRE_GPU=1`.
+
+use std::path::Path;
+
+use demo_model::ModelDemo;
+use quilha_engine::render::{RenderError, RgbaImage};
+use quilha_engine::{App, CaptureOptions, EngineError, capture};
+
+const SIZE: (u32, u32) = (480, 270);
+/// Highest accepted average difference per channel (0 to 255).
+const MAX_MEAN: f64 = 0.25;
+/// A pixel counts as different when any channel moves more than this.
+const PIXEL_TOLERANCE: u8 = 24;
+/// Highest accepted share of different pixels.
+const MAX_DIFFERENT: f64 = 0.001;
+
+fn enabled(variable: &str) -> bool {
+    std::env::var(variable).is_ok_and(|value| value == "1")
+}
+
+/// Returns `None`, with a message, when this computer has no usable GPU.
+fn draw(app: &mut dyn App) -> Option<RgbaImage> {
+    match capture(
+        app,
+        CaptureOptions {
+            size: SIZE,
+            frames: 1,
+        },
+    ) {
+        Ok(image) => Some(image),
+        Err(EngineError::Render(RenderError::NoAdapter { .. }))
+            if !enabled("QUILHA_REQUIRE_GPU") =>
+        {
+            eprintln!("SKIPPED: no GPU available");
+            None
+        }
+        Err(error) => panic!("{error}"),
+    }
+}
+
+fn assert_golden(name: &str, image: &RgbaImage) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/{name}.png"));
+    if enabled("QUILHA_UPDATE_GOLDEN") {
+        image.save(&path).expect("could not save the reference");
+        return;
+    }
+    let reference = image::open(&path)
+        .unwrap_or_else(|e| {
+            panic!(
+                "{}: {e}. Create it with QUILHA_UPDATE_GOLDEN=1",
+                path.display()
+            )
+        })
+        .into_rgba8();
+    assert_eq!(image.dimensions(), reference.dimensions());
+    let (mut total, mut different) = (0_u64, 0_u32);
+    for (a, b) in image.pixels().zip(reference.pixels()) {
+        let channels = [0, 1, 2, 3].map(|i| a.0[i].abs_diff(b.0[i]));
+        total += channels.iter().map(|&d| u64::from(d)).sum::<u64>();
+        different += u32::from(channels.iter().any(|&d| d > PIXEL_TOLERANCE));
+    }
+    let pixels = f64::from(SIZE.0 * SIZE.1);
+    let (mean, different) = (total as f64 / (pixels * 4.0), f64::from(different) / pixels);
+    if mean > MAX_MEAN || different > MAX_DIFFERENT {
+        let actual = path.with_extension("actual.png");
+        image.save(&actual).expect("could not save the new image");
+        panic!(
+            "{name} changed: mean {mean:.2}, {:.2}% of pixels. Compare {} with the reference; \
+             if the change is intended, run again with QUILHA_UPDATE_GOLDEN=1",
+            different * 100.0,
+            actual.display()
+        );
+    }
+}
+
+fn boat() -> ModelDemo {
+    ModelDemo::boat().expect("the built-in model loads")
+}
+
+/// Color at a position given in a 1280x720 picture.
+fn pixel(image: &RgbaImage, x: u32, y: u32) -> [i32; 3] {
+    let [r, g, b, _] = image.get_pixel(x * SIZE.0 / 1280, y * SIZE.1 / 720).0;
+    [r, g, b].map(i32::from)
+}
+
+/// Each part of the boat depends on another piece of the path from the file to
+/// the screen. Holds on any GPU, unlike the reference image.
+#[test]
+fn every_part_of_the_boat_arrives_on_screen() {
+    let Some(image) = draw(&mut boat()) else {
+        return;
+    };
+    let [r, g, b] = pixel(&image, 677, 70);
+    assert!(r > 200 && g > 180 && b < 160, "lantern glows: {r} {g} {b}");
+    // Half of the hull is a mirrored node, seen here from outside.
+    let [r, g, b] = pixel(&image, 800, 550);
+    assert!(r > g + 40 && g > b + 25, "wooden hull: {r} {g} {b}");
+    let [r, g, b] = pixel(&image, 640, 220);
+    assert!(r > 170 && r.abs_diff(b) < 40, "white sail: {r} {g} {b}");
+    let [r, g, b] = pixel(&image, 570, 360);
+    assert!(b > r + 60 && b > g + 40, "blue stripe: {r} {g} {b}");
+
+    // The floor is gray and the ropes are brown.
+    let net: Vec<_> = (690..725)
+        .flat_map(|x| (330..420).map(move |y| (x, y)))
+        .map(|(x, y)| pixel(&image, x, y))
+        .collect();
+    let holes = net.iter().filter(|[r, _, b]| r.abs_diff(*b) < 15).count();
+    let ropes = net.iter().filter(|[r, _, b]| r - b > 20).count();
+    assert!(
+        holes > net.len() / 10 && ropes > net.len() / 10,
+        "net with holes: {holes} holes and {ropes} ropes in {}",
+        net.len()
+    );
+    assert_golden("model", &image);
+}
+
+#[test]
+fn orthographic_view_has_no_horizon() {
+    let (Some(perspective), Some(orthographic)) =
+        (draw(&mut boat()), draw(&mut boat().orthographic()))
+    else {
+        return;
+    };
+    let blueness = |image| {
+        let [r, _, b] = pixel(image, 100, 5);
+        b - r
+    };
+    assert!(blueness(&perspective) > 30, "sky above the horizon");
+    assert!(blueness(&orthographic) < 15, "floor everywhere");
+    assert_golden("model-ortho", &orthographic);
+}

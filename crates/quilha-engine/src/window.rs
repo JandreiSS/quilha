@@ -202,7 +202,12 @@ impl ApplicationHandler for Runner<'_> {
         if self.state.is_some() {
             return;
         }
-        match State::new(event_loop, self.app.title(), self.options.size) {
+        let loaded =
+            State::new(event_loop, self.app.title(), self.options.size).and_then(|mut state| {
+                self.app.load(&state.gpu, &mut state.renderer)?;
+                Ok(state)
+            });
+        match loaded {
             Ok(state) => {
                 state.window.request_redraw();
                 self.state = Some(state);

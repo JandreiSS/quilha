@@ -1,4 +1,4 @@
-use quilha_render::View;
+use quilha_render::{Gpu, RenderError, Renderer, View};
 
 use crate::Input;
 
@@ -6,6 +6,12 @@ use crate::Input;
 pub trait App {
     /// Window title; the frame rate is appended to it.
     fn title(&self) -> &str;
+
+    /// Sends meshes, textures and materials to the GPU. Called once, before the
+    /// first update, by [`run`](crate::run) and [`capture`](crate::capture).
+    fn load(&mut self, _gpu: &Gpu, _renderer: &mut Renderer) -> Result<(), RenderError> {
+        Ok(())
+    }
 
     /// Advances the simulation by `dt` seconds.
     fn update(&mut self, input: &Input, dt: f32);
