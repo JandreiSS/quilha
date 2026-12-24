@@ -145,7 +145,8 @@ fn walls(glb: &mut Glb) -> Result<Parts, Box<dyn Error>> {
 
     // Baseboards, and a molding under the ceiling.
     let mut boards = Surface::default();
-    for (bottom, height, thickness) in [(0.0, 0.11, 0.018), (ROOM.y - 0.07, 0.07, 0.05)] {
+    // They go into the floor and the ceiling, which hides their round edges.
+    for (bottom, height, thickness) in [(-0.01, 0.12, 0.018), (ROOM.y - 0.07, 0.08, 0.05)] {
         let y = bottom + height * 0.5;
         for side in [-1.0, 1.0] {
             let mut along_x =
