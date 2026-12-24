@@ -87,21 +87,18 @@ impl Grid {
         self.transform.transform_point3(place)
     }
 
-    /// The probes right next to one, with the direction towards each.
+    /// The probes right next to one, with the way to each in meters.
     fn around(&self, probe: usize) -> impl Iterator<Item = (usize, Vec3)> {
         let [x, y, z] = self.counts.map(|count| count as usize);
-        let [right, up, back] = [
-            self.transform.x_axis,
-            self.transform.y_axis,
-            self.transform.z_axis,
-        ]
-        .map(|axis| axis.truncate().normalize_or_zero());
+        let right = self.transform.x_axis.truncate() / x as f32;
+        let up = self.transform.y_axis.truncate() / y as f32;
+        let back = self.transform.z_axis.truncate() / z as f32;
         [(1, x, right), (x, y, up), (x * y, z, back)]
             .into_iter()
-            .flat_map(move |(step, count, direction)| {
+            .flat_map(move |(step, count, way)| {
                 let place = probe / step % count;
-                let before = (place > 0).then(|| (probe - step, -direction));
-                let after = (place + 1 < count).then(|| (probe + step, direction));
+                let before = (place > 0).then(|| (probe - step, -way));
+                let after = (place + 1 < count).then(|| (probe + step, way));
                 [before, after].into_iter().flatten()
             })
     }
@@ -236,10 +233,36 @@ pub(crate) fn read_halves(
     })
 }
 
+/// Which of the probes right next to each one have nothing in between, from the
+/// squares of distances.
+pub(crate) fn open_neighbors(grid: &Grid, distances: &[u16]) -> Vec<Vec<usize>> {
+    /// Around 1 in the open and 0 across a wall. Only things in the way of a
+    /// part of the look are in the middle.
+    const OPEN: f32 = 0.2;
+    let sees = |probe: usize, way: Vec3| {
+        let tile = BakedLight::DISTANCE_TILE;
+        let texel = square_texel(way, tile) + probe * (tile * tile) as usize;
+        let [mean, square] = [0, 1].map(|channel| from_half(distances[texel * 2 + channel]));
+        // As `seen_part` of `baked.wgsl`.
+        let beyond = way.length() - mean;
+        let variance = (square - mean * mean).abs();
+        beyond <= 0.0 || variance / (variance + beyond * beyond) > OPEN
+    };
+    (0..grid.len() as usize)
+        .map(|probe| {
+            // Whatever is close to one of them is clearer from the other.
+            grid.around(probe)
+                .filter(|&(other, way)| sees(probe, way) && sees(other, -way))
+                .map(|(other, _)| other)
+                .collect()
+        })
+        .collect()
+}
+
 /// Corrects the irradiance of a volume, square by square, where the probes alone
-/// would show.
-pub(crate) fn smooth_irradiance(grid: &Grid, squares: &mut [u16]) {
-    dim_sparks(grid, squares);
+/// would show. `open` comes from [`open_neighbors`].
+pub(crate) fn smooth_irradiance(grid: &Grid, open: &[Vec<usize>], squares: &mut [u16]) {
+    dim_sparks(open, squares);
     fill_hidden(grid, squares);
 }
 
@@ -247,8 +270,9 @@ pub(crate) fn smooth_irradiance(grid: &Grid, squares: &mut [u16]) {
 const SQUARE: usize = (BakedLight::IRRADIANCE_TILE.pow(2) * 4) as usize;
 
 /// A probe may be right at a lamp, which would shine on everything around it as
-/// far as the next probes. It may not be much brighter than most of them.
-fn dim_sparks(grid: &Grid, squares: &mut [u16]) {
+/// far as the next probes. It may not be much brighter than most of those it
+/// sees: the ones across a wall say nothing about its room.
+fn dim_sparks(open: &[Vec<usize>], squares: &mut [u16]) {
     const MOST: f32 = 3.0;
     let total = |square: &[u16]| {
         let texels = square.as_chunks::<4>().0;
@@ -261,9 +285,9 @@ fn dim_sparks(grid: &Grid, squares: &mut [u16]) {
         .map(|square| (!is_hidden(square)).then(|| total(square)))
         .collect();
     for (probe, square) in squares.chunks_mut(SQUARE).enumerate() {
-        let mut around: Vec<_> = grid
-            .around(probe)
-            .filter_map(|(other, _)| lights[other])
+        let mut around: Vec<_> = open[probe]
+            .iter()
+            .filter_map(|&other| lights[other])
             .collect();
         around.sort_by(f32::total_cmp);
         let Some(light) = lights[probe].filter(|_| around.len() >= 3) else {
@@ -282,7 +306,8 @@ fn dim_sparks(grid: &Grid, squares: &mut [u16]) {
 
 /// Gives the probes inside of things the light of the ones around them, for
 /// places where nothing else is near, as under a cupboard. They keep their alpha
-/// of 0.
+/// of 0. Whether they see each other does not matter: from inside of something,
+/// no probe does.
 fn fill_hidden(grid: &Grid, squares: &mut [u16]) {
     /// Of a probe to the side of a surface, for each part of one in front.
     const SIDE: f32 = 0.05;
@@ -306,8 +331,8 @@ fn fill_hidden(grid: &Grid, squares: &mut [u16]) {
                 // What faces a room is lit by that room, and not by the one on
                 // the other side of the wall.
                 let (mut sum, mut total) = (Vec3::ZERO, 0.0);
-                for &(other, step) in &around {
-                    let weight = SIDE + step.dot(normal).max(0.0);
+                for &(other, way) in &around {
+                    let weight = SIDE + way.normalize_or_zero().dot(normal).max(0.0);
                     let start = other * SQUARE + texel * 4;
                     let light = [0, 1, 2].map(|channel| from_half(squares[start + channel]));
                     sum += Vec3::from_array(light) * weight;
@@ -342,6 +367,17 @@ fn square_direction(texel: u32, tile: u32) -> Vec3 {
     let flat = (Vec2::new(x as f32, y as f32) + 0.5) / inner as f32 * 2.0 - 1.0;
     let z = 1.0 - flat.x.abs() - flat.y.abs();
     (flat - flat.signum() * (-z).max(0.0)).extend(z).normalize()
+}
+
+/// Opposite of [`square_direction`], for any direction.
+fn square_texel(direction: Vec3, tile: u32) -> usize {
+    let inner = tile as f32 - 2.0;
+    let mut flat = direction.truncate() / direction.abs().element_sum();
+    if direction.z < 0.0 {
+        flat = (1.0 - Vec2::new(flat.y, flat.x).abs()) * flat.signum();
+    }
+    let cell = ((flat * 0.5 + 0.5) * inner).clamp(Vec2::ZERO, Vec2::splat(inner - 1.0));
+    ((cell.y as u32 + 1) * tile + cell.x as u32 + 1) as usize
 }
 
 /// Only for numbers from zero up.
@@ -533,6 +569,25 @@ mod tests {
         probes.into_iter().flat_map(square).collect()
     }
 
+    /// Nothing around any of the probes.
+    fn nothing(grid: &Grid) -> Vec<Vec<usize>> {
+        let far = [to_half(100.0), to_half(10_000.0)];
+        open_neighbors(grid, &far.repeat(grid.len() as usize * 256))
+    }
+
+    #[test]
+    fn directions_find_their_texel() {
+        for tile in [8, 16] {
+            for y in 1..tile - 1 {
+                for x in 1..tile - 1 {
+                    let texel = y * tile + x;
+                    let direction = square_direction(texel, tile);
+                    assert_eq!(square_texel(direction * 3.0, tile), texel as usize);
+                }
+            }
+        }
+    }
+
     #[test]
     fn hidden_probes_take_the_light_in_front_of_them() {
         // A dark room, a thick wall and a bright room.
@@ -541,7 +596,7 @@ mod tests {
             counts: [4, 1, 1],
         };
         let mut wall = squares([(1.0, true), (0.0, false), (0.0, false), (8.0, true)]);
-        smooth_irradiance(&grid, &mut wall);
+        smooth_irradiance(&grid, &nothing(&grid), &mut wall);
         for (probe, light) in [(0, 1.0), (1, 1.0), (2, 8.0), (3, 8.0)] {
             assert_eq!(from_half(wall[probe * SQUARE]), light);
             assert_eq!(wall[probe * SQUARE + 3] != 0, probe % 3 == 0);
@@ -553,7 +608,7 @@ mod tests {
             ..grid
         };
         let mut wall = squares([(1.0, true), (0.0, false), (8.0, true)]);
-        smooth_irradiance(&grid, &mut wall);
+        smooth_irradiance(&grid, &nothing(&grid), &mut wall);
         for texel in 0..64 {
             let direction = square_direction(texel, 8);
             let light = from_half(wall[SQUARE + texel as usize * 4]);
@@ -572,11 +627,31 @@ mod tests {
             counts: [3, 3, 1],
         };
         let mut lights = squares((0..9).map(|probe| (if probe == 4 { 100.0 } else { 1.0 }, true)));
-        smooth_irradiance(&grid, &mut lights);
+        smooth_irradiance(&grid, &nothing(&grid), &mut lights);
         for probe in 0..9 {
             let expected = if probe == 4 { 3.0 } else { 1.0 };
             let light = from_half(lights[probe * SQUARE]);
             assert!((light - expected).abs() < 0.01, "{probe}: {light}");
         }
+    }
+
+    #[test]
+    fn a_wall_keeps_the_light_of_a_narrow_room() {
+        let grid = Grid {
+            transform: Mat4::IDENTITY,
+            counts: [3, 3, 1],
+        };
+        // A third of a meter between probes, with a wall in the middle.
+        let mut distances = [to_half(100.0), to_half(10_000.0)].repeat(9 * 256);
+        let near = [to_half(0.17), to_half(0.029)];
+        distances[4 * 512..5 * 512].copy_from_slice(&near.repeat(256));
+        let open = open_neighbors(&grid, &distances);
+        assert_eq!(open[4], []);
+        assert_eq!(open[0], [1, 3]);
+        assert_eq!(open[1], [0, 2]);
+        let mut lights = squares((0..9).map(|probe| (if probe == 4 { 100.0 } else { 1.0 }, true)));
+        let before = lights.clone();
+        smooth_irradiance(&grid, &open, &mut lights);
+        assert!(lights == before);
     }
 }

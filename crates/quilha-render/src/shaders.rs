@@ -250,9 +250,14 @@ impl ShaderSources {
             self.shadow_map(),
             self.environment(),
             self.occlusion(),
+            self.reflections(),
+            self.fog(),
             self.temporal(),
             self.bloom(),
             self.tonemap(),
+            self.triangle(),
+            self.capture(),
+            self.probes(),
         ]
         .map(|module| module.line_guide())
         .join("\n")
@@ -350,5 +355,22 @@ mod tests {
             let line: usize = line.split(',').next().unwrap().parse().unwrap();
             assert_eq!(text.lines().nth(line - 1), contents.lines().next());
         }
+    }
+
+    #[test]
+    fn the_line_guide_has_every_file() {
+        let guide = ShaderSources::EMBEDDED.line_guide();
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shaders");
+        let mut files = 0;
+        for file in std::fs::read_dir(folder).unwrap() {
+            let name = file.unwrap().file_name().into_string().unwrap();
+            // Always the embedded one: it only prepares textures.
+            if name == "mipmap.wgsl" {
+                continue;
+            }
+            assert!(guide.contains(&format!("{name} at line ")), "{name}");
+            files += 1;
+        }
+        assert!(files > 20, "{files}");
     }
 }

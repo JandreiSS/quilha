@@ -9,9 +9,10 @@ use glam::{Mat4, Vec3};
 
 use super::*;
 use crate::baked::{
-    Atlas, BakedUniform, Grid, REFLECTION_FORMAT, create_texture, read_halves, smooth_irradiance,
+    Atlas, BakedUniform, Grid, REFLECTION_FORMAT, create_texture, open_neighbors, read_halves,
+    smooth_irradiance,
 };
-use crate::pipelines::{BakePipelines, ProbeTask};
+use crate::pipelines::ProbeTask;
 use crate::shadows::cascades_around;
 use crate::{BakeSettings, BakedProbe, BakedVolume, Camera, Effects, ReflectionProbe, Sun};
 
@@ -29,6 +30,8 @@ const BATCH: u32 = 16;
 /// Distances only matter up to the farthest point a probe lights, and a little
 /// beyond for the average to be right there.
 const REACH: f32 = 1.5;
+/// The square of a longer distance does not fit in half floats.
+const MAX_REACH: f32 = 255.0;
 
 /// How to turn a camera to each face of a cube map, once the picture is mirrored.
 const SIDES: [[f32; 2]; 6] = {
@@ -94,6 +97,8 @@ impl Renderer {
             clusters,
             pipelines,
         };
+        // Before the slow part.
+        studio.check_reflections(&settings.probes)?;
         let volume = grid.map(|grid| studio.volume(grid)).transpose()?;
         let mut light = BakedLight {
             volume,
@@ -102,6 +107,15 @@ impl Renderer {
         if !settings.probes.is_empty() {
             light.probes = studio.reflections(&settings.probes, &light)?;
         }
+        light.validate().map_err(|error| {
+            RenderError::InvalidBake(match error {
+                RenderError::InvalidLight(cause) => format!(
+                    "the result is not valid, {cause}. Look for sizes or colors in the scene that \
+                     are not finite or are too large"
+                ),
+                other => other.to_string(),
+            })
+        })?;
         Ok(light)
     }
 
@@ -190,12 +204,12 @@ impl Studio<'_> {
             (irradiance, distances, eye, inputs)
         })?;
         let (irradiance, distances, eye, inputs) = made;
-        let kept = self.kept_inputs(&eye, REACH * grid.spacing().length());
+        let kept = self.kept_inputs(&eye, (REACH * grid.spacing().length()).min(MAX_REACH));
         let views = irradiance
             .each_ref()
             .map(|texture| texture.create_view(&Default::default()));
         let distance_view = distances.create_view(&Default::default());
-        let mut squares = Vec::new();
+        let (mut squares, mut surroundings, mut open) = Default::default();
         for round in 0..ROUNDS {
             let from = (round % 2) as usize;
             for first in (0..count).step_by(BATCH as usize) {
@@ -220,7 +234,12 @@ impl Studio<'_> {
             // The next round sees what the scene will be drawn with.
             let found = &irradiance[1 - from];
             squares = atlas.squares(&read_halves(gpu, found, 0)?);
-            smooth_irradiance(&grid, &mut squares);
+            if round == 0 {
+                let halves = read_halves(gpu, &distances, 0)?;
+                surroundings = Atlas::distances(count).squares(&halves);
+                open = open_neighbors(&grid, &surroundings);
+            }
+            smooth_irradiance(&grid, &open, &mut squares);
             gpu.checked(|| atlas.write(gpu, found, &squares))?;
             tracing::info!("baking the light volume: round {} of {ROUNDS}", round + 1);
         }
@@ -228,8 +247,39 @@ impl Studio<'_> {
             transform: grid.transform,
             counts: grid.counts,
             irradiance: squares,
-            distances: Atlas::distances(count).squares(&read_halves(gpu, &distances, 0)?),
+            distances: surroundings,
         })
+    }
+
+    /// From inside of something solid, a probe would see nothing but black.
+    fn check_reflections(&self, probes: &[ReflectionProbe]) -> Result<(), RenderError> {
+        let gpu = self.gpu;
+        // Found the way the probes of a volume are: the light does not matter.
+        let atlas = Atlas::irradiance(1);
+        for probe in probes {
+            let found = gpu.checked(|| {
+                let found = atlas.create(&gpu.device, "found");
+                let eye = Eye::new(self, LOOK_SIZE, 1);
+                let inputs = eye.inputs(self, &Baked::new(gpu, &BakedLight::default()));
+                let kept = self.kept_inputs(&eye, MAX_REACH);
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                eye.look(self, &mut encoder, probe.position, &inputs);
+                let target = found.create_view(&Default::default());
+                let pipeline = &self.pipelines.irradiance;
+                keep(&mut encoder, pipeline, &kept, atlas, 0, &target);
+                gpu.queue.submit([encoder.finish()]);
+                found
+            })?;
+            let square = atlas.squares(&read_halves(gpu, &found, 0)?);
+            if square[3] == 0 {
+                return Err(RenderError::InvalidBake(format!(
+                    "the reflection probe at {} is inside of something solid. Change its offset \
+                     to take the picture from open air",
+                    probe.position
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// What each of the probes sees, with surfaces lit by `light`.

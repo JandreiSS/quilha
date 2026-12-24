@@ -15,6 +15,12 @@ pub struct BakeSettings {
 }
 
 impl BakeSettings {
+    /// Finds what [`Renderer::bake`](crate::Renderer::bake) would refuse without
+    /// looking at the scene. Needs no GPU.
+    pub fn check(&self) -> Result<(), RenderError> {
+        self.grid().map(|_| ())
+    }
+
     /// Checks everything and tells where to put the probes of the volume.
     pub(crate) fn grid(&self) -> Result<Option<Grid>, RenderError> {
         let checked = || {
@@ -29,9 +35,17 @@ impl BakeSettings {
                 ));
             }
             for probe in &self.probes {
-                check_box("a reflection probe", probe.transform)?;
+                check_bake_box("a reflection probe", probe.transform)?;
                 if !probe.position.is_finite() {
                     return Err("the position of a reflection probe is not finite".into());
+                }
+                let place = probe.transform.inverse().transform_point3(probe.position);
+                if place.abs().max_element() > 0.5 + 1e-4 {
+                    return Err(format!(
+                        "the picture of a reflection probe is taken at {}, outside of its box. \
+                         Make its offset smaller",
+                        probe.position
+                    ));
                 }
             }
             self.volume.as_ref().map(LightVolume::grid).transpose()
@@ -50,8 +64,11 @@ pub struct LightVolume {
 }
 
 impl LightVolume {
+    /// No scene should need more meters between probes.
+    pub const MAX_SPACING: f32 = 10.0;
+
     fn grid(&self) -> Result<Grid, String> {
-        check_box("the light volume", self.transform)?;
+        check_bake_box("the light volume", self.transform)?;
         if !(self.spacing.is_finite() && self.spacing > 0.0) {
             return Err(format!(
                 "the light volume has {} meters between probes. Use more than 0",
@@ -69,11 +86,15 @@ impl LightVolume {
             while probes(enough) > max {
                 enough *= 1.01;
             }
+            let enough = (enough * 100.0).ceil() / 100.0;
+            let advice = if enough > f64::from(Self::MAX_SPACING) {
+                "Make its box smaller".to_owned()
+            } else {
+                format!("Make its box smaller or use a spacing of {enough:.2} meters")
+            };
             return Err(format!(
-                "the light volume needs {} probes, more than {max}. Make it smaller or use a \
-                 spacing of {:.2} meters",
-                probes(spacing),
-                (enough * 100.0).ceil() / 100.0
+                "the light volume needs {} probes, more than {max}. {advice}",
+                probes(spacing)
             ));
         }
         Ok(Grid {
@@ -205,6 +226,11 @@ fn check_box(what: &str, transform: Mat4) -> Result<(), String> {
     }
 }
 
+fn check_bake_box(what: &str, transform: Mat4) -> Result<(), String> {
+    check_box(what, transform)
+        .map_err(|cause| format!("{cause}. Give each of its sides more than 0 meters"))
+}
+
 fn check_halves(what: &str, halves: &[u16], expected: usize) -> Result<(), String> {
     // All the bits of the exponent, only set in infinities and in what is not
     // a number.
@@ -240,6 +266,40 @@ mod tests {
                 texels: vec![0; 21840 * 6 * 4],
             }],
         }
+    }
+
+    #[test]
+    fn settings_are_checked_without_a_gpu() {
+        let probe = |scale, position| BakeSettings {
+            volume: None,
+            probes: vec![ReflectionProbe {
+                transform: Mat4::from_scale(scale),
+                position,
+            }],
+        };
+        let volume = |scale| BakeSettings {
+            volume: Some(LightVolume {
+                transform: Mat4::from_scale(scale),
+                spacing: 1.0,
+            }),
+            probes: Vec::new(),
+        };
+        let room = Vec3::new(6.0, 3.0, 4.0);
+        probe(room, Vec3::new(3.0, -1.5, 2.0)).check().unwrap();
+        volume(room).check().unwrap();
+        let flat = Vec3::new(6.0, 0.0, 4.0);
+        for (settings, expected) in [
+            (probe(flat, Vec3::ZERO), "more than 0 meters"),
+            (volume(flat), "more than 0 meters"),
+            (probe(room, Vec3::Y * 1.6), "outside of its box"),
+            (volume(Vec3::splat(50.0)), "spacing of 2.5"),
+        ] {
+            let message = settings.check().unwrap_err().to_string();
+            assert!(message.contains(expected), "{message}");
+        }
+        // Not even the largest spacing is enough.
+        let message = volume(Vec3::splat(900.0)).check().unwrap_err().to_string();
+        assert!(message.ends_with("Make its box smaller"), "{message}");
     }
 
     #[test]

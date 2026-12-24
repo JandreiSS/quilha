@@ -7,9 +7,9 @@
 
 use glam::{Mat4, Vec2, Vec3};
 use quilha_render::{
-    BakeSettings, BakedLight, BakedProbe, BakedVolume, Camera, Effects, Fog, Gpu, LightHandle,
-    LightVolume, Material, Object, OffscreenTarget, Projection, ReflectionProbe, RenderError,
-    Renderer, RgbaImage, Scene, Shape, Sky, Sun, View,
+    BakeSettings, BakedLight, BakedProbe, BakedVolume, Camera, Effects, Fog, Gpu, Light,
+    LightHandle, LightKind, LightVolume, Material, Object, OffscreenTarget, Projection,
+    ReflectionProbe, RenderError, Renderer, RgbaImage, Scene, Shape, Sky, Sun, View,
 };
 
 /// Side of the images, in pixels.
@@ -751,6 +751,74 @@ fn baked_reflections_have_the_light_of_the_volume() {
             assert!(error < 0.2, "{mip}: {color}");
         }
     }
+}
+
+/// The probes around it are dark, but across walls.
+#[test]
+fn a_lit_closet_keeps_its_light() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let size = Vec3::new(3.0, 3.0, 1.0);
+    let mut objects = room(size);
+    for side in [-0.45, 0.45] {
+        let color = Vec3::splat(0.5);
+        objects.push(block(Vec3::X * side, Vec3::new(0.1, 1.0, 1.0), color));
+        objects.push(block(Vec3::Y * side, Vec3::new(1.0, 0.1, 1.0), color));
+    }
+    let mut scene = scene(Vec3::ZERO, objects);
+    scene.lights.push(Light {
+        position: Vec3::ZERO,
+        color: Vec3::ONE,
+        range: 5.0,
+        kind: LightKind::Point,
+        shadows: true,
+    });
+    let volume = studio.bake(&scene, inside(size, 1.0));
+    assert_eq!(volume.counts, [3, 3, 1]);
+    for probe in 0..9 {
+        let light = found(&volume, probe).x;
+        assert!((light > 0.1) == (probe == 4), "{probe}: {light}");
+    }
+}
+
+#[test]
+fn a_reflection_probe_inside_of_something_is_refused() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let size = Vec3::splat(3.0);
+    let mut objects = room(size);
+    objects.push(block(Vec3::X, Vec3::splat(0.6), Vec3::ONE));
+    let scene = outdoors(objects);
+    let mut bake = |position| {
+        let settings = BakeSettings {
+            volume: None,
+            probes: vec![ReflectionProbe {
+                transform: Mat4::from_scale(size),
+                position,
+            }],
+        };
+        studio.renderer.bake(&studio.gpu, &scene, &settings)
+    };
+    let message = bake(Vec3::X).unwrap_err().to_string();
+    assert!(
+        message.contains("[1, 0, 0]") && message.contains("offset"),
+        "{message}"
+    );
+    bake(Vec3::X * 0.6).unwrap();
+}
+
+/// The squares of such distances do not fit in half floats.
+#[test]
+fn enormous_volumes_stay_finite() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let volume = inside(Vec3::splat(4000.0), 2000.0);
+    // Validated by the helper.
+    let volume = studio.bake(&scene(Vec3::ONE, Vec::new()), volume);
+    assert_eq!(volume.counts, [2, 2, 2]);
 }
 
 #[test]

@@ -18,7 +18,8 @@ use crate::material::Material;
 use crate::mesh::Mesh;
 use crate::occlusion;
 use crate::pipelines::{
-    DEPTH_FORMAT, Faces, HDR_FORMAT, Layouts, MOTION_FORMAT, NORMAL_FORMAT, Pipelines, SAMPLES,
+    BakePipelines, DEPTH_FORMAT, Faces, HDR_FORMAT, Layouts, MOTION_FORMAT, NORMAL_FORMAT,
+    Pipelines, SAMPLES,
 };
 use crate::profiler::Profiler;
 use crate::reflections;
@@ -307,8 +308,13 @@ impl Renderer {
             return;
         };
         let built = sources.and_then(|sources| {
-            gpu.checked(|| Pipelines::new(&gpu.device, self.format, &self.layouts, &sources))
-                .map_err(|error| format!("{error}\n{}", sources.line_guide()))
+            gpu.checked(|| {
+                let pipelines = Pipelines::new(&gpu.device, self.format, &self.layouts, &sources);
+                // Only to find mistakes now, and not when a bake starts.
+                BakePipelines::new(&gpu.device, &self.layouts, &pipelines);
+                pipelines
+            })
+            .map_err(|error| format!("{error}\n{}", sources.line_guide()))
         });
         match built {
             Ok(pipelines) => {
@@ -1066,8 +1072,8 @@ mod tests {
                 ("shadow_map.wgsl", SHADOW_MAP),
                 ("prepass.wgsl", PREPASS),
                 ("scene.wgsl", SCENE),
-                ("capture.wgsl", include_str!("shaders/capture.wgsl")),
-                ("probes.wgsl", include_str!("shaders/probes.wgsl")),
+                ("capture.wgsl", CAPTURE),
+                ("probes.wgsl", PROBES),
                 ("screen.wgsl", include_str!("shaders/screen.wgsl")),
                 ("view.wgsl", include_str!("shaders/view.wgsl")),
                 ("occlusion.wgsl", OCCLUSION),
@@ -1109,6 +1115,8 @@ mod tests {
     const TEMPORAL: &str = include_str!("shaders/temporal.wgsl");
     const BLOOM: &str = include_str!("shaders/bloom.wgsl");
     const SCENE: &str = include_str!("shaders/scene.wgsl");
+    const CAPTURE: &str = include_str!("shaders/capture.wgsl");
+    const PROBES: &str = include_str!("shaders/probes.wgsl");
     const TONEMAP: &str = include_str!("shaders/tonemap.wgsl");
 
     /// A shader with a replaced part, which must exist.
@@ -1249,6 +1257,20 @@ mod tests {
                 (
                     "environment.wgsl",
                     edited(ENVIRONMENT, "fn fs_brdf(", "fn renamed(").into_bytes(),
+                ),
+            ),
+            (
+                "capture entry",
+                (
+                    "capture.wgsl",
+                    edited(CAPTURE, "fn fs_capture(", "fn renamed(").into_bytes(),
+                ),
+            ),
+            (
+                "probes syntax",
+                (
+                    "probes.wgsl",
+                    edited(PROBES, "fn fs_blur(", "fn fs_blur((").into_bytes(),
                 ),
             ),
             (
