@@ -7,8 +7,8 @@ use quilha_render::{Gpu, OffscreenTarget, Renderer};
 
 use crate::EngineError;
 use crate::scene::{
-    Document, LightFile, bake_settings, extract, light_path, load_models, scene_key, spawn,
-    static_entities, write_atomic,
+    Document, LightFile, bake_settings, extract, light_path, read_models, scene_key, spawn,
+    static_entities, upload_models, write_atomic,
 };
 
 /// Bakes the light of the `LightVolume` and of the `ReflectionProbe`s of the
@@ -30,10 +30,13 @@ pub fn bake(document: &Document) -> Result<PathBuf, EngineError> {
     let gpu = Gpu::headless()?;
     let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
     let folder = scene_file.parent().unwrap_or(Path::new(""));
-    let (models, fingerprints) = load_models(&mut world, folder, &gpu, &mut renderer)?;
+    let (models, fingerprints) = {
+        let mut files = read_models(&mut world, folder)?;
+        upload_models(&mut files, folder, &gpu, &mut renderer)?
+    };
     let key = scene_key(document, fingerprints)?;
     // Without baked light: the bake starts from the sky and the lamps.
-    let scene = extract(&mut world, &models);
+    let scene = extract(&mut world, &models, 1.0);
     tracing::info!("baking the light of {}", scene_file.display());
     let light = renderer.bake(&gpu, &scene, &settings)?;
 

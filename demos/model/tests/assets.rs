@@ -20,7 +20,7 @@ fn reference_scene() -> (Document, String) {
 fn extracted(document: &Document) -> Scene {
     let mut world = World::new();
     spawn(&mut world, document.entities());
-    extract(&mut world, &Models::new())
+    extract(&mut world, &Models::new(), 1.0)
 }
 
 #[test]

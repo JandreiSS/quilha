@@ -22,11 +22,13 @@ pub use schema::*;
 #[allow(unused_imports)]
 pub use {command::*, document::*, format::*, models::*, player::*, validate::*, world::*};
 
-// What baking takes from here.
+// What baking and physics take from here.
 pub(crate) use format::write_atomic;
 pub(crate) use light_file::{scene_key, static_entities};
-pub(crate) use models::load_models;
-pub(crate) use world::bake_settings;
+pub(crate) use models::{ModelFiles, read_models, upload_models};
+#[cfg(test)]
+pub(crate) use world::remember_places;
+pub(crate) use world::{Motion, bake_settings, descend};
 
 /// The one RON dialect of scenes and command lists: `Material(color: ...)`
 /// without doubled parentheses and `parent: "lamp"` without `Some`.

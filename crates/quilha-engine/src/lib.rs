@@ -28,6 +28,7 @@ pub use character::Eye;
 pub use error::EngineError;
 pub use input::{Action, Input};
 pub use model::upload_model;
+pub use physics::{Impact, Physics, RayHit};
 pub use profile::{
     Device, PassProfile, Profile, ProfileOptions, Spread, Times, profile, profile_with,
 };

@@ -36,12 +36,17 @@ impl Default for Transform {
 impl Transform {
     /// Local to parent.
     pub fn matrix(&self) -> Mat4 {
-        let [pitch, yaw, roll] = self.rotation.map(f32::to_radians);
         Mat4::from_scale_rotation_translation(
             Vec3::from_array(self.scale),
-            Quat::from_euler(EulerRot::YXZ, yaw, pitch, roll),
+            self.orientation(),
             Vec3::from_array(self.position),
         )
+    }
+
+    /// `rotation` as a quaternion.
+    pub(crate) fn orientation(&self) -> Quat {
+        let [pitch, yaw, roll] = self.rotation.map(f32::to_radians);
+        Quat::from_euler(EulerRot::YXZ, yaw, pitch, roll)
     }
 }
 
