@@ -22,8 +22,12 @@ const MARGIN: f32 = 7.0;
 /// 1 makes each cascade grow by the same factor, best for what is close; 0 by
 /// the same distance.
 const LOGARITHMIC: f32 = 0.8;
-/// Part of the range of a lamp in which nothing casts shadows.
-const NEAREST_CASTER: f32 = 1e-3;
+/// In meters, how much of the distance in view counts for the cascades to grow
+/// by the same distance. More would take the detail away from what is close.
+const EVEN_DISTANCE: f32 = 60.0;
+/// Nothing casts shadows closer to a lamp than this part of its range, up to
+/// this many meters.
+const NEAREST_CASTER: (f32, f32) = (1e-3, 0.01);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ShadowView {
@@ -75,12 +79,17 @@ pub(crate) fn cascades(
     // Only turns. Larger Z is closer to the sun.
     let light = look_to_mat4(Vec3::ZERO, direction, up);
     let casters = casters.transformed(&light);
-    let start = near.max(end * 1e-3);
+    let even_end = end.min(near + EVEN_DISTANCE);
+    let start = near.max(even_end * 1e-3);
     Some(std::array::from_fn(|index| {
         let part = (index + 1) as f32 / CASCADES as f32;
-        let even = start + (end - start) * part;
+        let even = start + (even_end - start) * part;
         let growing = start * (end / start).powf(part);
-        let far = even + (growing - even) * LOGARITHMIC;
+        let far = if index + 1 == CASCADES {
+            end
+        } else {
+            even + (growing - even) * LOGARITHMIC
+        };
         // The smallest sphere around what the camera sees from `near` to `far`.
         let (distance, radius) = match camera.projection {
             Projection::Perspective => {
@@ -126,7 +135,7 @@ pub(crate) fn local_views(light: &Light) -> Vec<ShadowView> {
             2.0 * slope.atan(),
             1.0,
             light.range,
-            light.range * NEAREST_CASTER,
+            (light.range * NEAREST_CASTER.0).min(NEAREST_CASTER.1),
         );
         ShadowView {
             view_projection: projection * look_to_mat4(light.position, direction, up),
@@ -252,6 +261,14 @@ impl ShadowMaps {
         self.local = None;
     }
 
+    #[cfg(test)]
+    pub fn replace_views(&mut self, view: &wgpu::TextureView) {
+        for maps in [&mut self.sun, &mut self.local].into_iter().flatten() {
+            maps.all = view.clone();
+            maps.layers.fill(view.clone());
+        }
+    }
+
     /// Those of the sun and of the lamps, for shaders.
     pub fn views(&self) -> [&wgpu::TextureView; 2] {
         [&self.sun, &self.local].map(|maps| &maps.as_ref().unwrap_or(&self.empty).all)
@@ -355,6 +372,38 @@ mod tests {
                 };
                 let covered = views[CASCADES - 1].texel * (SUN_MAP_SIZE as f32 / 2.0 - MARGIN);
                 assert!(covered >= 0.9999 * half * ASPECT.hypot(1.0), "{covered}");
+            }
+        }
+    }
+
+    #[test]
+    fn far_shadows_keep_the_detail_of_the_close_ones() {
+        for camera in cameras() {
+            let texels = |shadow_distance| {
+                let sun = Sun {
+                    shadow_distance,
+                    ..sun(SUNS[0])
+                };
+                let camera = Camera {
+                    projection: match camera.projection {
+                        Projection::Orthographic { height, .. } => {
+                            Projection::Orthographic { height, far: 1e6 }
+                        }
+                        perspective => perspective,
+                    },
+                    ..camera
+                };
+                cascades(&camera, ASPECT, &sun, &CASTERS)
+                    .unwrap()
+                    .map(|view| view.texel)
+            };
+            let usual = texels(60.0);
+            for distance in [100.0, 1000.0, 10_000.0] {
+                let far = texels(distance);
+                assert!(far[0] < usual[0] * 1.3, "{distance}: {far:?}, {usual:?}");
+                assert!(far.is_sorted_by(|a, b| a < b), "{distance}: {far:?}");
+                // The last one still reaches the end.
+                assert!(far[3] * SUN_MAP_SIZE as f32 >= distance * 0.99);
             }
         }
     }

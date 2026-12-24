@@ -1150,6 +1150,36 @@ fn normal_textures_bend_the_light_the_right_way() {
 
 /// The highlight of a small polished ball is thinner than a pixel. It must not
 /// blink as the ball moves.
+/// A gray normal texture has no direction, so the surface stays as it is.
+#[test]
+fn normal_textures_without_direction_change_nothing() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mesh = studio.quad();
+    let mut picture = |texel: Option<[u8; 3]>, normal_scale| {
+        let normal_texture = texel.and_then(|texel| data_texture(&mut studio, texel));
+        let material = studio.material(MaterialData {
+            normal_texture,
+            normal_scale,
+            ..Default::default()
+        });
+        let mut scene = sunlit(Vec3::new(0.4, 0.3, 0.8));
+        let turned = Mat4::from_rotation_y(0.5) * Mat4::from_rotation_x(-0.3);
+        scene.meshes.push(instance(mesh, material, turned));
+        studio.draw(&scene)
+    };
+    let expected = picture(None, 1.0);
+    assert!(expected.get_pixel(CENTER.0, CENTER.1).0[0] > 100);
+    for (texel, scale) in [
+        ([128, 128, 128], 1.0),
+        ([127, 128, 128], 1.0),
+        ([255, 0, 128], 0.0),
+    ] {
+        assert!(picture(Some(texel), scale) == expected, "{texel:?}");
+    }
+}
+
 #[test]
 fn highlights_of_small_things_do_not_flicker() {
     let Some(mut studio) = Studio::new() else {
@@ -1309,6 +1339,52 @@ fn lamps_follow_the_reference_in_every_pixel() {
                 *(if strength > 0.0 { &mut lit } else { &mut dark }) += 1;
             }
             assert!(lit > 200 && dark > 200, "{lit}, {dark}");
+        }
+    }
+}
+
+/// In the middle of its cone, a spot is as strong as a point light.
+#[test]
+fn narrow_spots_keep_their_strength() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mut picture = |kind| {
+        let light = Light {
+            position: Vec3::Z * 3.0,
+            range: 10.0,
+            color: Vec3::splat(12.0),
+            ..lamp(kind)
+        };
+        // 1 cm per pixel, and 5 cm from the middle to the edge of 1 degree.
+        let projection = Projection::Orthographic {
+            height: 0.64,
+            far: 100.0,
+        };
+        lamp_picture(&mut studio, projection, vec![light])
+    };
+    let point = picture(LightKind::Point);
+    let strength = point.get_pixel(CENTER.0, CENTER.1).0[0];
+    assert!(strength > 100, "{strength}");
+    let degree = 1_f32.to_radians();
+    for (inner_angle, outer_angle) in [
+        (0.0, degree),
+        (degree * 0.5, degree),
+        (degree, degree),
+        (0.6, 0.6),
+    ] {
+        let spot = picture(LightKind::Spot {
+            direction: Vec3::NEG_Z,
+            inner_angle,
+            outer_angle,
+        });
+        let middle = spot.get_pixel(CENTER.0, CENTER.1).0[0];
+        assert!(
+            middle.abs_diff(strength) <= 5,
+            "{inner_angle} to {outer_angle}: {middle}, not {strength}"
+        );
+        if outer_angle == degree {
+            assert_eq!(spot.get_pixel(CENTER.0 + 8, CENTER.1).0[0], 0);
         }
     }
 }
@@ -1701,6 +1777,66 @@ const DIRECTIONS: [Vec3; 6] = [
     Vec3::NEG_Z,
 ];
 
+fn wide_spot(along: Vec3) -> LightKind {
+    LightKind::Spot {
+        direction: along * 2.0 + Vec3::new(0.2, 0.3, 0.1),
+        inner_angle: 0.5,
+        outer_angle: 0.7,
+    }
+}
+
+/// Compares a [`shaded_wall`], which may have more lamps, with rays towards
+/// each lamp. The block must stop the light of each one alone somewhere.
+fn assert_block_shadows(studio: &mut Studio, scene: &Scene) {
+    let picture = studio.draw(scene);
+    // Without shadows, with only the lamps in the bits of the index.
+    let open: Vec<_> = (0..1 << scene.lights.len())
+        .map(|lamps| {
+            let mut scene = without_shadows(scene);
+            let mut bits = (0..scene.lights.len()).map(|index| lamps >> index & 1 == 1);
+            scene.lights.retain(|_| bits.next().unwrap());
+            studio.draw(&scene)
+        })
+        .collect();
+    let camera = scene.camera;
+    let up = camera.right().cross(camera.forward());
+    let cube = scene.objects[0].transform;
+    let mut found = vec![0; open.len()];
+    for (x, y) in (0..SIZE).flat_map(|x| (0..SIZE).map(move |y| (x, y))) {
+        let meters = |pixel: u32| ((pixel as f32 + 0.5) / SIZE as f32 - 0.5) * 8.0;
+        let point =
+            camera.position + camera.forward() + camera.right() * meters(x) - up * meters(y);
+        let lit = |margin| {
+            let mut lamps = 0;
+            for (index, light) in scene.lights.iter().enumerate() {
+                let is_lit = !crosses(point, light.position - point, cube_box(cube, margin));
+                lamps |= usize::from(is_lit) << index;
+            }
+            lamps
+        };
+        let lamps = lit(0.0);
+        // Left out near the edges of the shadows.
+        if lit(-0.04) != lamps || lit(0.04) != lamps {
+            continue;
+        }
+        let actual = picture.get_pixel(x, y).0[0];
+        let expected = open[lamps].get_pixel(x, y).0[0];
+        found[lamps] += usize::from(open[open.len() - 1].get_pixel(x, y).0[0] > 10);
+        assert!(
+            actual.abs_diff(expected) <= 2,
+            "{:?} ({x}, {y}): {actual}, not {expected}",
+            scene.lights
+        );
+    }
+    let all = open.len() - 1;
+    let shaded = (0..scene.lights.len()).map(|index| found[all & !(1 << index)]);
+    assert!(
+        found[all] > 300 && shaded.min() > Some(40),
+        "{found:?}, {:?}",
+        scene.lights
+    );
+}
+
 /// Beyond 3 m to the side, the wall belongs to another map of a point light.
 #[test]
 fn lamps_cast_shadows_in_every_direction() {
@@ -1708,41 +1844,47 @@ fn lamps_cast_shadows_in_every_direction() {
         return;
     };
     for along in DIRECTIONS {
-        let spot = LightKind::Spot {
-            direction: along * 2.0 + Vec3::new(0.2, 0.3, 0.1),
-            inner_angle: 0.5,
-            outer_angle: 0.7,
-        };
-        for kind in [LightKind::Point, spot] {
-            let scene = shaded_wall(along, kind);
-            let picture = studio.draw(&scene);
-            let open = studio.draw(&without_shadows(&scene));
-            let camera = scene.camera;
-            let up = camera.right().cross(camera.forward());
-            let light = scene.lights[0].position;
-            let cube = scene.objects[0].transform;
-            let (mut dark, mut lit) = (0, 0);
-            for (x, y) in (0..SIZE).flat_map(|x| (0..SIZE).map(move |y| (x, y))) {
-                let meters = |pixel: u32| ((pixel as f32 + 0.5) / SIZE as f32 - 0.5) * 8.0;
-                let point = camera.position + along + camera.right() * meters(x) - up * meters(y);
-                let hit = |margin| crosses(point, light - point, cube_box(cube, margin));
-                let (actual, open) = (picture.get_pixel(x, y).0[0], open.get_pixel(x, y).0[0]);
-                if hit(-0.04) {
-                    dark += 1;
-                    assert!(
-                        actual <= 2,
-                        "{along} {kind:?} ({x}, {y}): {actual} in shadow"
-                    );
-                } else if !hit(0.04) {
-                    lit += usize::from(open > 10);
-                    assert!(
-                        actual.abs_diff(open) <= 1,
-                        "{along} {kind:?} ({x}, {y}): {actual}, not {open}"
-                    );
-                }
-            }
-            assert!(dark > 40 && lit > 300, "{along} {kind:?}: {dark} {lit}");
+        for kind in [LightKind::Point, wide_spot(along)] {
+            assert_block_shadows(&mut studio, &shaded_wall(along, kind));
         }
+    }
+}
+
+/// However far a lamp shines, what is close to it casts shadows.
+#[test]
+fn lamps_of_any_range_cast_shadows_of_what_is_close() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    for range in [12.0, 1000.0] {
+        for kind in [LightKind::Point, wide_spot(Vec3::X)] {
+            let mut scene = shaded_wall(Vec3::X, kind);
+            scene.lights[0].range = range;
+            let side = Vec3::new(0.0, 0.1, 0.05);
+            let center = scene.lights[0].position + Vec3::X * 0.4 + side;
+            scene.objects[0].transform = block(Vec3::splat(0.2), center);
+            assert_block_shadows(&mut studio, &scene);
+        }
+    }
+}
+
+/// Each lamp must read its own maps: where the block stops the light of one,
+/// the picture is the one of the others.
+#[test]
+fn lamps_do_not_share_their_shadows() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let kinds = [LightKind::Point, wide_spot(Vec3::X)];
+    for (first, second) in kinds.into_iter().flat_map(|a| kinds.map(|b| (a, b))) {
+        let mut scene = shaded_wall(Vec3::X, first);
+        let moved = Light {
+            position: scene.lights[0].position + Vec3::new(0.0, 1.2, 0.5),
+            kind: second,
+            ..scene.lights[0]
+        };
+        scene.lights.push(moved);
+        assert_block_shadows(&mut studio, &scene);
     }
 }
 
@@ -1751,7 +1893,7 @@ fn lamps_do_not_shade_what_they_graze() {
     let Some(mut studio) = Studio::new() else {
         return;
     };
-    for height in [0.1, 0.5, 2.0] {
+    for (height, range) in [(0.1, 10.0), (0.5, 10.0), (2.0, 10.0), (0.5, 1000.0)] {
         let camera = Camera {
             position: Vec3::new(0.0, 3.0, 3.0),
             ..Default::default()
@@ -1763,7 +1905,7 @@ fn lamps_do_not_shade_what_they_graze() {
         let light = Light {
             position,
             color: Vec3::splat(4.0 * height),
-            range: 10.0,
+            range,
             kind: LightKind::Point,
             shadows: true,
         };
@@ -1788,7 +1930,7 @@ fn lamps_do_not_shade_what_they_graze() {
                 let open = open.get_pixel(x, y);
                 assert!(
                     pixel.0[0].abs_diff(open.0[0]) <= tolerance,
-                    "{height} m, ({x}, {y}): {pixel:?}, not {open:?}"
+                    "{height} m of {range} m, ({x}, {y}): {pixel:?}, not {open:?}"
                 );
             }
         }

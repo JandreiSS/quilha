@@ -329,6 +329,13 @@ impl TexturePool {
     }
 
     #[cfg(test)]
+    pub fn replace_views(&mut self, view: &wgpu::TextureView) {
+        for entry in &mut self.entries {
+            entry.view = view.clone();
+        }
+    }
+
+    #[cfg(test)]
     pub fn views(&self) -> Vec<wgpu::TextureView> {
         self.entries
             .iter()

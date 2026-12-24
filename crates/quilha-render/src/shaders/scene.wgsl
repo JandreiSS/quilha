@@ -82,7 +82,12 @@ fn bend_normal(normal: vec3f, world: vec3f, uv: vec2f, texel: vec3f) -> vec3f {
         return normal;
     }
     let side = sign(area) * inverseSqrt(longest);
-    return normalize((tangent * bend.x + bitangent * bend.y) * side + normal * bend.z);
+    let bent = (tangent * bend.x + bitangent * bend.y) * side + normal * bend.z;
+    // A gray texel, by mistake or as an average, has no direction.
+    if dot(bent, bent) < 1e-4 {
+        return normal;
+    }
+    return normalize(bent);
 }
 
 @fragment

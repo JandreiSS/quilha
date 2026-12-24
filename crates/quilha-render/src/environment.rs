@@ -122,6 +122,11 @@ impl Environment {
         self.sky = Some(*sky);
     }
 
+    #[cfg(test)]
+    pub fn tables(&self) -> [&wgpu::TextureView; 2] {
+        [&self.sky_table, &self.brdf_table]
+    }
+
     /// Draws the tables again in the next frame.
     pub fn forget(&mut self) {
         self.has_brdf = false;

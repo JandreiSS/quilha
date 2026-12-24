@@ -777,6 +777,7 @@ mod tests {
     use glam::{Mat4, Vec3};
 
     use super::*;
+    use crate::offscreen::extent;
     use crate::{Filter, Object, OffscreenTarget, Projection};
 
     /// Returns `None`, with a message, when this computer has no usable GPU.
@@ -1060,6 +1061,49 @@ mod tests {
         );
     }
 
+    /// Leaves what a frame makes or fills as a refused one may: textures and
+    /// buffers that do not exist, and tables with something else.
+    fn break_frame(gpu: &Gpu, renderer: &mut Renderer) {
+        let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let nothing = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("refused"),
+            size: extent(0, 0),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let nothing = nothing.create_view(&Default::default());
+        renderer.pool.replace_views(&nothing);
+        renderer.shadow_maps.replace_views(&nothing);
+        renderer.instances.buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("refused"),
+            size: 16,
+            usage: wgpu::BufferUsages::empty(),
+            mapped_at_creation: false,
+        });
+        assert!(pollster::block_on(scope.pop()).is_some());
+
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        for view in renderer.environment.tables() {
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::GREEN),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+        }
+        gpu.queue.submit([encoder.finish()]);
+    }
+
     /// The names must not depend on what the GPU can measure.
     #[test]
     fn frames_are_measured_with_and_without_timestamps() {
@@ -1125,6 +1169,18 @@ mod tests {
             }
             assert!(picture(&mut renderer) == expected);
             // After a failed frame, everything it may have broken is made again.
+            break_frame(gpu, &mut renderer);
+            renderer.discard_frame();
+            assert!(picture(&mut renderer) == expected);
+            // Without shadows, no new map causes the rest to be made again.
+            let mut plain = scene.clone();
+            plain.sun.shadow_distance = 0.0;
+            plain.lights.clear();
+            let picture = |renderer: &mut Renderer| {
+                target.capture(gpu, renderer, View::Scene(&plain)).unwrap()
+            };
+            let expected = picture(&mut renderer);
+            break_frame(gpu, &mut renderer);
             renderer.discard_frame();
             assert!(picture(&mut renderer) == expected);
         }

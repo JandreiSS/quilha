@@ -187,7 +187,9 @@ impl GpuLight {
                 outer_angle,
             } => {
                 let outer = outer_angle.cos();
-                let scale = 1.0 / (inner_angle.cos() - outer).max(1e-3);
+                // Small enough for the narrowest cones, whose cosines are all
+                // close to 1.
+                let scale = 1.0 / (inner_angle.cos() - outer).max(1e-6);
                 (direction.normalize_or_zero(), scale, -outer * scale)
             }
         };
