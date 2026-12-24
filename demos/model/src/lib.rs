@@ -40,13 +40,30 @@ impl ModelDemo {
         let radius = ((max - min).length() * 0.5).max(1e-3);
 
         let default = Camera::default();
-        // A bit closer than its bounding sphere, which few models fill.
-        let distance = 0.85 * radius / (default.fov_y * 0.5).sin();
-        let camera = Camera {
-            position: center + Vec3::new(-0.75, 0.3, 0.6).normalize() * distance,
+        let direction = Vec3::new(-0.75, 0.3, 0.6).normalize();
+        let mut camera = Camera {
+            position: center + direction,
             near: (radius * 0.01).min(default.near),
             ..default
-        };
+        }
+        .look_at(center);
+        // The shortest distance with every corner of the model in view, as long
+        // as the picture is not taller than wide.
+        let up = camera.right().cross(camera.forward());
+        let slope = (camera.fov_y * 0.5).tan();
+        let distance = (0..8)
+            .map(|corner| {
+                let pick = |bit, max: f32, min: f32| if corner & bit == 0 { min } else { max };
+                let corner = Vec3::new(
+                    pick(1, max.x, min.x),
+                    pick(2, max.y, min.y),
+                    pick(4, max.z, min.z),
+                ) - center;
+                let side = corner.dot(up).abs().max(corner.dot(camera.right()).abs());
+                side / slope - corner.dot(camera.forward())
+            })
+            .fold(0.0, f32::max);
+        camera.position = center + direction * (distance * 1.05).max(radius * 0.5);
         let floor = Object {
             shape: Shape::Plane,
             transform: Mat4::from_scale_rotation_translation(
@@ -63,7 +80,7 @@ impl ModelDemo {
         Self {
             model,
             scene: Scene {
-                camera: camera.look_at(center),
+                camera,
                 objects: vec![floor],
                 ..Default::default()
             },

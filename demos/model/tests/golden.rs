@@ -92,19 +92,19 @@ fn every_part_of_the_boat_arrives_on_screen() {
     let Some(image) = draw(&mut boat()) else {
         return;
     };
-    let [r, g, b] = pixel(&image, 677, 70);
+    let [r, g, b] = pixel(&image, 672, 114);
     assert!(r > 200 && g > 180 && b < 160, "lantern glows: {r} {g} {b}");
     // Half of the hull is a mirrored node, seen here from outside.
-    let [r, g, b] = pixel(&image, 800, 550);
+    let [r, g, b] = pixel(&image, 720, 524);
     assert!(r > g + 40 && g > b + 25, "wooden hull: {r} {g} {b}");
-    let [r, g, b] = pixel(&image, 640, 220);
+    let [r, g, b] = pixel(&image, 650, 250);
     assert!(r > 170 && r.abs_diff(b) < 40, "white sail: {r} {g} {b}");
-    let [r, g, b] = pixel(&image, 570, 360);
+    let [r, g, b] = pixel(&image, 590, 362);
     assert!(b > r + 60 && b > g + 40, "blue stripe: {r} {g} {b}");
 
     // The floor is gray and the ropes are brown.
-    let net: Vec<_> = (690..725)
-        .flat_map(|x| (330..420).map(move |y| (x, y)))
+    let net: Vec<_> = (690..720)
+        .flat_map(|x| (310..410).map(move |y| (x, y)))
         .map(|(x, y)| pixel(&image, x, y))
         .collect();
     let holes = net.iter().filter(|[r, _, b]| r.abs_diff(*b) < 15).count();

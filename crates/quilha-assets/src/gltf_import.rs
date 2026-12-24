@@ -147,6 +147,15 @@ fn container(bytes: &[u8]) -> Result<(&[u8], Option<Vec<u8>>), Fail> {
     Ok((json, glb.bin.map(|bin| bin.into_owned())))
 }
 
+/// Extensions that add light or refine a material: without them the geometry is
+/// still right. Blender requires the lights one in any file that has a light.
+fn can_be_ignored(extension: &str) -> bool {
+    extension == "KHR_lights_punctual"
+        || (extension.starts_with("KHR_materials_")
+            // This one replaces the whole material.
+            && extension != "KHR_materials_pbrSpecularGlossiness")
+}
+
 fn check_header(root: &Root) -> Result<(), Fail> {
     if !root.asset.version.starts_with("2.") {
         return Err(unsupported(format!(
@@ -154,7 +163,11 @@ fn check_header(root: &Root) -> Result<(), Fail> {
             root.asset.version
         )));
     }
-    if let Some(name) = root.extensions_required.first() {
+    if let Some(name) = root
+        .extensions_required
+        .iter()
+        .find(|name| !can_be_ignored(name))
+    {
         let fix = match name.as_str() {
             "KHR_draco_mesh_compression" | "EXT_meshopt_compression" => {
                 "export without compression"

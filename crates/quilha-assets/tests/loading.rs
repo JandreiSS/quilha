@@ -367,3 +367,19 @@ fn application_data_can_be_anything() {
     b.root(node);
     assert_eq!(parse(&b.glb()).instances.len(), 1);
 }
+
+/// Blender does this for every file with a light.
+#[test]
+fn required_extensions_that_only_change_the_look_are_ignored() {
+    let file = |extension: &str| {
+        let document = json!({
+            "asset": {"version": "2.0"},
+            "extensionsUsed": [extension], "extensionsRequired": [extension],
+        });
+        parse_gltf(document.to_string().as_bytes(), None)
+    };
+    assert!(file("KHR_lights_punctual").is_ok());
+    assert!(file("KHR_materials_ior").is_ok());
+    assert!(file("KHR_materials_pbrSpecularGlossiness").is_err());
+    assert!(file("KHR_texture_transform").is_err());
+}
