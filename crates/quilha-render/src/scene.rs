@@ -23,6 +23,8 @@ pub struct Scene {
     pub objects: Vec<Object>,
     /// Loaded meshes, drawn along with `objects`.
     pub meshes: Vec<MeshInstance>,
+    /// How the skinned ones of `meshes` are bent.
+    pub poses: Vec<Pose>,
     /// Lamps. The first 256 in view are drawn; those with values that are not
     /// finite, or without range or direction, are not.
     pub lights: Vec<Light>,
@@ -44,6 +46,7 @@ impl Default for Scene {
             sky: Sky::default(),
             objects: Vec::new(),
             meshes: Vec::new(),
+            poses: Vec::new(),
             lights: Vec::new(),
             haze_distance: 90.0,
             effects: Effects::default(),
@@ -291,6 +294,20 @@ pub struct MeshInstance {
     pub transform: Mat4,
     /// Tells it apart from one frame to the next. 0 for what never moves.
     pub key: u64,
+    /// Index in [`Scene::poses`]. Only bends meshes of
+    /// [`Renderer::add_skinned_mesh`](crate::Renderer::add_skinned_mesh), which
+    /// appear as modeled without it.
+    pub pose: Option<usize>,
+}
+
+/// Where the joints of a skinned mesh are. Many meshes can share one.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Pose {
+    /// Tells it apart from one frame to the next. 0 for what never moves.
+    pub key: u64,
+    /// For each joint, what takes a vertex from where it was modeled to where
+    /// the joint puts it, before [`MeshInstance::transform`].
+    pub joints: Vec<Mat4>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]

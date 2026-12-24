@@ -92,6 +92,7 @@ pub fn upload_model(
             material: materials[instance.material],
             transform: instance.transform,
             key: 0,
+            pose: None,
         })
         .collect())
 }

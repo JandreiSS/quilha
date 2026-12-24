@@ -1,7 +1,7 @@
 use std::f32::consts::{PI, TAU};
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 
 use crate::bounds::Aabb;
 use crate::{Gpu, RenderError};
@@ -20,6 +20,72 @@ pub struct Vertex {
 pub struct MeshData {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
+}
+
+/// The joints that a vertex of a skinned mesh follows, by their index in
+/// [`Pose::joints`](crate::Pose::joints), and how much it follows each. Only the
+/// proportion between the weights matters; those of 0 are left out.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct VertexJoints {
+    pub joints: [u16; 4],
+    pub weights: [f32; 4],
+}
+
+/// Matches an element of `influences` in `common.wgsl`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Pod, Zeroable)]
+pub(crate) struct Influence {
+    joints: [u16; 4],
+    weights: [u16; 4],
+}
+
+impl Influence {
+    /// The sum of the weights. Being a power of 2, dividing by it is exact.
+    const WHOLE: u16 = 1 << 15;
+
+    /// `None` if the weights make no sense.
+    fn new(vertex: &VertexJoints) -> Option<Self> {
+        let sum: f32 = vertex.weights.iter().sum();
+        let is_valid = vertex.weights.iter().all(|&weight| weight >= 0.0);
+        if !is_valid || sum <= 0.0 || !sum.is_finite() {
+            return None;
+        }
+        let mut weights = vertex
+            .weights
+            .map(|weight| (weight / sum * f32::from(Self::WHOLE)).round() as u16);
+        // The heaviest takes what rounding left.
+        let heaviest = (0..4).max_by_key(|&index| weights[index]).unwrap_or(0);
+        weights[heaviest] = 0;
+        weights[heaviest] = Self::WHOLE - weights.iter().sum::<u16>();
+        Some(Self {
+            // The shader reads the joints without weight too, so they must exist.
+            joints: std::array::from_fn(|index| match weights[index] {
+                0 => vertex.joints[heaviest],
+                _ => vertex.joints[index],
+            }),
+            weights,
+        })
+    }
+
+    /// Those of a whole mesh.
+    pub fn of(data: &MeshData, joints: &[VertexJoints]) -> Result<Vec<Self>, RenderError> {
+        if joints.len() != data.vertices.len() {
+            return Err(RenderError::InvalidMesh(format!(
+                "it has {} vertices and joints for {}. Give one VertexJoints per vertex",
+                data.vertices.len(),
+                joints.len()
+            )));
+        }
+        let influences = joints.iter().enumerate().map(|(index, vertex)| {
+            Self::new(vertex).ok_or_else(|| {
+                RenderError::InvalidMesh(format!(
+                    "vertex {index} has the weights {:?}. Use finite ones from 0 up, not all 0",
+                    vertex.weights
+                ))
+            })
+        });
+        influences.collect()
+    }
 }
 
 impl MeshData {
@@ -124,6 +190,48 @@ pub(crate) struct Mesh {
     pub indices: wgpu::Buffer,
     pub index_count: u32,
     pub bounds: Aabb,
+    /// `None` if it never bends.
+    pub skin: Option<Skin>,
+}
+
+pub(crate) struct Skin {
+    /// Where its influences start, among those of all the meshes.
+    pub first: usize,
+    /// For each joint, the box around the vertices that follow it.
+    bounds: Vec<Aabb>,
+}
+
+impl Skin {
+    pub fn new(first: usize, data: &MeshData, influences: &[Influence]) -> Self {
+        let mut bounds = Vec::new();
+        for (vertex, influence) in data.vertices.iter().zip(influences) {
+            let point = Aabb::around([vertex.position]);
+            for joint in influence.joints.map(usize::from) {
+                if joint >= bounds.len() {
+                    bounds.resize(joint + 1, Aabb::EMPTY);
+                }
+                bounds[joint] = bounds[joint].join(&point);
+            }
+        }
+        Self { first, bounds }
+    }
+
+    /// How many joints a pose must have.
+    pub fn joint_count(&self) -> usize {
+        self.bounds.len()
+    }
+
+    /// A box around the mesh in this pose. Each vertex ends between the places
+    /// where its joints would put it, so it is inside of the boxes of them all.
+    pub fn posed_bounds(&self, joints: &[Mat4]) -> Aabb {
+        self.bounds
+            .iter()
+            .zip(joints)
+            .filter(|(bounds, _)| **bounds != Aabb::EMPTY)
+            .fold(Aabb::EMPTY, |all, (bounds, joint)| {
+                all.join(&bounds.transformed(joint))
+            })
+    }
 }
 
 impl Mesh {
@@ -151,6 +259,7 @@ impl Mesh {
             ),
             index_count: data.indices.len() as u32,
             bounds: Aabb::around(data.vertices.iter().map(|vertex| vertex.position)),
+            skin: None,
         }
     }
 }
@@ -193,5 +302,44 @@ mod tests {
         refused(|mesh| mesh.indices.truncate(4), 1024, "4 indices");
         refused(|mesh| mesh.indices[2] = 4, 1024, "index 4");
         refused(|_| (), 127, "128 bytes");
+    }
+
+    #[test]
+    fn weights_add_up_to_one_and_leave_out_unused_joints() {
+        let influence = |joints, weights| Influence::new(&VertexJoints { joints, weights });
+        let third = influence([1, 2, 3, 9], [0.7, 0.7, 0.7, 0.0]).unwrap();
+        assert_eq!(third.weights.iter().sum::<u16>(), Influence::WHOLE);
+        assert!(third.weights[..3].iter().all(|w| w.abs_diff(10923) <= 1));
+        assert!(third.joints.starts_with(&[1, 2, 3]) && third.joints[3] != 9);
+        let single = influence([7, 0, 0, 0], [1e-20, 0.0, 0.0, 0.0]).unwrap();
+        assert_eq!(single.weights, [Influence::WHOLE, 0, 0, 0]);
+        for weights in [
+            [0.0; 4],
+            [1.0, -0.1, 0.0, 0.0],
+            [f32::NAN, 1.0, 0.0, 0.0],
+            [f32::INFINITY, 0.0, 0.0, 0.0],
+            [f32::MAX; 4],
+        ] {
+            assert_eq!(influence([0; 4], weights), None, "{weights:?}");
+        }
+    }
+
+    #[test]
+    fn bounds_follow_the_joints() {
+        let data = MeshData::plane();
+        let joints = data.vertices.iter().map(|vertex| VertexJoints {
+            joints: [if vertex.position.x < 0.0 { 0 } else { 2 }; 4],
+            weights: [1.0, 0.0, 0.0, 0.0],
+        });
+        let influences = Influence::of(&data, &joints.collect::<Vec<_>>()).unwrap();
+        let skin = Skin::new(0, &data, &influences);
+        assert_eq!(skin.joint_count(), 3);
+        // No vertex follows the one in the middle.
+        let pose = [Vec3::ZERO, Vec3::splat(1e6), Vec3::Y * 2.0].map(Mat4::from_translation);
+        let expected = Aabb {
+            min: Vec3::new(-0.5, 0.0, -0.5),
+            max: Vec3::new(0.5, 2.0, 0.5),
+        };
+        assert_eq!(skin.posed_bounds(&pose), expected);
     }
 }

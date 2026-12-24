@@ -177,6 +177,7 @@ pub(crate) struct Instance {
     options: Vec4,
     emissive: Vec4,
     previous: Mat4,
+    skin: [u32; 4],
 }
 
 impl Instance {
@@ -190,6 +191,17 @@ impl Instance {
             options: Vec4::new(0.0, 1.0, 0.0, 0.0),
             emissive: Vec4::ZERO,
             previous,
+            skin: [0; 4],
+        }
+    }
+
+    /// Bent by a pose. `first` is where its influences start, and the joints of
+    /// the pose in this frame and in the last one.
+    pub fn bent(self, first: [usize; 3]) -> Self {
+        let [influence, joint, previous] = first.map(|index| index as u32);
+        Self {
+            skin: [influence + 1, joint, previous, 0],
+            ..self
         }
     }
 

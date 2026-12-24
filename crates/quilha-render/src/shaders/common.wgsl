@@ -64,10 +64,30 @@ struct Instance {
     emissive: vec4f,
     // `model` in the previous frame
     previous: mat4x4f,
+    // x: first influence + 1, or 0 for what does not bend, y: first joint of its
+    // pose, z: the same in the previous frame
+    skin: vec4u,
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
+// Of each vertex. xy: 4 joints of 16 bits, zw: how much it follows each, also of
+// 16 bits, in parts of 32768
+@group(0) @binding(14) var<storage, read> influences: array<vec4u>;
+@group(0) @binding(15) var<storage, read> joints: array<mat4x4f>;
+
+// What bends a vertex. `first` is `skin.y` or, for the previous frame, `skin.z`.
+fn bend(skin: vec4u, first: u32, vertex: u32) -> mat4x4f {
+    let influence = influences[skin.x - 1u + vertex];
+    let low = influence & vec4u(0xffffu);
+    let high = influence >> vec4u(16u);
+    // The parts add up to exactly 1, so joints at rest change nothing.
+    let weights = vec4f(vec4u(low.z, high.z, low.w, high.w)) / 32768.0;
+    return joints[first + low.x] * weights.x
+        + joints[first + high.x] * weights.y
+        + joints[first + low.y] * weights.z
+        + joints[first + high.y] * weights.w;
+}
 
 // Meters ahead of the camera.
 fn view_depth(world: vec3f) -> f32 {

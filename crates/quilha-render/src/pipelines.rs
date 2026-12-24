@@ -5,7 +5,7 @@ use crate::baked::{BakedUniform, DISTANCE_FORMAT, IRRADIANCE_FORMAT, REFLECTION_
 use crate::clusters::{CLUSTERS, MAX_LIGHTS, Mask};
 use crate::environment::{BRDF_FORMAT, SKY_FORMAT};
 use crate::material::create_material_layout;
-use crate::mesh::Vertex;
+use crate::mesh::{Influence, Vertex};
 use crate::shaders::ShaderSources;
 use crate::texture::texture_binding;
 use crate::uniforms::{Globals, GpuLight, Instance};
@@ -83,6 +83,14 @@ impl Layouts {
                 },
             )
         };
+        // What bends meshes: `influences` and `joints` of `common.wgsl`.
+        let skins =
+            [(14, size_of::<Influence>()), (15, size_of::<Mat4>())].map(|(binding, size)| {
+                wgpu::BindGroupLayoutEntry {
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ..storage(binding, size)
+                }
+            });
         let shadow_maps = wgpu::BindingType::Texture {
             sample_type: wgpu::TextureSampleType::Depth,
             view_dimension: wgpu::TextureViewDimension::D2Array,
@@ -127,6 +135,8 @@ impl Layouts {
                         min_binding_size: wgpu::BufferSize::new(size_of::<BakedUniform>() as u64),
                     },
                 ),
+                skins[0],
+                skins[1],
             ],
         });
         let shadow = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -148,6 +158,8 @@ impl Layouts {
                     wgpu::BufferBindingType::Storage { read_only: true },
                     size_of::<Instance>(),
                 ),
+                skins[0],
+                skins[1],
             ],
         });
         let globals = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

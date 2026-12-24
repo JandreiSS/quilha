@@ -28,15 +28,26 @@ fn vs_main(
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
     @builtin(instance_index) index: u32,
+    @builtin(vertex_index) vertex: u32,
 ) -> Varyings {
-    let world = instances[index].model * vec4f(position, 1.0);
+    let skin = instances[index].skin;
+    var place = vec4f(position, 1.0);
+    var previous = place;
+    var facing = vec4f(normal, 0.0);
+    if skin.x != 0u {
+        let bent = bend(skin, skin.y, vertex);
+        place = bent * place;
+        previous = bend(skin, skin.z, vertex) * previous;
+        facing = bent * facing;
+    }
+    let world = instances[index].model * place;
     var out: Varyings;
     out.position = globals.view_projection * world;
     out.world = world.xyz;
-    out.normal = (instances[index].normal * vec4f(normal, 0.0)).xyz;
+    out.normal = (instances[index].normal * facing).xyz;
     out.instance = index;
     out.uv = uv;
-    out.previous = (instances[index].previous * vec4f(position, 1.0)).xyz;
+    out.previous = (instances[index].previous * previous).xyz;
     return out;
 }
 

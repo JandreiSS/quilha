@@ -36,13 +36,13 @@ pub use handle::{LightHandle, MaterialHandle, MeshHandle, TextureHandle};
 pub use image::RgbaImage;
 pub use light::{BakeSettings, BakedLight, BakedProbe, BakedVolume, LightVolume, ReflectionProbe};
 pub use material::MaterialData;
-pub use mesh::{MeshData, Vertex};
+pub use mesh::{MeshData, Vertex, VertexJoints};
 pub use offscreen::OffscreenTarget;
 pub use profiler::{FrameTimings, PassTiming};
 pub use renderer::Renderer;
 pub use scene::{
-    Camera, Effects, Fog, Light, LightKind, Material, MeshInstance, Object, Projection, Scene,
-    Shape, Sky, Sun, View,
+    Camera, Effects, Fog, Light, LightKind, Material, MeshInstance, Object, Pose, Projection,
+    Scene, Shape, Sky, Sun, View,
 };
 pub use surface::WindowSurface;
 pub use texture::{ColorSpace, Filter, Sampling, TextureData, Wrap};

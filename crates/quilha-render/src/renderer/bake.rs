@@ -128,7 +128,7 @@ impl Renderer {
         clusters: &Clusters,
     ) -> Result<(), RenderError> {
         self.upload_lamps(gpu, &scene.lights, clusters);
-        let (instances, casters) = self.list_draws(scene);
+        let listed = self.list_draws(scene);
         let boxes = settings.volume.iter().map(|volume| volume.transform);
         let boxes = boxes.chain(settings.probes.iter().map(|probe| probe.transform));
         let unit = Aabb {
@@ -140,8 +140,8 @@ impl Renderer {
         });
         let center = (around.min + around.max) * 0.5;
         let radius = around.min.distance(center);
-        self.cascades = cascades_around(center, radius, &scene.sun, &casters);
-        self.upload_draws(gpu, &instances, NO_LIGHT);
+        self.cascades = cascades_around(center, radius, &scene.sun, &listed.casters);
+        self.upload_draws(gpu, &listed, NO_LIGHT);
         // The tables need to know the sky.
         let viewpoint = Viewpoint::new(&scene.camera, (1, 1));
         let globals = self.bake_globals(scene, clusters, &viewpoint);
@@ -541,6 +541,7 @@ impl Eye {
                 camera,
                 objects: Vec::new(),
                 meshes: Vec::new(),
+                poses: Vec::new(),
                 lights: Vec::new(),
                 ..studio.scene
             };
@@ -570,7 +571,7 @@ impl Eye {
             pass.set_bind_group(0, &inputs[side], &[]);
             let is_visible = |draw: &Draw| {
                 let matrix = viewpoint.view_projection * draw.transform;
-                visible(&matrix, &renderer.meshes[draw.mesh].bounds)
+                visible(&matrix, &draw.bounds)
             };
             let pipelines = &studio.pipelines;
             let mesh = |faces| pipelines.mesh(faces);
