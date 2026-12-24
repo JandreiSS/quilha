@@ -18,9 +18,12 @@ cargo run -- check cena.ron                 valida a cena e seus modelos e lista
 cargo run -- inspect cena.ron --json        mostra a cena em JSON; sem `--json`, em árvore
 cargo run -- schema                         componentes, campos, limites e descrições em JSON
 cargo run -- apply comandos.ron             executa uma lista de comandos
+cargo run --release -- profile cena.ron     mede CPU e GPU por passe (`--size`, `--frames`, `--json`)
 ```
 
 Dados saem em stdout; log e erros, em stderr. Erro termina com código diferente de 0.
+
+`profile` mede sem janela, após 30 quadros de aquecimento. Mostra mediana e p95 em ms, por passe e no total. O CPU de um passe cobre só a gravação dos comandos, então o total é maior que a soma. Tabelas do céu e da BRDF só são feitas quando mudam: não aparecem no profile, pois rodam no aquecimento. Cena de referência do M4: `demos/model/scenes/reference.ron`. Meça sempre em `--release`.
 
 Nas demos: WASD move, Q e E descem e sobem, Shift acelera, botão direito do mouse olha, Esc fecha.
 
@@ -28,7 +31,7 @@ Variáveis:
 
 - `QUILHA_LOG=debug`: log.
 - `WGPU_BACKEND=dx12`: backend gráfico; o padrão é Vulkan.
-- `QUILHA_SHADER_DIR=crates/quilha-render/src/shaders`: lê `scene.wgsl` e `triangle.wgsl` dessa pasta e aplica cada edição na janela aberta. Um shader inválido vira erro no log e o anterior continua em uso. Sem a variável, valem os shaders embutidos.
+- `QUILHA_SHADER_DIR=crates/quilha-render/src/shaders`: lê os 11 arquivos `.wgsl` dessa pasta (a lista está em `crates/quilha-render/src/shaders.rs`) e aplica cada edição na janela aberta. Um arquivo faltando ou um shader inválido vira erro no log e o anterior continua em uso. Sem a variável, valem os shaders embutidos.
 
 ## Verificação
 
@@ -40,7 +43,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 QUILHA_REQUIRE_GPU=1 cargo test --workspace
 ```
 
-- Mudança visual: gere a imagem com `shot`, **abra e olhe**. Se for intencional, atualize as referências com `QUILHA_UPDATE_GOLDEN=1 cargo test -p demo-basic` (ou `demo-model`).
+- Mudança visual: gere a imagem com `shot`, **abra e olhe**. Se for intencional, atualize as referências com `QUILHA_UPDATE_GOLDEN=1 cargo test -p demo-basic` (ou `demo-model`). `demo-model` também tem `reference.png`.
+- Com `WGPU_BACKEND=dx12`, rode os testes com `-- --test-threads=1`: em paralelo, a camada de depuração do D3D12 às vezes derruba o processo de testes (ver `docs/M4.md`).
 - As referências em `demos/*/tests/golden` foram geradas em uma NVIDIA com Vulkan e podem variar em outra GPU.
 - Nunca clique nem digite em janelas reais enquanto o dono usa o PC. Para conferir a janela, apenas capture a tela.
 
@@ -59,6 +63,12 @@ demos/model   mostra um glTF, sozinho ou em uma cena (`scenes/harbor.ron`)
 Um `App` tem `load` (opcional: envia recursos à GPU uma vez), `update` (entrada e tempo) e `view` (o que desenhar). `run` o executa em uma janela e `capture`, sem janela, com passo fixo. O mesmo `Renderer` atende aos dois.
 
 `Renderer::add_mesh`, `add_texture` e `add_material` devolvem identificadores tipados, usados em `Scene::meshes`. Os recursos duram tanto quanto o renderer. `upload_model` envia um modelo importado e devolve o que pôr em `Scene::meshes`. O barco da demo é gerado por `cargo run -p demo-model --example make_boat`.
+
+Passes de um quadro, em ordem (`renderer.rs`): `brdf table` (uma vez), `sky light` (quando o céu muda), `sun shadows` (4 cascatas), `local shadows` (até 16 camadas), `scene` (malhas e céu) e `tonemap` (AgX, para a tela).
+
+- `graph.rs` roda os passes na ordem em que são declarados. A partir do que cada um lê e escreve, deduz limpeza, uso das texturas e timestamps. Para acrescentar um passe, use `Graph::pass` com um `PassSpec`; os outros não mudam.
+- `clusters.rs` roda na CPU. Cada cluster de 16×9×24 guarda uma máscara de 256 bits com as luzes que o alcançam.
+- `environment.rs` gera a tabela 2D do céu (256×32) e 3 coeficientes de irradiância, só quando o céu muda.
 
 ## Cenas
 
@@ -84,6 +94,9 @@ O código fica em `quilha-engine/src/scene`. Exemplo completo: `demos/basic/scen
 - `id` é único, legível (`a-z`, `0-9` e `-`) e nunca muda. `parent` e os comandos usam o `id`; renomear altera só `name`.
 - Rotação em graus: X inclina, Y gira, Z rola. A câmera inclina de -90 a 90 e não rola. Há no máximo uma `Camera`, um `Sun` e um `Sky` por cena; o que faltar usa o padrão do renderer.
 - Campo omitido assume o padrão. Ao salvar, todos os campos são escritos em ordem fixa e **os comentários se perdem**.
+- `PointLight` e `SpotLight` exigem `Transform`. A cor é a irradiância a 1 m. `range` é a distância em que a luz some e não segue a escala. O spot aponta para `-Z` local; `inner_angle` e `outer_angle` são graus a partir do eixo, com inner <= outer. `shadows: true` pede uma camada de sombra.
+- `Camera.exposure` em EV: cada unidade dobra a luz. `Sun.shadow_distance` é a distância, em metros, com sombra; 0 desliga.
+- `Material.metallic` (0 a 1) e `emissive` (cor que brilha, até 1000).
 - `Model(path: "../assets/boat.glb")` coloca um glTF na cena. O caminho parte da pasta do arquivo de cena e usa `/`; salvar a cena em outra pasta não o corrige, só avisa. Os modelos são carregados em `App::load`: um arquivo que surge depois disso não aparece e gera um aviso.
 
 Fluxo: `texto ↔ Document → spawn → World → extract → render::Scene`.
@@ -118,6 +131,10 @@ Componente novo: uma struct em `component.rs`, com `///` em cada campo (vira a d
 - Profundidade invertida: 1 perto, 0 no infinito. Comparação `GreaterEqual`, limpeza em 0.
 - `wgpu` fica na 30 e `winit` na 0.30 até o `egui-wgpu` aceitar versões novas. Dependências só mudam entre marcos.
 - Structs enviadas à GPU precisam bater com as do WGSL.
+- Unidades de luz são relativas, não lux nem lúmens. `Sun.color` e a cor das luzes usam a mesma escala.
+- Tonemapping AgX (`tonemap.wgsl`), com contraste 1,2 e saturação 1,15. Mantém o matiz de luzes fortes e do ouro.
+- Sombras locais: 16 camadas de 1024². Um spot usa 1, uma pontual 6. As excedentes iluminam sem sombra, com aviso no log.
+- Até 256 luzes em vista. As que passam do limite não são desenhadas, com erro no log.
 - UV começa no canto superior esquerdo. Cor base e emissão são texturas sRGB; normal, metálico e rugosidade são lineares.
 - Arquivos importados não são confiáveis: um arquivo ruim gera erro, nunca pânico.
 - Construa `Scene`, `Camera` e `MaterialData` com `..Default::default()`, pois ganham campos a cada marco.

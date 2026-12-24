@@ -62,10 +62,10 @@ Fluxo de dados: `cena em texto → ECS → extração → renderer → janela ou
 
 ### Renderer
 
-- Forward+ em clusters, com pré-passe de profundidade, normais, rugosidade e vetores de movimento.
-- O pré-passe viabiliza oclusão de ambiente, reflexos, antisserrilhamento temporal e iluminação global sem um G-buffer completo.
+- Forward+ em clusters. O pré-passe de profundidade, normais, rugosidade e vetores de movimento fica para o M5.
+- No M5, o pré-passe viabiliza oclusão de ambiente, reflexos, antisserrilhamento temporal e iluminação global sem um G-buffer completo.
 - Render graph simples a partir do M4, para que novos efeitos sejam passes isolados.
-- HDR linear do início ao fim, com unidades físicas de luz e exposição.
+- HDR linear do início ao fim, com unidades de luz relativas (não são lux nem lúmens, no M4) e exposição.
 - Níveis de qualidade conforme os recursos da GPU.
 
 ### Camada para IA
@@ -102,7 +102,7 @@ O núcleo não pressupõe 3D: câmera ortográfica já no M2. Sprites, atlas e `
 | **M1 Triângulo e demo** | Janela, GPU, redimensionamento, renderização sem janela, demo básica com câmera livre | O mesmo quadro aparece na janela e em `quilha shot`, e um teste compara a imagem |
 | **M2 Malhas** | Câmera ortográfica, texturas, glTF, recarga de shaders | Um modelo glTF é exibido e navegável |
 | **M3 Cenas e comandos** | ECS, hierarquia, cenas RON, comandos, esquemas | A cena é criada por comandos, salva, recarregada e idêntica |
-| **M4 Realismo base** | Render graph, PBR, HDR, luz por imagem, luzes em clusters, sombras, tonemapping | Cena de referência aprovada visualmente e medida em CPU e GPU |
+| **M4 Realismo base** (implementado, aguarda aprovação visual do dono) | Render graph, PBR, HDR, luz por imagem, luzes em clusters, sombras, tonemapping | Cena de referência aprovada visualmente e medida em CPU e GPU. Ver `docs/M4.md` |
 | **M5 Realismo de interiores** | Oclusão de ambiente, TAA, bloom, reflexos, névoa, iluminação indireta pré-calculada | Sala fechada convincente a 60 FPS em 1440p na RTX 4070 Ti |
 | **M6 Fatia jogável** | Física, entrada, áudio, animação, interface de jogo | Uma sala de demonstração com personagem, porta e objetos físicos |
 | **M7 Editor e MCP** | Hierarquia, inspetor, gizmos, assets, desfazer, servidor MCP | Uma pessoa e uma IA montam a mesma sala, cada uma pelo seu caminho |
