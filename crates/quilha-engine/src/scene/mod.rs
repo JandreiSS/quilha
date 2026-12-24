@@ -1,0 +1,28 @@
+//! Scenes as data: components, entity records, their schema and their errors.
+
+mod command;
+mod component;
+mod document;
+mod entity;
+mod error;
+mod format;
+mod player;
+mod schema;
+mod validate;
+mod world;
+
+pub use component::*;
+pub use entity::*;
+pub use error::*;
+pub use schema::*;
+// Some of these have nothing public to re-export at times.
+#[allow(unused_imports)]
+pub use {command::*, document::*, format::*, player::*, validate::*, world::*};
+
+/// The one RON dialect of scenes and command lists: `Material(color: ...)`
+/// without doubled parentheses and `parent: "lamp"` without `Some`.
+pub(crate) fn ron_options() -> ron::Options {
+    use ron::extensions::Extensions;
+    ron::Options::default()
+        .with_default_extension(Extensions::UNWRAP_VARIANT_NEWTYPES | Extensions::IMPLICIT_SOME)
+}

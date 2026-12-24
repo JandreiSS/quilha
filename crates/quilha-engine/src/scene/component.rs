@@ -1,0 +1,308 @@
+//! The components a scene file can hold. Doc comments and `@` limits are read
+//! at run time: they are the schema and what validation enforces.
+
+use std::fmt;
+
+use bevy_ecs::component::Component;
+use bevy_ecs::world::EntityWorldMut;
+use bevy_reflect::{PartialReflect, Reflect, TypeInfo, Typed};
+use glam::{EulerRot, Mat4, Quat, Vec3};
+use quilha_render as render;
+use serde::{Deserialize, Serialize};
+
+/// Where the entity is, relative to its parent.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Transform {
+    /// Position in meters, `+Y` up.
+    pub position: [f32; 3],
+    /// Degrees: pitch (X), yaw (Y), roll (Z). Applied roll first, then pitch, then yaw.
+    pub rotation: [f32; 3],
+    /// Size factor along each local axis.
+    #[reflect(@0.0001..=100000.0_f32)]
+    pub scale: [f32; 3],
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self {
+            position: [0.0; 3],
+            rotation: [0.0; 3],
+            scale: [1.0; 3],
+        }
+    }
+}
+
+impl Transform {
+    /// Local to parent.
+    pub fn matrix(&self) -> Mat4 {
+        let [pitch, yaw, roll] = self.rotation.map(f32::to_radians);
+        Mat4::from_scale_rotation_translation(
+            Vec3::from_array(self.scale),
+            Quat::from_euler(EulerRot::YXZ, yaw, pitch, roll),
+            Vec3::from_array(self.position),
+        )
+    }
+}
+
+/// The point of view of the scene, looking towards the local `-Z`.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[require(Transform)]
+#[serde(default, deny_unknown_fields)]
+pub struct Camera {
+    /// Vertical field of view in degrees.
+    #[reflect(@1.0..=179.0_f32)]
+    pub fov_y: f32,
+    /// Distance to the near plane in meters.
+    #[reflect(@0.001..=10.0_f32)]
+    pub near: f32,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            fov_y: 60.0,
+            near: 0.05,
+        }
+    }
+}
+
+/// A distant light, equally strong everywhere.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Sun {
+    /// Direction the light travels, as a vector of any length but zero.
+    pub direction: [f32; 3],
+    /// Light intensity in linear RGB.
+    #[reflect(@0.0..=1000.0_f32)]
+    pub color: [f32; 3],
+}
+
+impl Default for Sun {
+    fn default() -> Self {
+        let sun = render::Sun::default();
+        Self {
+            direction: sun.direction.to_array(),
+            color: sun.color.to_array(),
+        }
+    }
+}
+
+/// Sky gradient, also used as ambient light and distance haze.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Sky {
+    /// Color straight up, in linear RGB.
+    #[reflect(@0.0..=1000.0_f32)]
+    pub zenith: [f32; 3],
+    /// Color at the horizon, in linear RGB.
+    #[reflect(@0.0..=1000.0_f32)]
+    pub horizon: [f32; 3],
+    /// Color straight down, in linear RGB.
+    #[reflect(@0.0..=1000.0_f32)]
+    pub ground: [f32; 3],
+}
+
+impl Default for Sky {
+    fn default() -> Self {
+        let sky = render::Sky::default();
+        Self {
+            zenith: sky.zenith.to_array(),
+            horizon: sky.horizon.to_array(),
+            ground: sky.ground.to_array(),
+        }
+    }
+}
+
+/// A built-in shape, one meter wide and centered at the entity.
+#[derive(
+    Component, Reflect, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq,
+)]
+#[require(Transform)]
+pub enum Shape {
+    /// A cube.
+    #[default]
+    Cube,
+    /// A sphere.
+    Sphere,
+    /// A horizontal square facing `+Y`.
+    Plane,
+}
+
+/// How the surface of a shape looks.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Material {
+    /// Base color in linear RGB.
+    #[reflect(@0.0..=1.0_f32)]
+    pub color: [f32; 3],
+    /// 0 is a mirror-like highlight, 1 is fully matte.
+    #[reflect(@0.0..=1.0_f32)]
+    pub roughness: f32,
+    /// Draws a one-meter grid in world space, useful as a ruler on floors.
+    pub grid: bool,
+}
+
+impl Default for Material {
+    fn default() -> Self {
+        let material = render::Material::default();
+        Self {
+            color: material.color.to_array(),
+            roughness: material.roughness,
+            grid: material.grid,
+        }
+    }
+}
+
+macro_rules! components {
+    ($($name:ident),+ $(,)?) => {
+        /// One component with its values.
+        #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+        pub enum ComponentData {
+            $($name($name),)+
+        }
+
+        /// Which component, without values. The order is the save order.
+        #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum ComponentKind {
+            $($name,)+
+        }
+
+        impl ComponentKind {
+            pub const ALL: &[Self] = &[$(Self::$name,)+];
+
+            pub(crate) fn name(self) -> &'static str {
+                match self {
+                    $(Self::$name => stringify!($name),)+
+                }
+            }
+
+            pub(crate) fn type_info(self) -> &'static TypeInfo {
+                match self {
+                    $(Self::$name => <$name as Typed>::type_info(),)+
+                }
+            }
+
+            pub(crate) fn default_data(self) -> ComponentData {
+                match self {
+                    $(Self::$name => ComponentData::$name($name::default()),)+
+                }
+            }
+        }
+
+        impl ComponentData {
+            pub fn kind(&self) -> ComponentKind {
+                match self {
+                    $(Self::$name(_) => ComponentKind::$name,)+
+                }
+            }
+
+            pub(crate) fn as_reflect(&self) -> &dyn PartialReflect {
+                match self {
+                    $(Self::$name(component) => component,)+
+                }
+            }
+
+            pub(crate) fn insert_into(self, entity: &mut EntityWorldMut) {
+                match self {
+                    $(Self::$name(component) => {
+                        entity.insert(component);
+                    })+
+                }
+            }
+        }
+    };
+}
+
+components!(Transform, Camera, Sun, Sky, Shape, Material);
+
+impl fmt::Display for ComponentKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::ron_options;
+
+    #[test]
+    fn defaults_match_the_renderer() {
+        let camera = render::Camera::default();
+        let ours = Camera::default();
+        assert_eq!(ours.fov_y.to_radians(), camera.fov_y);
+        assert_eq!(ours.near, camera.near);
+
+        let sun = render::Sun::default();
+        assert_eq!(Sun::default().direction, sun.direction.to_array());
+        assert_eq!(Sun::default().color, sun.color.to_array());
+
+        let sky = render::Sky::default();
+        assert_eq!(Sky::default().zenith, sky.zenith.to_array());
+        assert_eq!(Sky::default().horizon, sky.horizon.to_array());
+        assert_eq!(Sky::default().ground, sky.ground.to_array());
+
+        let material = render::Material::default();
+        assert_eq!(Material::default().color, material.color.to_array());
+        assert_eq!(Material::default().roughness, material.roughness);
+        assert_eq!(Material::default().grid, material.grid);
+    }
+
+    #[test]
+    fn matrix_rolls_then_pitches_then_yaws() {
+        let transform = Transform {
+            position: [1.0, 2.0, 3.0],
+            rotation: [30.0, 40.0, 50.0],
+            scale: [2.0, 3.0, 4.0],
+        };
+        let expected = Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0))
+            * Mat4::from_rotation_y(40_f32.to_radians())
+            * Mat4::from_rotation_x(30_f32.to_radians())
+            * Mat4::from_rotation_z(50_f32.to_radians())
+            * Mat4::from_scale(Vec3::new(2.0, 3.0, 4.0));
+        assert!(transform.matrix().abs_diff_eq(expected, 1e-5));
+    }
+
+    #[test]
+    fn component_data_round_trips_through_ron() {
+        let options = ron_options();
+        let changed = [
+            ComponentData::Transform(Transform {
+                position: [-0.0, 0.1, 1e-7],
+                rotation: [-15.387351, 26.565052, 0.0],
+                scale: [16777216.0, 1.0, 1.0],
+            }),
+            ComponentData::Shape(Shape::Plane),
+            ComponentData::Material(Material {
+                grid: true,
+                ..Material::default()
+            }),
+        ];
+        let defaults = ComponentKind::ALL.iter().map(|kind| kind.default_data());
+        for data in defaults.chain(changed) {
+            let text = options.to_string(&data).unwrap();
+            assert!(text.starts_with(data.kind().name()), "{text}");
+            assert!(!text.contains("(("), "{text}");
+            let back: ComponentData = options.from_str(&text).unwrap();
+            assert_eq!(options.to_string(&back).unwrap(), text);
+            assert_eq!(back, data);
+        }
+    }
+
+    #[test]
+    fn omitted_fields_take_defaults_and_unknown_ones_fail() {
+        let options = ron_options();
+        let data: ComponentData = options.from_str("Material(roughness: 0.2)").unwrap();
+        let expected = Material {
+            roughness: 0.2,
+            ..Material::default()
+        };
+        assert_eq!(data, ComponentData::Material(expected));
+        assert!(
+            options
+                .from_str::<ComponentData>("Material(colour: (1, 1, 1))")
+                .is_err()
+        );
+    }
+}

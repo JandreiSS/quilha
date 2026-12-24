@@ -11,7 +11,14 @@ workspace = true
 [dependencies]
 quilha-core.workspace = true
 quilha-render.workspace = true
+bevy_ecs.workspace = true
+bevy_reflect.workspace = true
+ron.workspace = true
+serde.workspace = true
 glam.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 winit.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
