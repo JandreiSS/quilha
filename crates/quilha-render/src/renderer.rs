@@ -17,6 +17,7 @@ use crate::handle::RendererId;
 use crate::material::Material;
 use crate::mesh::{Influence, Mesh, Skin};
 use crate::occlusion;
+use crate::overlay::OverlayPainter;
 use crate::pipelines::{
     BakePipelines, DEPTH_FORMAT, Faces, HDR_FORMAT, Layouts, MOTION_FORMAT, NORMAL_FORMAT,
     Pipelines, SAMPLES,
@@ -72,6 +73,7 @@ pub struct Renderer {
     /// The globals, for passes that draw no mesh.
     globals_bind_group: wgpu::BindGroup,
     temporal: Temporal,
+    overlay: OverlayPainter,
     lights: LightBuffers,
     shadow_maps: ShadowMaps,
     /// A matrix per shadow map, [`SHADOW_VIEW_STRIDE`] bytes apart: those of the
@@ -242,6 +244,7 @@ impl Renderer {
             environment,
             globals_bind_group,
             temporal: Temporal::new(device),
+            overlay: OverlayPainter::default(),
             lights,
             shadow_maps,
             shadow_views,
@@ -460,6 +463,7 @@ impl Renderer {
             View::Scene(scene) => {
                 let viewpoint = Viewpoint::new(&scene.camera, size);
                 self.temporal.begin(&gpu.device, &viewpoint, is_still);
+                self.overlay.prepare(gpu, &scene.overlay, size);
                 Some((self.upload(gpu, scene, &viewpoint), viewpoint))
             }
         };
@@ -516,6 +520,7 @@ impl Renderer {
         self.environment.forget();
         self.shadow_maps.forget();
         self.temporal.forget();
+        self.overlay.forget();
         // They are bound along with the instances.
         self.instances.capacity = 0;
     }
@@ -666,6 +671,20 @@ impl Renderer {
                     // Without bloom, its part is 0 and any picture will do.
                     let inputs = [joined, spread.unwrap_or(joined)];
                     screen.pass(&mut graph, "tonemap", &pipelines.tonemap, &inputs, target);
+                    if let Some((letters, shapes, count)) = self.overlay.prepared() {
+                        let label = "overlay";
+                        let spec = PassSpec {
+                            label,
+                            colors: vec![ColorOutput::new(target)],
+                            depth: None,
+                            reads: Vec::new(),
+                        };
+                        graph.pass(spec, move |pass, _| {
+                            screen.bind(pass, label, &pipelines.overlay, &[letters]);
+                            pass.set_vertex_buffer(0, shapes.slice(..));
+                            pass.draw(0..4, 0..count);
+                        });
+                    }
                 }
             }
         }
@@ -1264,6 +1283,7 @@ mod tests {
                 ("temporal.wgsl", TEMPORAL),
                 ("bloom.wgsl", BLOOM),
                 ("tonemap.wgsl", TONEMAP),
+                ("overlay.wgsl", OVERLAY),
                 ("triangle.wgsl", include_str!("shaders/triangle.wgsl")),
             ] {
                 folder.write(name, contents);
@@ -1300,6 +1320,7 @@ mod tests {
     const CAPTURE: &str = include_str!("shaders/capture.wgsl");
     const PROBES: &str = include_str!("shaders/probes.wgsl");
     const TONEMAP: &str = include_str!("shaders/tonemap.wgsl");
+    const OVERLAY: &str = include_str!("shaders/overlay.wgsl");
 
     /// A shader with a replaced part, which must exist.
     fn edited(shader: &str, from: &str, to: &str) -> String {
@@ -1472,6 +1493,13 @@ mod tests {
                         "    box_count: vec4u, more: vec4f,",
                     )
                     .into_bytes(),
+                ),
+            ),
+            (
+                "overlay entry",
+                (
+                    "overlay.wgsl",
+                    edited(OVERLAY, "fn fs_main(", "fn renamed(").into_bytes(),
                 ),
             ),
             ("shadow entry", shadow_map("fn fs_cutout(", "fn renamed(")),
@@ -1715,6 +1743,14 @@ mod tests {
                 kind: crate::LightKind::Point,
                 shadows: true,
             }],
+            overlay: crate::Overlay {
+                items: vec![crate::OverlayItem::Text {
+                    place: Default::default(),
+                    size: 300.0,
+                    color: glam::Vec4::ONE,
+                    text: "ação".into(),
+                }],
+            },
             ..Default::default()
         };
         for (gpu, can_measure) in [
@@ -1748,6 +1784,7 @@ mod tests {
                 "bloom down",
                 "bloom up",
                 "tonemap",
+                "overlay",
             ];
             for (view, names) in [
                 (View::Triangle, &["triangle"][..]),

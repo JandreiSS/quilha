@@ -2,7 +2,7 @@ use glam::camera::rh::proj::directx::{orthographic, perspective_infinite_reverse
 use glam::camera::rh::view::look_to_mat4;
 use glam::{Mat4, Vec3, Vec4};
 
-use crate::{LightHandle, MaterialHandle, MeshHandle};
+use crate::{LightHandle, MaterialHandle, MeshHandle, Overlay};
 
 /// What to draw in a frame.
 #[derive(Debug, Clone, Copy)]
@@ -36,6 +36,8 @@ pub struct Scene {
     pub fog: Option<Fog>,
     /// Light worked out ahead of time. `None` lights everything from the sky.
     pub light: Option<LightHandle>,
+    /// Text and boxes in front of everything.
+    pub overlay: Overlay,
 }
 
 impl Default for Scene {
@@ -52,6 +54,7 @@ impl Default for Scene {
             effects: Effects::default(),
             fog: None,
             light: None,
+            overlay: Overlay::default(),
         }
     }
 }
