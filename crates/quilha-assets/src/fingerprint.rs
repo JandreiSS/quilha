@@ -1,7 +1,10 @@
 //! A number that stands for the content of a model, to tell whether what was
 //! computed from it is still current.
 
-use crate::{Instance, Material, Model, Primitive, Texture};
+use crate::{
+    Channel, Clip, Influence, Instance, Material, Model, Node, Placement, Primitive, Skin, Texture,
+    Values,
+};
 
 impl Model {
     /// Same content, same number, on any system. Names are not content. It is
@@ -15,6 +18,9 @@ impl Model {
             materials,
             textures,
             images,
+            nodes,
+            skins,
+            clips,
         } = self;
         let mut hash = Hash(0xcbf2_9ce4_8422_2325);
 
@@ -24,6 +30,7 @@ impl Model {
             primitive,
             material,
             transform,
+            skin: _, // Below.
         } in instances
         {
             hash.word(*primitive as u64);
@@ -37,6 +44,7 @@ impl Model {
             normals,
             uvs,
             indices,
+            influences: _, // Below.
         } in primitives
         {
             hash.word(positions.len() as u64);
@@ -102,6 +110,23 @@ impl Model {
             hash.word(u64::from(image.height()));
             hash.bytes(image.as_raw());
         }
+
+        // Rigid models keep the number they had before skins were read.
+        if !skins.is_empty() {
+            for instance in instances {
+                // 0 for no skin.
+                hash.word(instance.skin.map_or(0, |index| index as u64 + 1));
+            }
+            for primitive in primitives {
+                hash.word(primitive.influences.len() as u64);
+                for Influence { joints, weights } in &primitive.influences {
+                    hash.halves(joints.map(u32::from));
+                    hash.floats(*weights);
+                }
+            }
+            hash.skeleton(nodes, skins);
+            hash.clips(clips);
+        }
         hash.0
     }
 }
@@ -111,6 +136,73 @@ impl Model {
 struct Hash(u64);
 
 impl Hash {
+    fn skeleton(&mut self, nodes: &[Node], skins: &[Skin]) {
+        self.word(nodes.len() as u64);
+        for Node { parent, rest } in nodes {
+            let Placement {
+                translation,
+                rotation,
+                scale,
+            } = rest;
+            // 0 for no parent.
+            self.word(parent.map_or(0, |index| index as u64 + 1));
+            self.floats(translation.to_array());
+            self.floats(rotation.to_array());
+            self.floats(scale.to_array());
+        }
+        self.word(skins.len() as u64);
+        for Skin {
+            joints,
+            inverse_binds,
+        } in skins
+        {
+            self.word(joints.len() as u64);
+            for joint in joints {
+                self.word(*joint as u64);
+            }
+            self.floats(inverse_binds.iter().flat_map(|m| m.to_cols_array()));
+        }
+    }
+
+    fn clips(&mut self, clips: &[Clip]) {
+        self.word(clips.len() as u64);
+        for Clip {
+            name: _,
+            duration,
+            channels,
+        } in clips
+        {
+            self.floats([*duration]);
+            self.word(channels.len() as u64);
+            for Channel {
+                node,
+                times,
+                values,
+                steps,
+            } in channels
+            {
+                self.word(*node as u64);
+                self.word(u64::from(*steps));
+                self.word(times.len() as u64);
+                self.floats(times.iter().copied());
+                match values {
+                    Values::Translation(values) => {
+                        self.word(0);
+                        self.floats(values.iter().flat_map(|v| v.to_array()));
+                    }
+                    Values::Rotation(values) => {
+                        self.word(1);
+                        self.floats(values.iter().flat_map(|v| v.to_array()));
+                    }
+                    Values::Scale(values) => {
+                        self.word(2);
+                        self.floats(values.iter().flat_map(|v| v.to_array()));
+                    }
+                }
+            }
+        }
+    }
+
     fn word(&mut self, word: u64) {
         self.0 = (self.0 ^ word).wrapping_mul(0x0100_0000_01b3);
         // A product only carries upwards. Without this, flipping the top bit of

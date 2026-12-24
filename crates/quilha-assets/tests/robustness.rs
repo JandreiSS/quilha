@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use quilha_assets::{Model, parse_gltf};
+use quilha_assets::{Mat4, Model, Values, parse_gltf};
 use serde_json::{Value, json};
 
 fn check(bytes: &[u8]) {
@@ -17,11 +17,24 @@ fn assert_consistent(model: &Model) {
         assert!(i.primitive < model.primitives.len());
         assert!(i.material < model.materials.len());
         assert!(i.transform.is_finite());
+        let influences = &model.primitives[i.primitive].influences;
+        assert_eq!(i.skin.is_some(), !influences.is_empty());
+        if let Some(skin) = i.skin {
+            assert_eq!(i.transform, Mat4::IDENTITY);
+            let count = model.skins[skin].joints.len();
+            let joints = influences.iter().flat_map(|v| v.joints);
+            assert!(joints.into_iter().all(|joint| usize::from(joint) < count));
+        }
     }
     for p in &model.primitives {
         let count = p.positions.len();
         assert!(count > 0 && !p.indices.is_empty());
         assert_eq!((p.normals.len(), p.uvs.len()), (count, count));
+        assert!(p.influences.is_empty() || p.influences.len() == count);
+        for v in &p.influences {
+            assert!(v.weights.iter().all(|&w| w >= 0.0));
+            assert!((v.weights.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+        }
         assert_eq!(p.indices.len() % 3, 0);
         assert!(p.indices.iter().all(|&i| (i as usize) < count));
         assert!(p.positions.iter().all(|v| v.is_finite()));
@@ -38,6 +51,37 @@ fn assert_consistent(model: &Model) {
         assert!(used.iter().flatten().all(|&t| t < model.textures.len()));
     }
     assert!(model.textures.iter().all(|t| t.image < model.images.len()));
+    for (i, node) in model.nodes.iter().enumerate() {
+        assert!(node.parent.is_none_or(|parent| parent < i));
+        assert!(node.rest.matrix().is_finite());
+        assert!(node.rest.rotation.is_normalized());
+    }
+    for skin in &model.skins {
+        assert!(!skin.joints.is_empty());
+        assert_eq!(skin.joints.len(), skin.inverse_binds.len());
+        assert!(skin.joints.iter().all(|&joint| joint < model.nodes.len()));
+        assert!(skin.inverse_binds.iter().all(|m| m.is_finite()));
+    }
+    for clip in &model.clips {
+        assert!(!clip.channels.is_empty());
+        for channel in &clip.channels {
+            assert!(channel.node < model.nodes.len());
+            assert!(channel.times[0] >= 0.0 && channel.times.is_sorted_by(|a, b| a < b));
+            assert!(channel.times.iter().all(|&t| t <= clip.duration));
+            assert!(clip.duration.is_finite());
+            let count = match &channel.values {
+                Values::Translation(v) | Values::Scale(v) => {
+                    assert!(v.iter().all(|v| v.is_finite()));
+                    v.len()
+                }
+                Values::Rotation(v) => {
+                    assert!(v.iter().all(|v| v.is_normalized()));
+                    v.len()
+                }
+            };
+            assert_eq!(count, channel.times.len());
+        }
+    }
     if let Some((lo, hi)) = model.bounds() {
         assert!(lo.is_finite() && hi.is_finite());
     }
@@ -80,11 +124,14 @@ fn the_fixture_is_valid() {
     let model = parse_gltf(&rich().glb(), None).expect("loads");
     assert_eq!(model.instances.len(), 4);
     assert_consistent(&model);
+    let model = parse_gltf(&bent().glb(), None).expect("loads");
+    assert_eq!((model.skins.len(), model.clips.len()), (1, 2));
+    assert_consistent(&model);
 }
 
 #[test]
 fn truncated_and_flipped_files() {
-    for bytes in [rich().glb(), rich().gltf()] {
+    for bytes in [rich().glb(), rich().gltf(), bent().glb()] {
         for length in 0..bytes.len() {
             assert!(
                 parse_gltf(&bytes[..length], None).is_err() || length + 4 > bytes.len(),
@@ -135,7 +182,15 @@ fn mutate(doc: &Value, replacements: impl Fn(&Value) -> Vec<Value>, f: &mut impl
 
 #[test]
 fn mutated_json() {
-    let builder = rich();
+    mutate_json(rich());
+}
+
+#[test]
+fn mutated_json_of_a_skeleton() {
+    mutate_json(bent());
+}
+
+fn mutate_json(builder: Builder) {
     let mut doc = builder.document();
     // The binary chunk version, so that the buffer URI is not mutated away.
     doc["buffers"][0]

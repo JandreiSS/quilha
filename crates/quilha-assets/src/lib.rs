@@ -5,19 +5,23 @@
 //! never a panic or an unbounded allocation.
 
 mod accessor;
+mod animation;
 mod error;
 mod fingerprint;
 mod gltf_import;
 mod material;
 mod mesh;
 mod scene;
+mod skin;
 mod source;
 
 use std::path::Path;
 
+pub use animation::{Channel, Clip, Values};
 pub use error::AssetError;
-pub use glam::{Mat4, Vec2, Vec3, Vec4};
+pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 pub use image::RgbaImage;
+pub use skin::{Influence, Node, Placement, Skin};
 
 /// Loads a `.gltf` or `.glb` file and the files it refers to.
 pub fn load_gltf(path: &Path) -> Result<Model, AssetError> {
@@ -46,24 +50,45 @@ pub struct Model {
     pub materials: Vec<Material>,
     pub textures: Vec<Texture>,
     pub images: Vec<RgbaImage>,
+    /// The joints of the skins and what they are attached to, parents first.
+    /// Empty without skins.
+    pub nodes: Vec<Node>,
+    pub skins: Vec<Skin>,
+    /// How the nodes move. Empty without skins.
+    pub clips: Vec<Clip>,
 }
 
 impl Model {
-    /// Corners of a world-space box around all instances. It can be larger than
-    /// needed around rotated ones.
+    /// Corners of a world-space box around all instances, with skins at rest. It
+    /// can be larger than needed around rotated ones.
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
         // Once per primitive: a tiny file can place a huge one many times.
         let boxes: Vec<_> = self
             .primitives
             .iter()
-            .map(|primitive| bounds(primitive.positions.iter().copied()))
+            .map(|primitive| {
+                if primitive.influences.is_empty() {
+                    vec![bounds(primitive.positions.iter().copied())]
+                } else {
+                    skin::joint_bounds(primitive)
+                }
+            })
             .collect();
+        let worlds = skin::worlds(&self.nodes);
+        let worlds = &worlds;
         bounds(self.instances.iter().flat_map(|instance| {
-            let local = boxes.get(instance.primitive).copied().flatten();
-            local
-                .into_iter()
-                .flat_map(corners)
-                .map(|corner| instance.transform.transform_point3(corner))
+            let skin = instance.skin.map(|skin| &self.skins[skin]);
+            let boxes = boxes[instance.primitive].iter().enumerate();
+            boxes.flat_map(move |(joint, local)| {
+                // A bent vertex is an average of where its joints take it, so
+                // it is inside of the box around their boxes.
+                let matrix = match skin {
+                    Some(skin) => skin.joint(joint, worlds),
+                    None => instance.transform,
+                };
+                let corners = local.iter().copied().flat_map(corners);
+                corners.map(move |corner| matrix.transform_point3(corner))
+            })
         }))
     }
 }
@@ -99,16 +124,21 @@ pub struct Instance {
     pub material: usize,
     /// World transform. A negative determinant (mirrored scale) flips the
     /// winding on screen; the primitive's indices are left as in the file.
+    /// The identity with a skin, which places the mesh by itself.
     pub transform: Mat4,
+    /// Index to [`Model::skins`]. Set exactly when the primitive has influences.
+    pub skin: Option<usize>,
 }
 
-/// An indexed triangle list, counterclockwise. The three vertex arrays have the
-/// same length and none of the arrays is empty.
+/// An indexed triangle list, counterclockwise. The vertex arrays have the same
+/// length and none of the arrays is empty, except for the influences.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Primitive {
     pub positions: Vec<Vec3>,
     pub normals: Vec<Vec3>,
     pub uvs: Vec<Vec2>,
+    /// What bends each vertex. Empty in a rigid primitive.
+    pub influences: Vec<Influence>,
     pub indices: Vec<u32>,
 }
 
