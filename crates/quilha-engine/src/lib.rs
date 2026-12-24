@@ -20,9 +20,11 @@ mod script;
 mod window;
 
 pub use app::App;
+pub use audio::{Audio, Play, Sound, SoundData, Voice};
 pub use bake::bake;
 pub use camera::FlyCamera;
 pub use capture::{CaptureOptions, capture};
+pub use character::Eye;
 pub use error::EngineError;
 pub use input::{Input, Key};
 pub use model::upload_model;
