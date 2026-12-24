@@ -9,7 +9,15 @@ cargo run                                   abre a demo básica
 cargo run -- run triangle                   abre outra cena
 cargo run -- shot demo --out out/demo.png   desenha sem janela e salva a imagem
 cargo run -- info                           mostra a GPU em uso
+
+cargo run -- run cena.ron                   abre um arquivo de cena (`shot` também aceita)
+cargo run -- check cena.ron                 valida e lista todos os erros
+cargo run -- inspect cena.ron --json        mostra a cena em JSON; sem `--json`, em árvore
+cargo run -- schema                         componentes, campos, limites e descrições em JSON
+cargo run -- apply comandos.ron             executa uma lista de comandos
 ```
+
+Dados saem em stdout; log e erros, em stderr. Erro termina com código diferente de 0.
 
 Demo: WASD move, Q e E descem e sobem, Shift acelera, botão direito do mouse olha, Esc fecha.
 
@@ -34,12 +42,62 @@ QUILHA_REQUIRE_GPU=1 cargo test --workspace
 ```text
 quilha-core    log e tempo
 quilha-render  GPU, malhas, shaders e cena a desenhar; não conhece janela, entrada nem jogo
-quilha-engine  trait App, janela, entrada, câmera livre e captura sem janela
+quilha-engine  trait App, janela, entrada, câmera livre, captura sem janela e cenas
 quilha-cli     comando `quilha`
 demos/basic   ambiente inicial e exemplo de uso
 ```
 
 Um `App` tem `update` (entrada e tempo) e `view` (o que desenhar). `run` o executa em uma janela e `capture`, sem janela, com passo fixo. O mesmo `Renderer` atende aos dois.
+
+## Cenas
+
+O código fica em `quilha-engine/src/scene`. Exemplo completo: `demos/basic/scenes/demo.ron`. Um trecho:
+
+```ron
+(
+    version: 1,
+    entities: [
+        (
+            id: "lamp",
+            name: "Lamp",
+            parent: "table",
+            components: [
+                Transform(position: (0.0, 1.0, 0.0)),
+                Shape(Sphere),
+            ],
+        ),
+    ],
+)
+```
+
+- `id` é único, legível (`a-z`, `0-9` e `-`) e nunca muda. `parent` e os comandos usam o `id`; renomear altera só `name`.
+- Rotação em graus: X inclina, Y gira, Z rola. A câmera inclina de -90 a 90 e não rola. Há no máximo uma `Camera`, um `Sun` e um `Sky` por cena; o que faltar usa o padrão do renderer.
+- Campo omitido assume o padrão. Ao salvar, todos os campos são escritos em ordem fixa e **os comentários se perdem**.
+
+Fluxo: `texto ↔ Document → spawn → World → extract → render::Scene`.
+
+- `Document` é a cena editada. Só muda por `Document::apply` e `apply_all`, com `Command`. Falha não altera nada.
+- `World` (`bevy_ecs`) é a cena em execução. O jogo o altera à vontade, sem afetar o `Document`.
+- `world.rs` é o único lugar que converte o ECS para o renderer.
+
+Lista de comandos, para `apply`:
+
+```ron
+[
+    Load(path: "demos/basic/scenes/demo.ron"),
+    Create(name: "Lamp", parent: "spheres", components: [Shape(Sphere)]),
+    SetComponent(entity: "lamp", component: Material(color: (0.9, 0.1, 0.1))),
+    Save(path: "out/lamp.ron"),
+]
+```
+
+Os outros são `Delete` (com os filhos), `Rename`, `Reparent`, `RemoveComponent`, `Undo` e `Redo`.
+
+- A lista vale por inteiro: um erro desfaz tudo. Por isso `Save` só pode ser o último.
+- `SetComponent` troca o componente inteiro: campo omitido volta ao padrão.
+- `Load` apaga o histórico e recusa descartar mudanças não salvas sem `discard_changes: true`.
+
+Componente novo: uma struct em `component.rs`, com `///` em cada campo (vira a descrição do esquema) e limite em `#[reflect(@min..=max)]` (vale para o esquema e a validação). Depois, o nome em `components!` e o uso em `extract`.
 
 ## Convenções
 
