@@ -9,6 +9,7 @@ mod material;
 mod mesh;
 mod offscreen;
 mod pipelines;
+mod profiler;
 mod renderer;
 mod scene;
 mod shaders;
@@ -23,6 +24,7 @@ pub use image::RgbaImage;
 pub use material::MaterialData;
 pub use mesh::{MeshData, Vertex};
 pub use offscreen::OffscreenTarget;
+pub use profiler::{FrameTimings, PassTiming};
 pub use renderer::Renderer;
 pub use scene::{
     Camera, Light, LightKind, Material, MeshInstance, Object, Projection, Scene, Shape, Sky, Sun,

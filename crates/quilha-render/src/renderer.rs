@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use glam::Vec4;
 use image::{Rgba, RgbaImage};
@@ -8,12 +9,13 @@ use crate::handle::RendererId;
 use crate::material::Material;
 use crate::mesh::Mesh;
 use crate::pipelines::{DEPTH_FORMAT, Faces, HDR_FORMAT, Layouts, Pipelines, SAMPLES};
+use crate::profiler::Profiler;
 use crate::shaders::{ShaderSources, ShaderWatch};
 use crate::texture::{MipmapGenerator, Texture};
 use crate::uniforms::{Globals, Instance, is_mirrored};
 use crate::{
-    ColorSpace, Gpu, MaterialData, MaterialHandle, MeshData, MeshHandle, MeshInstance, RenderError,
-    Sampling, Scene, Shape, TextureData, TextureHandle, View,
+    ColorSpace, FrameTimings, Gpu, MaterialData, MaterialHandle, MeshData, MeshHandle,
+    MeshInstance, RenderError, Sampling, Scene, Shape, TextureData, TextureHandle, View,
 };
 
 const TRIANGLE_BACKGROUND: wgpu::Color = wgpu::Color {
@@ -38,6 +40,7 @@ pub struct Renderer {
     id: RendererId,
     format: wgpu::TextureFormat,
     pool: TexturePool,
+    profiler: Profiler,
     layouts: Layouts,
     pipelines: Pipelines,
     shader_watch: Option<ShaderWatch>,
@@ -116,6 +119,7 @@ impl Renderer {
             id: RendererId::new(),
             format,
             pool: TexturePool::default(),
+            profiler: Profiler::default(),
             pipelines: Pipelines::new(device, format, &layouts, &ShaderSources::EMBEDDED),
             layouts,
             shader_watch: shader_folder.map(ShaderWatch::new),
@@ -221,6 +225,39 @@ impl Renderer {
         size: (u32, u32),
         view: View<'_>,
     ) -> Result<(), RenderError> {
+        self.draw(gpu, target, size, view, None)
+    }
+
+    /// Like [`Renderer::render`], but takes the times of each pass. Returns the
+    /// CPU time, for [`Renderer::timings`].
+    pub(crate) fn render_measured(
+        &mut self,
+        gpu: &Gpu,
+        target: &wgpu::TextureView,
+        size: (u32, u32),
+        view: View<'_>,
+    ) -> Result<Duration, RenderError> {
+        let mut profiler = std::mem::take(&mut self.profiler);
+        let start = Instant::now();
+        let drawn = self.draw(gpu, target, size, view, Some(&mut profiler));
+        let cpu = start.elapsed();
+        self.profiler = profiler;
+        drawn.map(|()| cpu)
+    }
+
+    /// Waits for the last measured frame and returns its times.
+    pub(crate) fn timings(&self, gpu: &Gpu, cpu: Duration) -> Result<FrameTimings, RenderError> {
+        self.profiler.read(gpu, cpu)
+    }
+
+    fn draw(
+        &mut self,
+        gpu: &Gpu,
+        target: &wgpu::TextureView,
+        size: (u32, u32),
+        view: View<'_>,
+        profiler: Option<&mut Profiler>,
+    ) -> Result<(), RenderError> {
         self.reload_shaders(gpu);
         if let View::Scene(scene) = view {
             self.upload(gpu, scene, size.0 as f32 / size.1 as f32);
@@ -230,7 +267,7 @@ impl Renderer {
         let mut pool = std::mem::take(&mut self.pool);
         let recorded =
             self.passes(gpu, target, size, view)
-                .execute(&gpu.device, &mut pool, &mut encoder);
+                .execute(gpu, &mut pool, profiler, &mut encoder);
         self.pool = pool;
         recorded.map_err(|error: GraphError| RenderError::Passes(error.to_string()))?;
         gpu.queue.submit([encoder.finish()]);
@@ -722,6 +759,60 @@ mod tests {
             (renderer.draws.len(), renderer.instances.capacity),
             (100, 100)
         );
+    }
+
+    /// The names must not depend on what the GPU can measure.
+    #[test]
+    fn frames_are_measured_with_and_without_timestamps() {
+        let Some(gpu) = open_gpu() else { return };
+        let limited = Gpu::headless_with(wgpu::Features::empty()).unwrap();
+        let scene = Scene {
+            objects: vec![Object {
+                shape: Shape::Sphere,
+                transform: Mat4::IDENTITY,
+                material: Default::default(),
+            }],
+            ..Default::default()
+        };
+        for (gpu, can_measure) in [
+            (
+                &gpu,
+                gpu.adapter
+                    .features()
+                    .contains(wgpu::Features::TIMESTAMP_QUERY),
+            ),
+            (&limited, false),
+        ] {
+            let mut renderer = Renderer::with_shader_folder(gpu, OffscreenTarget::FORMAT, None);
+            let target = OffscreenTarget::new(gpu, 512, 512).unwrap();
+            let picture = |renderer: &mut Renderer| {
+                target.capture(gpu, renderer, View::Scene(&scene)).unwrap()
+            };
+            let expected = picture(&mut renderer);
+            assert!(!renderer.profiler.is_ready(), "only made when measuring");
+
+            // The number of passes changes from one frame to the next.
+            for (view, names) in [
+                (View::Triangle, &["triangle"][..]),
+                (View::Scene(&scene), &["scene", "tonemap"]),
+                (View::Scene(&scene), &["scene", "tonemap"]),
+                (View::Triangle, &["triangle"]),
+            ] {
+                let frame = target.profile(gpu, &mut renderer, view).unwrap();
+                let found: Vec<_> = frame.passes.iter().map(|pass| pass.name).collect();
+                assert_eq!(found, names);
+                let cpu: Duration = frame.passes.iter().map(|pass| pass.cpu).sum();
+                assert!(!cpu.is_zero() && cpu <= frame.cpu, "{frame:?}");
+                assert_eq!(frame.gpu.is_some(), can_measure);
+                let gpu: Option<Duration> = frame.passes.iter().map(|pass| pass.gpu).sum();
+                assert_eq!(gpu.is_some(), can_measure);
+                if let Some((passes, total)) = gpu.zip(frame.gpu) {
+                    assert!(!passes.is_zero() && passes <= total, "{frame:?}");
+                    assert!(total < Duration::from_secs(1), "{frame:?}");
+                }
+            }
+            assert!(picture(&mut renderer) == expected);
+        }
     }
 
     /// The scene shader does not read these maps yet, but M4 will.

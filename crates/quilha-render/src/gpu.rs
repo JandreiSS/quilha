@@ -3,6 +3,9 @@ use std::sync::{Arc, OnceLock};
 
 use crate::{RenderError, WindowSurface};
 
+/// Used when the GPU has them; nothing may depend on them.
+const OPTIONAL_FEATURES: wgpu::Features = wgpu::Features::TIMESTAMP_QUERY;
+
 /// An open GPU, with or without a window.
 pub struct Gpu {
     pub(crate) instance: wgpu::Instance,
@@ -55,13 +58,17 @@ fn backend_choice() -> Option<String> {
 impl Gpu {
     /// Opens the GPU without a window, for captures and tests.
     pub fn headless() -> Result<Self, RenderError> {
+        Self::headless_with(OPTIONAL_FEATURES)
+    }
+
+    pub(crate) fn headless_with(optional: wgpu::Features) -> Result<Self, RenderError> {
         let candidates = backend_candidates(backend_choice().as_deref())?;
         for &backends in &candidates {
             let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
             desc.backends = backends;
             let instance = wgpu::Instance::new(desc);
             if let Some(adapter) = request_adapter(&instance, None) {
-                return Self::open(instance, adapter);
+                return Self::open(instance, adapter, optional);
             }
         }
         Err(no_adapter(&candidates))
@@ -93,7 +100,7 @@ impl Gpu {
                 }
             };
             if let Some(adapter) = request_adapter(&instance, Some(&surface)) {
-                let gpu = Self::open(instance, adapter)?;
+                let gpu = Self::open(instance, adapter, OPTIONAL_FEATURES)?;
                 let surface = WindowSurface::new(&gpu, surface, window, size)?;
                 return Ok((gpu, surface));
             }
@@ -104,7 +111,11 @@ impl Gpu {
         })
     }
 
-    fn open(instance: wgpu::Instance, adapter: wgpu::Adapter) -> Result<Self, RenderError> {
+    fn open(
+        instance: wgpu::Instance,
+        adapter: wgpu::Adapter,
+        optional: wgpu::Features,
+    ) -> Result<Self, RenderError> {
         // The defaults suit old phones: 8K textures and 128 MiB per binding.
         let available = adapter.limits();
         let required_limits = wgpu::Limits {
@@ -116,6 +127,7 @@ impl Gpu {
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("quilha"),
+                required_features: adapter.features() & optional,
                 required_limits,
                 ..Default::default()
             }))?;
@@ -164,6 +176,37 @@ impl Gpu {
             Some(error) => Err(self.frame_error(&error.to_string())),
             None => Ok(value),
         }
+    }
+
+    /// Waits until the GPU finishes everything submitted to it.
+    pub(crate) fn wait(&self) -> Result<(), RenderError> {
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map(|_| ())
+            .map_err(|error| RenderError::Readback(error.to_string()))
+    }
+
+    /// Waits for the GPU and gives `read` the contents of a buffer made with
+    /// `MAP_READ`.
+    pub(crate) fn read_buffer<T>(
+        &self,
+        buffer: &wgpu::Buffer,
+        read: impl FnOnce(&[u8]) -> T,
+    ) -> Result<T, RenderError> {
+        let failed = |error: &dyn fmt::Display| RenderError::Readback(error.to_string());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+            // The receiver only disappears if this function already failed.
+            let _ = sender.send(result);
+        });
+        self.wait()?;
+        receiver
+            .recv()
+            .map_err(|e| failed(&e))?
+            .map_err(|e| failed(&e))?;
+        let value = read(&buffer.get_mapped_range(..).map_err(|e| failed(&e))?);
+        buffer.unmap();
+        Ok(value)
     }
 
     pub fn info(&self) -> GpuInfo {

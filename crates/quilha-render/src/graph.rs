@@ -5,8 +5,11 @@
 //! is used, so adding a pass never means revisiting the others.
 
 use std::fmt;
+use std::time::Instant;
 
+use crate::Gpu;
 use crate::offscreen::extent;
+use crate::profiler::Profiler;
 
 /// A texture of one [`Graph`]. Means nothing in another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,11 +209,12 @@ impl<'f> Graph<'f> {
         }
     }
 
-    /// Records every pass in `encoder`.
+    /// Records every pass in `encoder`, measuring them if there is a `profiler`.
     pub fn execute(
         self,
-        device: &wgpu::Device,
+        gpu: &Gpu,
         pool: &mut TexturePool,
+        mut profiler: Option<&mut Profiler>,
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<(), GraphError> {
         let plan = self.plan()?;
@@ -219,13 +223,19 @@ impl<'f> Graph<'f> {
             .iter()
             .enumerate()
             .map(|(index, texture)| match texture {
-                Texture::Temporary(spec) => pool.take(device, *spec, self.usage(TextureId(index))),
+                Texture::Temporary(spec) => {
+                    pool.take(&gpu.device, *spec, self.usage(TextureId(index)))
+                }
                 Texture::Imported(_, view) => (*view).clone(),
             });
         let views = Views(views.collect());
         pool.end_frame();
 
+        if let Some(profiler) = &mut profiler {
+            profiler.begin(&gpu.device, self.passes.len());
+        }
         for ((pass, draw), ops) in self.passes.into_iter().zip(plan) {
+            let start = profiler.as_ref().map(|_| Instant::now());
             let color =
                 pass.color
                     .zip(ops.color)
@@ -246,9 +256,17 @@ impl<'f> Graph<'f> {
                 label: Some(pass.label),
                 color_attachments: color.map(Some).as_slice(),
                 depth_stencil_attachment: depth,
+                timestamp_writes: profiler.as_ref().and_then(|profiler| profiler.next_pass()),
                 ..Default::default()
             });
             draw(&mut recorded, &views);
+            drop(recorded);
+            if let Some((profiler, start)) = profiler.as_mut().zip(start) {
+                profiler.end_pass(pass.label, start);
+            }
+        }
+        if let Some(profiler) = profiler {
+            profiler.finish(encoder);
         }
         Ok(())
     }

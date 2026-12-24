@@ -1,6 +1,6 @@
 use image::RgbaImage;
 
-use crate::{Gpu, RenderError, Renderer, View};
+use crate::{FrameTimings, Gpu, RenderError, Renderer, View};
 
 /// A texture that takes the place of the window and can be read as an image.
 pub struct OffscreenTarget {
@@ -45,6 +45,22 @@ impl OffscreenTarget {
         self.read(gpu, &buffer)
     }
 
+    /// Draws one frame without reading the image, waits for the GPU and returns
+    /// how long each part took.
+    pub fn profile(
+        &self,
+        gpu: &Gpu,
+        renderer: &mut Renderer,
+        view: View<'_>,
+    ) -> Result<FrameTimings, RenderError> {
+        let size = (self.texture.width(), self.texture.height());
+        let cpu = gpu.checked(|| {
+            let target = self.texture.create_view(&Default::default());
+            renderer.render_measured(gpu, &target, size, view)
+        })??;
+        renderer.timings(gpu, cpu)
+    }
+
     /// GPU copies need rows aligned to 256 bytes.
     fn padded_row(&self) -> u32 {
         (self.texture.width() * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
@@ -76,27 +92,14 @@ impl OffscreenTarget {
     }
 
     fn read(&self, gpu: &Gpu, buffer: &wgpu::Buffer) -> Result<RgbaImage, RenderError> {
-        let failed = |error: &dyn std::fmt::Display| RenderError::Readback(error.to_string());
-        let (sender, receiver) = std::sync::mpsc::channel();
-        buffer.map_async(wgpu::MapMode::Read, .., move |result| {
-            // The receiver only disappears if this function already failed.
-            let _ = sender.send(result);
-        });
-        gpu.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| failed(&e))?;
-        receiver
-            .recv()
-            .map_err(|e| failed(&e))?
-            .map_err(|e| failed(&e))?;
-
-        let mapped = buffer.get_mapped_range(..).map_err(|e| failed(&e))?;
         let (width, height) = (self.texture.width(), self.texture.height());
-        let pixels: Vec<u8> = mapped
-            .chunks_exact(self.padded_row() as usize)
-            .flat_map(|row| &row[..width as usize * 4])
-            .copied()
-            .collect();
+        let pixels: Vec<u8> = gpu.read_buffer(buffer, |bytes| {
+            bytes
+                .chunks_exact(self.padded_row() as usize)
+                .flat_map(|row| &row[..width as usize * 4])
+                .copied()
+                .collect()
+        })?;
         RgbaImage::from_raw(width, height, pixels)
             .ok_or_else(|| RenderError::Readback("unexpected image size".into()))
     }
