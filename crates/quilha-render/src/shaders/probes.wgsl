@@ -1,0 +1,103 @@
+// Turns what a probe sees to its six sides into what `baked.wgsl` reads.
+
+// These must match `light.rs`.
+const IRRADIANCE_TILE: i32 = 8;
+const DISTANCE_TILE: i32 = 16;
+// How narrow the look of each distance is. From Majercik et al. 2019.
+const DISTANCE_FOCUS: f32 = 50.0;
+// A probe that sees more of the back of things than this is inside of one.
+const MOST_BACKS: f32 = 0.25;
+
+struct Task {
+    // Meters where the pictures start.
+    near: f32,
+    // The longest distance to keep.
+    reach: f32,
+}
+
+@group(0) @binding(0) var<uniform> task: Task;
+// The faces of a cube map.
+@group(0) @binding(1) var colors: texture_2d_array<f32>;
+@group(0) @binding(2) var depths: texture_depth_2d_array;
+
+// Towards a place on a face, from -1 to 1 to the right and down. Not of length 1.
+fn cube_direction(face: u32, place: vec2f) -> vec3f {
+    switch face {
+        case 0u: { return vec3f(1.0, -place.y, -place.x); }
+        case 1u: { return vec3f(-1.0, -place.y, place.x); }
+        case 2u: { return vec3f(place.x, 1.0, place.y); }
+        case 3u: { return vec3f(place.x, -1.0, -place.y); }
+        case 4u: { return vec3f(place.x, -place.y, 1.0); }
+        default: { return vec3f(-place.x, -place.y, -1.0); }
+    }
+}
+
+// The direction of a pixel in the square of a probe. The border repeats what is
+// across the edge, for the linear filter.
+fn square_direction(position: vec2f, tile: i32) -> vec3f {
+    let inner = tile - 2;
+    var cell = vec2i(position) % tile - 1;
+    if cell.x < 0 || cell.x >= inner {
+        cell = vec2i(clamp(cell.x, 0, inner - 1), inner - 1 - cell.y);
+    }
+    if cell.y < 0 || cell.y >= inner {
+        cell = vec2i(inner - 1 - cell.x, clamp(cell.y, 0, inner - 1));
+    }
+    return unpack_direction((vec2f(cell) + 0.5) / f32(inner) * 2.0 - 1.0);
+}
+
+@fragment
+fn fs_irradiance(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let normal = square_direction(position.xy, IRRADIANCE_TILE);
+    let side = textureDimensions(colors).x;
+    var light = vec3f(0.0);
+    var total = 0.0;
+    var fronts = 0.0;
+    var all = 0.0;
+    for (var face = 0u; face < 6u; face++) {
+        for (var y = 0u; y < side; y++) {
+            for (var x = 0u; x < side; x++) {
+                let direction = cube_direction(face, (vec2f(vec2u(x, y)) + 0.5) / f32(side) * 2.0 - 1.0);
+                let color = textureLoad(colors, vec2u(x, y), face, 0);
+                // Pixels far from the center of a face are seen smaller.
+                let closeness = inverseSqrt(dot(direction, direction));
+                let size = closeness * closeness * closeness;
+                let weight = size * max(dot(direction, normal) * closeness, 0.0);
+                light += color.rgb * weight;
+                total += weight;
+                fronts += size * color.a;
+                all += size;
+            }
+        }
+    }
+    if fronts < all * (1.0 - MOST_BACKS) {
+        return vec4f(0.0);
+    }
+    return vec4f(min(light / total, vec3f(65000.0)), 1.0);
+}
+
+@fragment
+fn fs_distances(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let center = square_direction(position.xy, DISTANCE_TILE);
+    let side = textureDimensions(depths).x;
+    var sum = vec2f(0.0);
+    var total = 0.0;
+    for (var face = 0u; face < 6u; face++) {
+        for (var y = 0u; y < side; y++) {
+            for (var x = 0u; x < side; x++) {
+                let direction = cube_direction(face, (vec2f(vec2u(x, y)) + 0.5) / f32(side) * 2.0 - 1.0);
+                let closeness = inverseSqrt(dot(direction, direction));
+                let along = dot(direction, center) * closeness;
+                if along <= 0.8 {
+                    continue;
+                }
+                let ahead = task.near / max(textureLoad(depths, vec2u(x, y), face, 0), 1e-9);
+                let distance = min(ahead / closeness, task.reach);
+                let weight = closeness * closeness * closeness * pow(along, DISTANCE_FOCUS);
+                sum += vec2f(distance, distance * distance) * weight;
+                total += weight;
+            }
+        }
+    }
+    return vec4f(sum / total, 0.0, 1.0);
+}

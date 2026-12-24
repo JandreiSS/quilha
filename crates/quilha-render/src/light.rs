@@ -4,6 +4,7 @@
 use glam::{Mat4, Vec3};
 
 use crate::RenderError;
+use crate::baked::{Grid, box_size};
 
 /// Where to work out the light of a scene.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -13,6 +14,32 @@ pub struct BakeSettings {
     pub probes: Vec<ReflectionProbe>,
 }
 
+impl BakeSettings {
+    /// Checks everything and tells where to put the probes of the volume.
+    pub(crate) fn grid(&self) -> Result<Option<Grid>, RenderError> {
+        let checked = || {
+            if self.volume.is_none() && self.probes.is_empty() {
+                return Err("there is no light volume or reflection probe. Add one".into());
+            }
+            if self.probes.len() > BakedLight::MAX_REFLECTION_PROBES {
+                return Err(format!(
+                    "there are {} reflection probes. Remove some: the limit is {}",
+                    self.probes.len(),
+                    BakedLight::MAX_REFLECTION_PROBES
+                ));
+            }
+            for probe in &self.probes {
+                check_box("a reflection probe", probe.transform)?;
+                if !probe.position.is_finite() {
+                    return Err("the position of a reflection probe is not finite".into());
+                }
+            }
+            self.volume.as_ref().map(LightVolume::grid).transpose()
+        };
+        checked().map_err(RenderError::InvalidBake)
+    }
+}
+
 /// A box whose inside is lit by a grid of probes, instead of by the sky.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LightVolume {
@@ -20,6 +47,40 @@ pub struct LightVolume {
     pub transform: Mat4,
     /// Meters between probes, at most.
     pub spacing: f32,
+}
+
+impl LightVolume {
+    fn grid(&self) -> Result<Grid, String> {
+        check_box("the light volume", self.transform)?;
+        if !(self.spacing.is_finite() && self.spacing > 0.0) {
+            return Err(format!(
+                "the light volume has {} meters between probes. Use more than 0",
+                self.spacing
+            ));
+        }
+        let size = box_size(self.transform).to_array().map(f64::from);
+        let max = f64::from(BakedLight::MAX_VOLUME_PROBES);
+        // Not one more probe because of rounding.
+        let counts = |spacing: f64| size.map(|side| (side / spacing - 1e-4).ceil().max(1.0));
+        let probes = |spacing| counts(spacing).iter().product::<f64>();
+        let spacing = f64::from(self.spacing);
+        if probes(spacing) > max {
+            let mut enough = spacing;
+            while probes(enough) > max {
+                enough *= 1.01;
+            }
+            return Err(format!(
+                "the light volume needs {} probes, more than {max}. Make it smaller or use a \
+                 spacing of {:.2} meters",
+                probes(spacing),
+                (enough * 100.0).ceil() / 100.0
+            ));
+        }
+        Ok(Grid {
+            transform: self.transform,
+            counts: counts(spacing).map(|count| count as u32),
+        })
+    }
 }
 
 /// A box whose inside reflects a picture taken from a point.
@@ -45,7 +106,8 @@ pub struct BakedVolume {
     /// Probes along each axis.
     pub counts: [u32; 3],
     /// Half floats, RGBA: a square of [`BakedLight::IRRADIANCE_TILE`] texels per
-    /// probe. An alpha of 0 marks a probe inside a wall.
+    /// probe. An alpha of 0 marks a probe inside a wall, which has the light
+    /// around it.
     pub irradiance: Vec<u16>,
     /// Half floats, RG: the mean distance to what surrounds the probe and the
     /// mean of its square, in a square of [`BakedLight::DISTANCE_TILE`] texels.

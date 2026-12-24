@@ -10,6 +10,8 @@ const REFLECTION_LODS: f32 = 5.0;
 // or it would find itself in the way of the light.
 const OFF_SURFACE: f32 = 0.2;
 const TOWARDS_CAMERA: f32 = 0.1;
+// How much the probes inside of walls count. Less would show where they begin.
+const INSIDE_WALL: f32 = 0.1;
 // Boxes end little by little: the volume in a part of the distance between
 // probes, and the reflections in meters.
 const VOLUME_EDGE: f32 = 0.1;
@@ -38,7 +40,7 @@ struct Baked {
 }
 
 // Light divided by pi, by the direction a surface faces. a: 0 if the probe is
-// inside a wall
+// inside a wall, with the light around it
 @group(0) @binding(10) var probe_irradiance: texture_2d<f32>;
 // Mean distance to what is in a direction, and the mean of its square.
 @group(0) @binding(11) var probe_distances: texture_2d<f32>;
@@ -143,7 +145,7 @@ fn volume_light(
         weight *= min(weight * weight * 25.0, 1.0);
 
         let irradiance = read_probe(probe_irradiance, IRRADIANCE_TILE, probe, normal);
-        weight *= share * irradiance.a;
+        weight = share * mix(INSIDE_WALL, weight, irradiance.a);
         light.normal += irradiance.rgb * weight;
         if is_mirrored {
             light.mirrored += read_probe(probe_irradiance, IRRADIANCE_TILE, probe, mirrored).rgb * weight;

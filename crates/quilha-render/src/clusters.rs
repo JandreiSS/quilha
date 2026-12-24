@@ -145,6 +145,26 @@ pub(crate) fn assign(camera: &Camera, aspect: f32, lights: &[Light]) -> Clusters
     clusters
 }
 
+/// Every cluster with the first `lights`, for pictures taken from many places.
+pub(crate) fn everywhere(lights: &[Light]) -> Clusters {
+    let mut valid = lights
+        .iter()
+        .enumerate()
+        .filter(|(_, light)| is_valid(light));
+    let lights: Vec<_> = valid.by_ref().take(MAX_LIGHTS).map(|(i, _)| i).collect();
+    let mut mask = Mask::default();
+    for bit in 0..lights.len() {
+        mask[bit / 32] |= 1 << (bit % 32);
+    }
+    Clusters {
+        masks: vec![mask; CLUSTERS],
+        depth_scale: 0.0,
+        depth_offset: 0.0,
+        lights,
+        overflow: valid.next().is_some(),
+    }
+}
+
 fn is_valid(light: &Light) -> bool {
     let kind = match light.kind {
         LightKind::Point => true,

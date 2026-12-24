@@ -1,3 +1,5 @@
+mod bake;
+
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -7,9 +9,9 @@ use image::{Rgba, RgbaImage};
 use crate::baked::Baked;
 use crate::bloom;
 use crate::bounds::{Aabb, visible};
-use crate::clusters::{self, CLUSTERS, MAX_LIGHTS, Mask};
+use crate::clusters::{self, CLUSTERS, Clusters, MAX_LIGHTS, Mask};
 use crate::environment::Environment;
-use crate::graph::{ColorOutput, Graph, GraphError, PassSpec, TexturePool, TextureSpec};
+use crate::graph::{ColorOutput, Graph, GraphError, PassSpec, TextureId, TexturePool, TextureSpec};
 use crate::handle::RendererId;
 use crate::material::Material;
 use crate::mesh::Mesh;
@@ -27,9 +29,9 @@ use crate::temporal::{STILL_SAMPLES, Step, Temporal, Viewpoint};
 use crate::texture::{MipmapGenerator, Texture};
 use crate::uniforms::{Globals, GpuLight, Instance, is_mirrored};
 use crate::{
-    BakedLight, ColorSpace, FrameTimings, Gpu, LightHandle, MaterialData, MaterialHandle, MeshData,
-    MeshHandle, MeshInstance, RenderError, Sampling, Scene, Shape, TextureData, TextureHandle,
-    View,
+    BakedLight, ColorSpace, FrameTimings, Gpu, Light, LightHandle, MaterialData, MaterialHandle,
+    MeshData, MeshHandle, MeshInstance, RenderError, Sampling, Scene, Shape, Sky, TextureData,
+    TextureHandle, View,
 };
 
 const TRIANGLE_BACKGROUND: wgpu::Color = wgpu::Color {
@@ -475,39 +477,14 @@ impl Renderer {
                 );
             }
             View::Scene(scene) => {
-                let mut reads = self.environment.passes(
-                    &mut graph,
-                    &self.pipelines,
-                    &self.globals_bind_group,
-                    &scene.sky,
-                );
-                let ShadowMaps { sun, local, .. } = &self.shadow_maps;
-                let mut shadows =
-                    |label, maps: &'f MapArray, first: usize, views: &'f [ShadowView]| {
-                        for (index, (view, layer)) in views.iter().zip(&maps.layers).enumerate() {
-                            let map = graph.import(label, layer);
-                            reads.push(map);
-                            graph.pass(
-                                PassSpec {
-                                    label,
-                                    colors: Vec::new(),
-                                    depth: Some(map),
-                                    reads: Vec::new(),
-                                },
-                                move |pass, _| self.draw_shadows(pass, view, first + index),
-                            );
-                        }
-                    };
                 // Nothing moves between the pictures of a still one, so its
-                // later ones find the shadows ready.
-                if order.is_first {
-                    if let (Some(cascades), Some(sun)) = (&self.cascades, sun) {
-                        shadows("sun shadows", sun, 0, cascades);
-                    }
-                    if let Some(local) = local {
-                        shadows("local shadows", local, CASCADES, &self.local_shadows);
-                    }
-                }
+                // later ones find the light ready.
+                let mut reads = if order.is_first {
+                    self.light_passes(&mut graph, &scene.sky)
+                } else {
+                    Vec::new()
+                };
+                let in_view = |draw: &Draw| draw.in_view;
                 let [depth, normals, motion, hdr] = [
                     ("depth", DEPTH_FORMAT),
                     ("normals", NORMAL_FORMAT),
@@ -529,10 +506,11 @@ impl Renderer {
                         depth: Some(depth),
                         reads: Vec::new(),
                     },
-                    |pass, _| {
+                    move |pass, _| {
                         let pipelines = &self.pipelines;
                         let mesh = |faces| pipelines.mesh_prepass(faces);
-                        self.draw_scene(pass, mesh, &pipelines.sky_prepass);
+                        pass.set_bind_group(0, &self.instances.bind_group, &[]);
+                        self.draw_scene(pass, in_view, mesh, &pipelines.sky_prepass);
                     },
                 );
                 let screen = Screen {
@@ -563,8 +541,10 @@ impl Renderer {
                                 resource: wgpu::BindingResource::TextureView(occlusion),
                             }],
                         });
+                        pass.set_bind_group(0, &self.instances.bind_group, &[]);
                         pass.set_bind_group(2, &found, &[]);
-                        self.draw_scene(pass, |faces| pipelines.mesh(faces), &pipelines.sky);
+                        let mesh = |faces| pipelines.mesh(faces);
+                        self.draw_scene(pass, in_view, mesh, &pipelines.sky);
                     },
                 );
                 let [history, joined] = self.temporal.textures();
@@ -589,10 +569,62 @@ impl Renderer {
         graph
     }
 
+    /// Adds the passes that find what the sky and the lights give, before any
+    /// surface receives it, and returns what they write.
+    fn light_passes<'f>(&'f self, graph: &mut Graph<'f>, sky: &Sky) -> Vec<TextureId> {
+        let globals = &self.globals_bind_group;
+        let mut written = self
+            .environment
+            .passes(graph, &self.pipelines, globals, sky);
+        let mut shadows = |label, maps: &'f MapArray, first: usize, views: &'f [ShadowView]| {
+            for (index, (view, layer)) in views.iter().zip(&maps.layers).enumerate() {
+                let map = graph.import(label, layer);
+                written.push(map);
+                let spec = PassSpec {
+                    label,
+                    colors: Vec::new(),
+                    depth: Some(map),
+                    reads: Vec::new(),
+                };
+                graph.pass(spec, move |pass, _| {
+                    self.draw_shadows(pass, view, first + index);
+                });
+            }
+        };
+        let ShadowMaps { sun, local, .. } = &self.shadow_maps;
+        if let (Some(cascades), Some(sun)) = (&self.cascades, sun) {
+            shadows("sun shadows", sun, 0, cascades);
+        }
+        if let Some(local) = local {
+            shadows("local shadows", local, CASCADES, &self.local_shadows);
+        }
+        written
+    }
+
     /// Sends everything about the scene but the globals, which it returns.
     fn upload(&mut self, gpu: &Gpu, scene: &Scene, viewpoint: &Viewpoint) -> Globals {
         let aspect = viewpoint.size.0 as f32 / viewpoint.size.1 as f32;
         let clusters = clusters::assign(&scene.camera, aspect, &scene.lights);
+        self.upload_lamps(gpu, &scene.lights, &clusters);
+        let (instances, casters) = self.list_draws(scene);
+        for draw in &mut self.draws {
+            let bounds = self.meshes[draw.mesh].bounds;
+            draw.in_view = visible(&(viewpoint.view_projection * draw.transform), &bounds);
+        }
+        self.cascades = cascades(&scene.camera, aspect, &scene.sun, &casters);
+        let baked = self.baked_index(scene.light);
+        self.upload_draws(gpu, &instances, baked);
+        Globals::new(
+            scene,
+            viewpoint,
+            &clusters,
+            self.cascades.as_ref(),
+            &self.local_shadows,
+        )
+    }
+
+    /// Sends the lamps of the clusters and chooses which have shadows.
+    fn upload_lamps(&mut self, gpu: &Gpu, all: &[Light], clusters: &Clusters) {
         if clusters.overflow && !self.excess_lights_reported {
             self.excess_lights_reported = true;
             tracing::error!(
@@ -603,7 +635,7 @@ impl Renderer {
         self.local_shadows.clear();
         let mut lights = Vec::with_capacity(clusters.lights.len());
         let mut without_shadows = 0;
-        for light in clusters.lights.iter().map(|&index| &scene.lights[index]) {
+        for light in clusters.lights.iter().map(|&index| &all[index]) {
             let mut shadow = None;
             if light.shadows {
                 let views = local_views(light);
@@ -628,6 +660,11 @@ impl Renderer {
         let write = |buffer, data| gpu.queue.write_buffer(buffer, 0, data);
         write(&self.lights.lights, bytemuck::cast_slice(&lights));
         write(&self.lights.masks, bytemuck::cast_slice(&clusters.masks));
+    }
+
+    /// Fills [`Renderer::draws`] with what the scene has. Returns what to send
+    /// about each, and the box around all of it.
+    fn list_draws(&mut self, scene: &Scene) -> (Vec<Instance>, Aabb) {
         let mut instances = Vec::with_capacity(scene.objects.len() + scene.meshes.len());
         self.draws.clear();
         for object in &scene.objects {
@@ -671,15 +708,18 @@ impl Renderer {
             self.draws.truncate(self.max_instances);
         }
         let mut casters = Aabb::EMPTY;
-        for draw in &mut self.draws {
-            let bounds = self.meshes[draw.mesh].bounds;
-            draw.in_view = visible(&(viewpoint.view_projection * draw.transform), &bounds);
-            let around = bounds.transformed(&draw.transform);
+        for draw in &self.draws {
+            let around = self.meshes[draw.mesh].bounds.transformed(&draw.transform);
             if around.is_finite() {
                 casters = casters.join(&around);
             }
         }
-        self.cascades = cascades(&scene.camera, aspect, &scene.sun, &casters);
+        (instances, casters)
+    }
+
+    /// Sends what the draws and the shadow maps need, and binds it along with the
+    /// baked light at this position.
+    fn upload_draws(&mut self, gpu: &Gpu, instances: &[Instance], baked: usize) {
         let views = self.cascades.iter().flatten().zip(0..);
         let local_views = self.local_shadows.iter().zip(CASCADES..);
         for (view, index) in views.chain(local_views) {
@@ -689,19 +729,11 @@ impl Renderer {
                 bytemuck::bytes_of(&view.view_projection),
             );
         }
-        let globals = Globals::new(
-            scene,
-            viewpoint,
-            &clusters,
-            self.cascades.as_ref(),
-            &self.local_shadows,
-        );
         let has_new_maps = self.shadow_maps.prepare(
             &gpu.device,
             self.cascades.is_some(),
             !self.local_shadows.is_empty(),
         );
-        let baked = self.baked_index(scene.light);
         let has_new_light = baked != self.baked_in_use;
         self.baked_in_use = baked;
         let needed = instances.len().max(1);
@@ -724,8 +756,7 @@ impl Renderer {
             );
         }
         gpu.queue
-            .write_buffer(&self.instances.buffer, 0, bytemuck::cast_slice(&instances));
-        globals
+            .write_buffer(&self.instances.buffer, 0, bytemuck::cast_slice(instances));
     }
 
     fn baked_index(&mut self, light: Option<LightHandle>) -> usize {
@@ -765,17 +796,17 @@ impl Renderer {
         })
     }
 
-    /// Draws what is in view with one pipeline for each kind of mesh, and the
-    /// sky behind it.
+    /// Draws what is visible with one pipeline for each kind of mesh, and the
+    /// sky behind it. Group 0 must already be set.
     fn draw_scene<'p>(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
+        is_visible: impl Fn(&Draw) -> bool,
         mesh_pipeline: impl Fn(Faces) -> &'p wgpu::RenderPipeline,
         sky_pipeline: &wgpu::RenderPipeline,
     ) {
-        pass.set_bind_group(0, &self.instances.bind_group, &[]);
         for (draw, instance) in self.draws.iter().zip(0..) {
-            if !draw.in_view {
+            if !is_visible(draw) {
                 continue;
             }
             let mesh = &self.meshes[draw.mesh];
@@ -897,16 +928,7 @@ impl InstanceBuffer {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let mut entries = fixed_inputs.to_vec();
-        entries.push(wgpu::BindGroupEntry {
-            binding: 1,
-            resource: buffer.as_entire_binding(),
-        });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("scene"),
-            layout: &layouts.scene,
-            entries: &entries,
-        });
+        let bind_group = bind_scene(device, layouts, fixed_inputs, &buffer);
         let shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("shadow map"),
             layout: &layouts.shadow,
@@ -932,6 +954,34 @@ impl InstanceBuffer {
             capacity,
         }
     }
+
+    /// Like its own bind group, but with other inputs.
+    fn bind(
+        &self,
+        device: &wgpu::Device,
+        layouts: &Layouts,
+        fixed_inputs: &[wgpu::BindGroupEntry<'_>],
+    ) -> wgpu::BindGroup {
+        bind_scene(device, layouts, fixed_inputs, &self.buffer)
+    }
+}
+
+fn bind_scene(
+    device: &wgpu::Device,
+    layouts: &Layouts,
+    fixed_inputs: &[wgpu::BindGroupEntry<'_>],
+    instances: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    let mut entries = fixed_inputs.to_vec();
+    entries.push(wgpu::BindGroupEntry {
+        binding: 1,
+        resource: instances.as_entire_binding(),
+    });
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("scene"),
+        layout: &layouts.scene,
+        entries: &entries,
+    })
 }
 
 #[cfg(test)]
@@ -985,6 +1035,8 @@ mod tests {
                 ("shadow_map.wgsl", SHADOW_MAP),
                 ("prepass.wgsl", PREPASS),
                 ("scene.wgsl", SCENE),
+                ("capture.wgsl", include_str!("shaders/capture.wgsl")),
+                ("probes.wgsl", include_str!("shaders/probes.wgsl")),
                 ("screen.wgsl", include_str!("shaders/screen.wgsl")),
                 ("view.wgsl", include_str!("shaders/view.wgsl")),
                 ("occlusion.wgsl", OCCLUSION),

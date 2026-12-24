@@ -161,8 +161,17 @@ fn reflected_part(open: f32, n_v: f32, roughness: f32) -> f32 {
     return saturate(pow(n_v + open, exp2(-16.0 * roughness - 1.0)) - 1.0 + open);
 }
 
-@fragment
-fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+// What a surface is made of at a pixel.
+struct Paint {
+    color: vec3f,
+    roughness: f32,
+    emissive: vec3f,
+    metallic: f32,
+    normal: vec3f,
+}
+
+// Leaves out the pixels in the holes of the material.
+fn painted(in: Varyings, front: bool) -> Paint {
     let instance = instances[in.instance];
     let base_color = material.base_color * sample(base_color_texture, base_color_sampler, in.uv);
     let surface = sample(metallic_roughness_texture, metallic_roughness_sampler, in.uv);
@@ -177,37 +186,70 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     }
 
     let metallic = instance.options.y * material.metallic * surface.b;
-    let alpha = roughness * roughness;
     var color = instance.color.rgb * base_color.rgb;
     let grid = max(grid_lines(in.world.xz, 1.0, 0.015) * 0.35, grid_lines(in.world.xz, 5.0, 0.04) * 0.7);
     color = mix(color, color * 0.25, grid * instance.options.x);
+    return Paint(color, roughness, emissive, metallic, normal);
+}
 
-    let offset = globals.camera.xyz - in.world * globals.camera.w;
-    let distance = length(offset);
-    let to_camera = offset / distance;
-    let n_v = clamp(dot(normal, to_camera), MIN_N_V, 1.0);
+// What a surface does with light, seen at an angle.
+struct Response {
+    // Reflection seen straight on and at a grazing angle.
+    f0: vec3f,
+    f90: f32,
+    // Gain from light that bounces between microfacets.
+    bounces: vec3f,
+    // Part of an even light that is reflected, and that comes out after going
+    // inside.
+    specular: vec3f,
+    diffuse: vec3f,
+}
 
+fn response(paint: Paint, n_v: f32) -> Response {
     // Reflection seen straight on and at a grazing angle. Anything darker than
     // 2% is not a real material but a way to remove the reflection.
-    let f0 = mix(vec3f(0.04), color, metallic);
+    let f0 = mix(vec3f(0.04), paint.color, paint.metallic);
     let f90 = clamp(dot(f0, vec3f(16.5)), 0.0, 1.0);
-    let reflected = read_table(brdf_table, BRDF_TABLE_SIZE, vec2f(n_v, roughness)).rg;
+    let reflected = read_table(brdf_table, BRDF_TABLE_SIZE, vec2f(n_v, paint.roughness)).rg;
     // Rough surfaces bounce light more than once between their microfacets,
     // which the BRDF alone would lose. From Fdez-Aguera 2019.
     let bounces = 1.0 + f0 * (1.0 / (reflected.x + reflected.y) - 1.0);
     let specular = (f0 * reflected.x + f90 * reflected.y) * bounces;
     // Only what is not reflected gets inside the surface.
-    let diffuse = color * (1.0 - metallic) * max(1.0 - specular, vec3f(0.0));
+    let diffuse = paint.color * (1.0 - paint.metallic) * max(1.0 - specular, vec3f(0.0));
+    return Response(f0, f90, bounces, specular, diffuse);
+}
+
+@fragment
+fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    let paint = painted(in, front);
+    let normal = paint.normal;
+    let roughness = paint.roughness;
+    let offset = globals.camera.xyz - in.world * globals.camera.w;
+    let distance = length(offset);
+    let to_camera = offset / distance;
+    let n_v = clamp(dot(normal, to_camera), MIN_N_V, 1.0);
+    let response = response(paint, n_v);
 
     let mesh_normal = normalize(in.normal);
     let own_normal = select(-mesh_normal, mesh_normal, front);
     let around = light_around(in.world, own_normal, to_camera, normal, roughness);
     let open = open_part(in.position.xy);
-    var lit = emissive
-        + diffuse * around.normal * bounced_part(open, color)
-        + specular * around.mirrored * reflected_part(open, n_v, roughness);
+    var lit = paint.emissive
+        + response.diffuse * around.normal * bounced_part(open, paint.color)
+        + response.specular * around.mirrored * reflected_part(open, n_v, roughness);
 
-    let point = Surface(normal, own_normal, to_camera, n_v, alpha, f0, f90, bounces, diffuse);
+    let point = Surface(
+        normal,
+        own_normal,
+        to_camera,
+        n_v,
+        roughness * roughness,
+        response.f0,
+        response.f90,
+        response.bounces,
+        response.diffuse,
+    );
     let sun = globals.sun_color.rgb * respond(point, globals.to_sun.xyz);
     if any(sun > vec3f(0.0)) {
         lit += sun * sun_shadow(in.world, own_normal);

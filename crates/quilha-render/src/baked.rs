@@ -6,11 +6,12 @@
 use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3, Vec4};
+use glam::{Mat4, UVec3, Vec2, Vec3, Vec4};
 
-use crate::Gpu;
 use crate::light::{BakedLight, BakedProbe, BakedVolume};
+use crate::offscreen::extent;
 use crate::pipelines::HDR_FORMAT;
+use crate::{Gpu, RenderError};
 
 /// This and the sizes of the squares must match `baked.wgsl`.
 const COLUMNS: u32 = 128;
@@ -40,7 +41,7 @@ pub(crate) struct BakedUniform {
 }
 
 impl BakedUniform {
-    fn new(volume: Option<&Grid>, probes: &[BakedProbe]) -> Self {
+    pub fn new(volume: Option<&Grid>, probes: &[BakedProbe]) -> Self {
         let mut uniform = Self::zeroed();
         if let Some(grid) = volume {
             uniform.world_to_volume = grid.transform.inverse();
@@ -77,6 +78,32 @@ pub(crate) struct Grid {
 impl Grid {
     pub fn len(&self) -> u32 {
         self.counts.iter().product()
+    }
+
+    pub fn position(&self, probe: u32) -> Vec3 {
+        let [x, y, z] = self.counts;
+        let cell = UVec3::new(probe % x, probe / x % y, probe / (x * y));
+        let place = (cell.as_vec3() + 0.5) / UVec3::new(x, y, z).as_vec3() - 0.5;
+        self.transform.transform_point3(place)
+    }
+
+    /// The probes right next to one, with the direction towards each.
+    fn around(&self, probe: usize) -> impl Iterator<Item = (usize, Vec3)> {
+        let [x, y, z] = self.counts.map(|count| count as usize);
+        let [right, up, back] = [
+            self.transform.x_axis,
+            self.transform.y_axis,
+            self.transform.z_axis,
+        ]
+        .map(|axis| axis.truncate().normalize_or_zero());
+        [(1, x, right), (x, y, up), (x * y, z, back)]
+            .into_iter()
+            .flat_map(move |(step, count, direction)| {
+                let place = probe / step % count;
+                let before = (place > 0).then(|| (probe - step, -direction));
+                let after = (place + 1 < count).then(|| (probe + step, direction));
+                [before, after].into_iter().flatten()
+            })
     }
 
     /// Meters between probes.
@@ -117,11 +144,8 @@ impl Atlas {
     }
 
     fn size(&self) -> wgpu::Extent3d {
-        wgpu::Extent3d {
-            width: COLUMNS * self.tile,
-            height: self.probes.div_ceil(COLUMNS).max(1) * self.tile,
-            depth_or_array_layers: 1,
-        }
+        let rows = self.probes.div_ceil(COLUMNS).max(1);
+        extent(COLUMNS * self.tile, rows * self.tile)
     }
 
     pub fn create(&self, device: &wgpu::Device, label: &str) -> wgpu::Texture {
@@ -141,17 +165,193 @@ impl Atlas {
         })
     }
 
+    /// The numbers of the texture, square by square.
+    pub fn squares(&self, halves: &[u16]) -> Vec<u16> {
+        self.rows().flat_map(|row| &halves[row]).copied().collect()
+    }
+
     fn upload(&self, gpu: &Gpu, label: &str, squares: &[u16]) -> wgpu::Texture {
         let texture = self.create(&gpu.device, label);
+        self.write(gpu, &texture, squares);
+        texture
+    }
+
+    /// Opposite of [`Self::squares`].
+    pub fn write(&self, gpu: &Gpu, texture: &wgpu::Texture, squares: &[u16]) {
         let size = self.size();
         let mut halves = vec![0; (size.width * size.height * numbers(self.format)) as usize];
         let length = (self.tile * numbers(self.format)) as usize;
         for (row, values) in self.rows().zip(squares.chunks_exact(length)) {
             halves[row].copy_from_slice(values);
         }
-        write_halves(gpu, &texture, 0, 0, size, &halves);
-        texture
+        write_halves(gpu, texture, 0, 0, size, &halves);
     }
+}
+
+/// The numbers of all the layers of a mip.
+pub(crate) fn read_halves(
+    gpu: &Gpu,
+    texture: &wgpu::Texture,
+    mip: u32,
+) -> Result<Vec<u16>, RenderError> {
+    let size = wgpu::Extent3d {
+        width: texture.width() >> mip,
+        height: texture.height() >> mip,
+        depth_or_array_layers: texture.depth_or_array_layers(),
+    };
+    let row = size.width * numbers(texture.format()) * 2;
+    let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let rows = size.height * size.depth_or_array_layers;
+    let buffer = gpu.checked(|| {
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("baked light"),
+            size: u64::from(padded) * u64::from(rows),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                mip_level: mip,
+                ..texture.as_image_copy()
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(size.height),
+                },
+            },
+            size,
+        );
+        gpu.queue.submit([encoder.finish()]);
+        buffer
+    })?;
+    gpu.read_buffer(&buffer, |bytes| {
+        bytes
+            .chunks_exact(padded as usize)
+            .flat_map(|padded| bytemuck::pod_collect_to_vec::<u8, u16>(&padded[..row as usize]))
+            .collect()
+    })
+}
+
+/// Corrects the irradiance of a volume, square by square, where the probes alone
+/// would show.
+pub(crate) fn smooth_irradiance(grid: &Grid, squares: &mut [u16]) {
+    dim_sparks(grid, squares);
+    fill_hidden(grid, squares);
+}
+
+/// Numbers in the square of a probe.
+const SQUARE: usize = (BakedLight::IRRADIANCE_TILE.pow(2) * 4) as usize;
+
+/// A probe may be right at a lamp, which would shine on everything around it as
+/// far as the next probes. It may not be much brighter than most of them.
+fn dim_sparks(grid: &Grid, squares: &mut [u16]) {
+    const MOST: f32 = 3.0;
+    let total = |square: &[u16]| {
+        let texels = square.as_chunks::<4>().0;
+        let light = |[r, g, b, _]: &[u16; 4]| from_half(*r) + from_half(*g) + from_half(*b);
+        texels.iter().map(light).sum::<f32>()
+    };
+    let is_hidden = |square: &[u16]| square[3] == 0;
+    let lights: Vec<_> = squares
+        .chunks(SQUARE)
+        .map(|square| (!is_hidden(square)).then(|| total(square)))
+        .collect();
+    for (probe, square) in squares.chunks_mut(SQUARE).enumerate() {
+        let mut around: Vec<_> = grid
+            .around(probe)
+            .filter_map(|(other, _)| lights[other])
+            .collect();
+        around.sort_by(f32::total_cmp);
+        let Some(light) = lights[probe].filter(|_| around.len() >= 3) else {
+            continue;
+        };
+        let most = around[around.len() / 2] * MOST;
+        if light > most {
+            for texel in square.as_chunks_mut::<4>().0 {
+                for value in &mut texel[..3] {
+                    *value = to_half(from_half(*value) * most / light);
+                }
+            }
+        }
+    }
+}
+
+/// Gives the probes inside of things the light of the ones around them, for
+/// places where nothing else is near, as under a cupboard. They keep their alpha
+/// of 0.
+fn fill_hidden(grid: &Grid, squares: &mut [u16]) {
+    /// Of a probe to the side of a surface, for each part of one in front.
+    const SIDE: f32 = 0.05;
+    let mut known: Vec<_> = squares
+        .chunks(SQUARE)
+        .map(|square| square[3] != 0)
+        .collect();
+    // From the ones around towards the middle.
+    loop {
+        let mut found = Vec::new();
+        for probe in (0..known.len()).filter(|&probe| !known[probe]) {
+            let around: Vec<_> = grid
+                .around(probe)
+                .filter(|&(other, _)| known[other])
+                .collect();
+            if around.is_empty() {
+                continue;
+            }
+            let texels = (0..SQUARE / 4).flat_map(|texel| {
+                let normal = square_direction(texel as u32, BakedLight::IRRADIANCE_TILE);
+                // What faces a room is lit by that room, and not by the one on
+                // the other side of the wall.
+                let (mut sum, mut total) = (Vec3::ZERO, 0.0);
+                for &(other, step) in &around {
+                    let weight = SIDE + step.dot(normal).max(0.0);
+                    let start = other * SQUARE + texel * 4;
+                    let light = [0, 1, 2].map(|channel| from_half(squares[start + channel]));
+                    sum += Vec3::from_array(light) * weight;
+                    total += weight;
+                }
+                let [r, g, b] = (sum / total).to_array().map(to_half);
+                [r, g, b, 0]
+            });
+            found.push((probe, texels.collect::<Vec<_>>()));
+        }
+        if found.is_empty() {
+            return;
+        }
+        for (probe, square) in found {
+            squares[probe * SQUARE..][..SQUARE].copy_from_slice(&square);
+            known[probe] = true;
+        }
+    }
+}
+
+/// The direction of a texel in the square of a probe, as in `probes.wgsl`.
+fn square_direction(texel: u32, tile: u32) -> Vec3 {
+    let inner = tile as i32 - 2;
+    let is_border = |place: i32| place < 0 || place >= inner;
+    let (mut x, mut y) = ((texel % tile) as i32 - 1, (texel / tile) as i32 - 1);
+    if is_border(x) {
+        (x, y) = (x.clamp(0, inner - 1), inner - 1 - y);
+    }
+    if is_border(y) {
+        (x, y) = (inner - 1 - x, y.clamp(0, inner - 1));
+    }
+    let flat = (Vec2::new(x as f32, y as f32) + 0.5) / inner as f32 * 2.0 - 1.0;
+    let z = 1.0 - flat.x.abs() - flat.y.abs();
+    (flat - flat.signum() * (-z).max(0.0)).extend(z).normalize()
+}
+
+/// Only for numbers from zero up.
+fn from_half(half: u16) -> f32 {
+    f32::from_bits(u32::from(half) << 13) * 2.0_f32.powi(112)
+}
+
+/// Rounds down. Only for numbers from zero up to the largest half.
+fn to_half(value: f32) -> u16 {
+    ((value * 2.0_f32.powi(-112)).to_bits() >> 13) as u16
 }
 
 /// Of each texel.
@@ -250,7 +450,8 @@ impl Baked {
         )
     }
 
-    fn from_textures(
+    /// `reflections` must be a cube for each box of the uniform.
+    pub fn from_textures(
         gpu: &Gpu,
         uniform: BakedUniform,
         irradiance: &wgpu::Texture,
@@ -288,7 +489,7 @@ impl Baked {
 }
 
 /// A cube map for each probe, or a black texel if there is none.
-fn reflections(gpu: &Gpu, probes: &[BakedProbe]) -> wgpu::Texture {
+pub(crate) fn reflections(gpu: &Gpu, probes: &[BakedProbe]) -> wgpu::Texture {
     let (side, mips) = if probes.is_empty() {
         (1, 1)
     } else {
@@ -312,4 +513,70 @@ fn reflections(gpu: &Gpu, probes: &[BakedProbe]) -> wgpu::Texture {
         }
     }
     texture
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn halves_keep_their_value() {
+        for half in 0..0x7C00 {
+            assert_eq!(to_half(from_half(half)), half);
+        }
+        assert_eq!((from_half(0x3C00), from_half(0x7BFF)), (1.0, 65504.0));
+        assert_eq!(from_half(1), 2.0_f32.powi(-24));
+    }
+
+    fn squares(probes: impl IntoIterator<Item = (f32, bool)>) -> Vec<u16> {
+        let square = |(light, seen)| [to_half(light), 0, 0, u16::from(seen)].repeat(64);
+        probes.into_iter().flat_map(square).collect()
+    }
+
+    #[test]
+    fn hidden_probes_take_the_light_in_front_of_them() {
+        // A dark room, a thick wall and a bright room.
+        let grid = Grid {
+            transform: Mat4::IDENTITY,
+            counts: [4, 1, 1],
+        };
+        let mut wall = squares([(1.0, true), (0.0, false), (0.0, false), (8.0, true)]);
+        smooth_irradiance(&grid, &mut wall);
+        for (probe, light) in [(0, 1.0), (1, 1.0), (2, 8.0), (3, 8.0)] {
+            assert_eq!(from_half(wall[probe * SQUARE]), light);
+            assert_eq!(wall[probe * SQUARE + 3] != 0, probe % 3 == 0);
+        }
+
+        // As thin as a single probe.
+        let grid = Grid {
+            counts: [3, 1, 1],
+            ..grid
+        };
+        let mut wall = squares([(1.0, true), (0.0, false), (8.0, true)]);
+        smooth_irradiance(&grid, &mut wall);
+        for texel in 0..64 {
+            let direction = square_direction(texel, 8);
+            let light = from_half(wall[SQUARE + texel as usize * 4]);
+            if direction.x < -0.5 {
+                assert!(light < 2.0, "{direction}: {light}");
+            } else if direction.x > 0.5 {
+                assert!(light > 7.0, "{direction}: {light}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_single_probe_does_not_outshine_the_rest() {
+        let grid = Grid {
+            transform: Mat4::IDENTITY,
+            counts: [3, 3, 1],
+        };
+        let mut lights = squares((0..9).map(|probe| (if probe == 4 { 100.0 } else { 1.0 }, true)));
+        smooth_irradiance(&grid, &mut lights);
+        for probe in 0..9 {
+            let expected = if probe == 4 { 3.0 } else { 1.0 };
+            let light = from_half(lights[probe * SQUARE]);
+            assert!((light - expected).abs() < 0.01, "{probe}: {light}");
+        }
+    }
 }

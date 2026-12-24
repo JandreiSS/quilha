@@ -70,14 +70,7 @@ pub(crate) fn cascades(
     }
 
     let end = end.min(1e6);
-    let direction = -sun.to_sun();
-    let up = if direction.y.abs() > 0.99 {
-        Vec3::Z
-    } else {
-        Vec3::Y
-    };
-    // Only turns. Larger Z is closer to the sun.
-    let light = look_to_mat4(Vec3::ZERO, direction, up);
+    let light = sun_view(sun);
     let casters = casters.transformed(&light);
     let even_end = end.min(near + EVEN_DISTANCE);
     let start = near.max(even_end * 1e-3);
@@ -100,22 +93,57 @@ pub(crate) fn cascades(
                 (0.5 * (near + far), slope.hypot(0.5 * (far - near)))
             }
         };
-        let center = light.transform_point3(camera.position + camera.forward() * distance);
-        let size = SUN_MAP_SIZE as f32;
-        let half = radius * size / (size - 2.0 * MARGIN);
-        let texel = 2.0 * half / size;
-        let [x, y] = [center.x, center.y].map(|place| (place / texel).floor() * texel);
-        // Whatever is towards the sun casts shadows into the sphere, and
-        // whatever is past it may still use this map.
-        let top = casters.max.z.max(center.z + radius) + radius * 0.01;
-        let bottom = casters.min.z.min(center.z - radius) - radius * 0.01;
-        // Swapping near and far reverses the depth.
-        let projection = orthographic(x - half, x + half, y - half, y + half, -bottom, -top);
-        ShadowView {
-            view_projection: projection * light,
-            texel,
-        }
+        let center = camera.position + camera.forward() * distance;
+        cascade(&light, &casters, center, radius)
     }))
+}
+
+/// Maps for whatever is around a point, seen from anywhere: each reaches twice as
+/// far as the one before. Returns `None` if there is no sun.
+pub(crate) fn cascades_around(
+    center: Vec3,
+    radius: f32,
+    sun: &Sun,
+    casters: &Aabb,
+) -> Option<[ShadowView; CASCADES]> {
+    if sun.color.max_element() <= 0.0 || !casters.is_finite() {
+        return None;
+    }
+    let light = sun_view(sun);
+    let casters = casters.transformed(&light);
+    Some(std::array::from_fn(|index| {
+        cascade(&light, &casters, center, radius * (1 << index) as f32)
+    }))
+}
+
+/// Only turns the world. Larger Z is closer to the sun.
+fn sun_view(sun: &Sun) -> Mat4 {
+    let direction = -sun.to_sun();
+    let up = if direction.y.abs() > 0.99 {
+        Vec3::Z
+    } else {
+        Vec3::Y
+    };
+    look_to_mat4(Vec3::ZERO, direction, up)
+}
+
+/// The map of a sphere. `casters` are already turned by `light`.
+fn cascade(light: &Mat4, casters: &Aabb, center: Vec3, radius: f32) -> ShadowView {
+    let center = light.transform_point3(center);
+    let size = SUN_MAP_SIZE as f32;
+    let half = radius * size / (size - 2.0 * MARGIN);
+    let texel = 2.0 * half / size;
+    let [x, y] = [center.x, center.y].map(|place| (place / texel).floor() * texel);
+    // Whatever is towards the sun casts shadows into the sphere, and
+    // whatever is past it may still use this map.
+    let top = casters.max.z.max(center.z + radius) + radius * 0.01;
+    let bottom = casters.min.z.min(center.z - radius) - radius * 0.01;
+    // Swapping near and far reverses the depth.
+    let projection = orthographic(x - half, x + half, y - half, y + half, -bottom, -top);
+    ShadowView {
+        view_projection: projection * *light,
+        texel,
+    }
 }
 
 /// The maps of a lamp with finite values. Those of a point light are the faces
@@ -198,6 +226,11 @@ impl MapArray {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
+        Self::of(&texture)
+    }
+
+    /// The views of a texture of many layers.
+    pub fn of(texture: &wgpu::Texture) -> Self {
         let layer = |layer| {
             texture.create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2),
@@ -211,7 +244,7 @@ impl MapArray {
                 dimension: Some(wgpu::TextureViewDimension::D2Array),
                 ..Default::default()
             }),
-            layers: (0..layers).map(layer).collect(),
+            layers: (0..texture.depth_or_array_layers()).map(layer).collect(),
         }
     }
 }

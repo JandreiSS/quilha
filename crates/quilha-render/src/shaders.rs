@@ -22,6 +22,8 @@ pub(crate) struct ShaderSources {
     shadow_map: Cow<'static, str>,
     prepass: Cow<'static, str>,
     scene: Cow<'static, str>,
+    capture: Cow<'static, str>,
+    probes: Cow<'static, str>,
     screen: Cow<'static, str>,
     view: Cow<'static, str>,
     occlusion: Cow<'static, str>,
@@ -44,6 +46,8 @@ impl ShaderSources {
         shadow_map: Cow::Borrowed(include_str!("shaders/shadow_map.wgsl")),
         prepass: Cow::Borrowed(include_str!("shaders/prepass.wgsl")),
         scene: Cow::Borrowed(include_str!("shaders/scene.wgsl")),
+        capture: Cow::Borrowed(include_str!("shaders/capture.wgsl")),
+        probes: Cow::Borrowed(include_str!("shaders/probes.wgsl")),
         screen: Cow::Borrowed(include_str!("shaders/screen.wgsl")),
         view: Cow::Borrowed(include_str!("shaders/view.wgsl")),
         occlusion: Cow::Borrowed(include_str!("shaders/occlusion.wgsl")),
@@ -74,6 +78,8 @@ impl ShaderSources {
             shadow_map: file("shadow_map.wgsl")?,
             prepass: file("prepass.wgsl")?,
             scene: file("scene.wgsl")?,
+            capture: file("capture.wgsl")?,
+            probes: file("probes.wgsl")?,
             screen: file("screen.wgsl")?,
             view: file("view.wgsl")?,
             occlusion: file("occlusion.wgsl")?,
@@ -98,6 +104,27 @@ impl ShaderSources {
                 ("material.wgsl", &self.material),
                 ("scene.wgsl", &self.scene),
                 ("prepass.wgsl", &self.prepass),
+            ],
+        }
+    }
+
+    /// Meshes and sky as the probes of baked light see them.
+    pub fn capture(&self) -> ShaderModule<'_> {
+        let mut module = self.scene();
+        module.label = "capture";
+        module.files.push(("capture.wgsl", &self.capture));
+        module
+    }
+
+    /// What the probes keep of what they see.
+    pub fn probes(&self) -> ShaderModule<'_> {
+        ShaderModule {
+            label: "probes",
+            files: vec![
+                ("common.wgsl", &self.common),
+                ("brdf.wgsl", &self.brdf),
+                ("screen.wgsl", &self.screen),
+                ("probes.wgsl", &self.probes),
             ],
         }
     }

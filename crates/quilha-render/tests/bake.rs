@@ -1,4 +1,5 @@
-//! Light worked out ahead of time: how it is shown, with light made up here.
+//! Light worked out ahead of time: how it is shown, with light made up here, and
+//! how it is found, in rooms simple enough to know the answer.
 //!
 //! `QUILHA_REQUIRE_GPU=1` fails instead of skipping when there is no GPU.
 
@@ -6,8 +7,9 @@
 
 use glam::{Mat4, Vec2, Vec3};
 use quilha_render::{
-    BakedLight, BakedProbe, BakedVolume, Camera, Effects, Gpu, LightHandle, Material, Object,
-    OffscreenTarget, Projection, RenderError, Renderer, RgbaImage, Scene, Shape, Sky, Sun, View,
+    BakeSettings, BakedLight, BakedProbe, BakedVolume, Camera, Effects, Gpu, LightHandle,
+    LightVolume, Material, Object, OffscreenTarget, Projection, RenderError, Renderer, RgbaImage,
+    Scene, Shape, Sky, Sun, View,
 };
 
 /// Side of the images, in pixels.
@@ -44,6 +46,16 @@ impl Studio {
             .unwrap()
     }
 
+    fn bake(&mut self, scene: &Scene, volume: LightVolume) -> BakedVolume {
+        let settings = BakeSettings {
+            volume: Some(volume),
+            probes: Vec::new(),
+        };
+        let light = self.renderer.bake(&self.gpu, scene, &settings).unwrap();
+        light.validate().unwrap();
+        light.volume.unwrap()
+    }
+
     fn light(&mut self, light: &BakedLight) -> Option<LightHandle> {
         Some(self.renderer.add_light(&self.gpu, light).unwrap())
     }
@@ -58,6 +70,13 @@ const fn half(value: f32) -> u16 {
         return sign;
     }
     sign | ((magnitude - 0x3800_0000 + 0x1000) >> 13) as u16
+}
+
+/// Opposite of [`half`].
+fn whole(half: u16) -> f32 {
+    let magnitude = f32::from_bits(u32::from(half & 0x7FFF) << 13);
+    let value = magnitude * 2.0_f32.powi(112);
+    if half & 0x8000 == 0 { value } else { -value }
 }
 
 fn sky(color: Vec3) -> Sky {
@@ -105,17 +124,15 @@ fn sphere(position: Vec3, metallic: f32, roughness: f32) -> Object {
 }
 
 /// A box in the origin with walls far away from each probe. `color` gives the
-/// light of a probe in a direction, if it is not inside a wall.
-fn volume(size: Vec3, counts: [u32; 3], color: impl Fn(u32, Vec3) -> Option<Vec3>) -> BakedVolume {
+/// light of a probe in a direction.
+fn volume(size: Vec3, counts: [u32; 3], color: impl Fn(u32, Vec3) -> Vec3) -> BakedVolume {
     let probes = counts.iter().product();
     let mut irradiance = Vec::new();
     for probe in 0..probes {
         for texel in 0..64 {
             let direction = square_direction(texel % 8, texel / 8, 8);
-            match color(probe, direction) {
-                Some(color) => irradiance.extend(color.extend(1.0).to_array().map(half)),
-                None => irradiance.extend([0; 4]),
-            }
+            let color = color(probe, direction);
+            irradiance.extend(color.extend(1.0).to_array().map(half));
         }
     }
     BakedVolume {
@@ -229,7 +246,7 @@ fn a_volume_takes_the_place_of_the_sky_inside_of_it() {
         return;
     };
     let (green, red) = (Vec3::new(0.1, 0.5, 0.2), Vec3::new(0.8, 0.1, 0.1));
-    let even = volume(Vec3::new(4.0, 2.0, 2.0), [3, 2, 1], |_, _| Some(green));
+    let even = volume(Vec3::new(4.0, 2.0, 2.0), [3, 2, 1], |_, _| green);
     let light = studio.light(&BakedLight {
         volume: Some(even),
         probes: Vec::new(),
@@ -274,7 +291,7 @@ fn probes_light_each_side_from_its_direction() {
     // The light grows along each axis in turn.
     for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
         let growing = volume(Vec3::splat(4.0), [2, 2, 2], |_, direction| {
-            Some(Vec3::splat(0.5 + 0.5 * direction.dot(axis)))
+            Vec3::splat(0.5 + 0.5 * direction.dot(axis))
         });
         lit.light = studio.light(&BakedLight {
             volume: Some(growing),
@@ -300,7 +317,6 @@ fn probes_light_each_side_from_its_direction() {
     }
 }
 
-/// Neither those inside a wall nor those behind one.
 #[test]
 fn probes_that_do_not_see_a_point_do_not_light_it() {
     let Some(mut studio) = Studio::new() else {
@@ -317,12 +333,9 @@ fn probes_that_do_not_see_a_point_do_not_light_it() {
     };
     let size = Vec3::new(4.0, 2.0, 2.0);
     let gray = Vec3::splat(0.4);
-    let even = picture(volume(size, [2, 1, 1], |_, _| Some(gray)));
-    let buried = volume(size, [2, 1, 1], |probe, _| (probe == 1).then_some(gray));
-    assert_same(&picture(buried), &even);
-
+    let even = picture(volume(size, [2, 1, 1], |_, _| gray));
     let mut hidden = volume(size, [2, 1, 1], |probe, _| {
-        Some(if probe == 1 { gray } else { Vec3::X * 9.0 })
+        if probe == 1 { gray } else { Vec3::X * 9.0 }
     });
     // The first one is in a closet.
     let nearby = [half(0.1), half(0.0101)].repeat(256);
@@ -417,7 +430,7 @@ fn broken_light_is_refused() {
     let Some(mut studio) = Studio::new() else {
         return;
     };
-    let mut broken = volume(Vec3::ONE, [1, 1, 1], |_, _| Some(Vec3::ONE));
+    let mut broken = volume(Vec3::ONE, [1, 1, 1], |_, _| Vec3::ONE);
     broken.irradiance.pop();
     let light = BakedLight {
         volume: Some(broken),
@@ -425,4 +438,194 @@ fn broken_light_is_refused() {
     };
     let result = studio.renderer.add_light(&studio.gpu, &light);
     assert!(matches!(result, Err(RenderError::InvalidLight(_))));
+}
+
+/// The light volume that fills a [`room`] of this size.
+fn inside(size: Vec3, spacing: f32) -> LightVolume {
+    LightVolume {
+        transform: Mat4::from_scale(size),
+        spacing,
+    }
+}
+
+/// Six thick walls around a box in the origin: `-X`, `+X`, `-Y`, `+Y`, `-Z` and
+/// `+Z`.
+fn room(size: Vec3) -> Vec<Object> {
+    let mut walls = Vec::new();
+    for axis in 0..3 {
+        for side in [-1.0, 1.0] {
+            // Each one goes past the corners.
+            let mut scale = size + 1.0;
+            scale[axis] = 0.5;
+            let mut center = Vec3::ZERO;
+            center[axis] = side * (size[axis] * 0.5 + 0.25);
+            walls.push(block(center, scale, Vec3::splat(0.5)));
+        }
+    }
+    walls
+}
+
+fn block(center: Vec3, size: Vec3, color: Vec3) -> Object {
+    Object {
+        shape: Shape::Cube,
+        transform: Mat4::from_translation(center) * Mat4::from_scale(size),
+        material: Material {
+            color,
+            roughness: 1.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// Under a strong sky and a strong sun, which nothing outside is dark for.
+fn outdoors(objects: Vec<Object>) -> Scene {
+    let mut scene = scene(Vec3::splat(10.0), objects);
+    scene.sun = Sun {
+        direction: Vec3::new(0.8, -0.5, -0.3),
+        color: Vec3::splat(30.0),
+        shadow_distance: 0.0,
+    };
+    scene
+}
+
+/// Whether a probe is outside of things.
+fn is_free(volume: &BakedVolume, probe: usize) -> bool {
+    let square = &volume.irradiance[probe * 256..][..256];
+    let marks: Vec<_> = square.iter().skip(3).step_by(4).copied().collect();
+    assert!(marks.iter().all(|&mark| mark == marks[0]), "{marks:?}");
+    assert!([0, half(1.0)].contains(&marks[0]), "{marks:?}");
+    marks[0] != 0
+}
+
+/// Light that a probe finds on average.
+fn found(volume: &BakedVolume, probe: usize) -> Vec3 {
+    let square = &volume.irradiance[probe * 256..][..256];
+    let mut sum = Vec3::ZERO;
+    for texel in square.as_chunks::<4>().0 {
+        let [r, g, b, _] = texel.map(whole);
+        sum += Vec3::new(r, g, b);
+    }
+    sum / 64.0
+}
+
+#[test]
+fn no_light_gets_into_a_closed_room() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let size = Vec3::new(3.0, 2.0, 2.0);
+    let volume = studio.bake(&outdoors(room(size)), inside(size, 0.75));
+    assert_eq!(volume.counts, [4, 3, 3]);
+    for probe in 0..36 {
+        assert!(is_free(&volume, probe));
+        let light = found(&volume, probe);
+        assert!(light.max_element() < 1e-3, "{probe}: {light}");
+    }
+}
+
+/// Each bounce keeps the same part of the light, so it adds up to a known sum,
+/// also around a probe inside of something.
+#[test]
+fn light_bounces_until_it_fades() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let size = Vec3::new(2.0, 1.5, 1.0);
+    let mut walls = room(size);
+    walls.push(block(
+        Vec3::new(0.75, 0.0, 0.25),
+        Vec3::splat(0.3),
+        Vec3::splat(0.5),
+    ));
+    for wall in &mut walls {
+        wall.material.emissive = Vec3::new(1.0, 0.5, 0.0);
+    }
+    let volume = studio.bake(&scene(Vec3::ZERO, walls), inside(size, 0.5));
+    let expected = Vec3::new(2.0, 1.0, 0.0);
+    let probes = volume.counts.iter().product::<u32>() as usize;
+    let hidden = (0..probes).filter(|&probe| !is_free(&volume, probe));
+    assert_eq!(hidden.count(), 1);
+    for probe in 0..probes {
+        let light = found(&volume, probe);
+        let error = (light - expected).abs().max_element();
+        assert!(error < 0.2, "{probe}: {light}");
+    }
+    // Everything is within reach, and no farther than the size of the room.
+    let far = volume.distances.as_chunks::<2>().0;
+    let far = far.iter().map(|&[mean, _]| whole(mean));
+    assert!(far.into_iter().all(|mean| (0.1..2.0).contains(&mean)));
+}
+
+#[test]
+fn probes_inside_things_are_marked() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let size = Vec3::new(3.0, 1.0, 1.0);
+    let mut objects = room(size);
+    objects.push(block(Vec3::X, Vec3::splat(0.6), Vec3::ONE));
+    // A mirrored block is as solid as any other.
+    let mut mirrored = block(Vec3::NEG_X, Vec3::splat(0.6), Vec3::ONE);
+    mirrored.transform *= Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0));
+    objects.push(mirrored);
+    let volume = studio.bake(&outdoors(objects), inside(size, 1.0));
+    let free = [0, 1, 2].map(|probe| is_free(&volume, probe));
+    assert_eq!(free, [false, true, false]);
+}
+
+/// The sky and the sun come in through a window, and what is in front of it
+/// lights the rest.
+#[test]
+fn light_from_a_window_takes_the_color_of_what_it_finds() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let size = Vec3::new(3.0, 2.0, 2.0);
+    let mut picture = |color| {
+        let mut objects = room(size);
+        // The upper half of the wall of -X.
+        objects[0] = block(
+            Vec3::new(-1.75, -0.75, 0.0),
+            Vec3::new(0.5, 1.5, 3.0),
+            Vec3::splat(0.5),
+        );
+        objects[1].material.color = color;
+        studio.bake(&outdoors(objects), inside(size, 0.5))
+    };
+    let red = picture(Vec3::new(0.8, 0.1, 0.1));
+    assert!(red == picture(Vec3::new(0.8, 0.1, 0.1)), "always the same");
+    let gray = picture(Vec3::splat(0.5));
+    let [across, up, _] = red.counts.map(|count| count as usize);
+    for y in 0..up {
+        let last = y * across + across - 1;
+        let [red, gray] = [&red, &gray].map(|volume| found(volume, last));
+        assert!(gray.min_element() > 0.05, "{y}: {gray}");
+        assert!(red.x > red.y * 1.3, "{y}: {red}");
+        assert!((gray.x - gray.y).abs() < 0.01 * gray.x, "{y}: {gray}");
+    }
+}
+
+#[test]
+fn settings_that_cannot_work_are_explained() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mut refused = |volume, expected: &str| {
+        let settings = BakeSettings {
+            volume,
+            probes: Vec::new(),
+        };
+        let result = studio
+            .renderer
+            .bake(&studio.gpu, &Scene::default(), &settings);
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains(expected), "{message}");
+    };
+    refused(None, "no light volume");
+    refused(Some(inside(Vec3::X, 1.0)), "flat");
+    refused(Some(inside(Vec3::ONE, 0.0)), "more than 0");
+    refused(Some(inside(Vec3::splat(10.0), 0.25)), "64000 probes");
+    // Enough for 20 probes along each side.
+    refused(Some(inside(Vec3::splat(10.0), 0.25)), "0.51 meters");
 }

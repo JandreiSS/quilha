@@ -1,6 +1,7 @@
+use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
 
-use crate::baked::BakedUniform;
+use crate::baked::{BakedUniform, DISTANCE_FORMAT, IRRADIANCE_FORMAT};
 use crate::clusters::{CLUSTERS, MAX_LIGHTS, Mask};
 use crate::environment::{BRDF_FORMAT, SKY_FORMAT};
 use crate::material::create_material_layout;
@@ -41,6 +42,9 @@ pub(crate) struct Layouts {
     bloom_up_pipeline: wgpu::PipelineLayout,
     tonemap_pipeline: wgpu::PipelineLayout,
     shadow_pipeline: wgpu::PipelineLayout,
+    /// A [`ProbeTask`], and the colors and depths of the six sides of a probe.
+    pub probe: wgpu::BindGroupLayout,
+    probe_pipeline: wgpu::PipelineLayout,
     environment_pipeline: wgpu::PipelineLayout,
 }
 
@@ -179,7 +183,32 @@ impl Layouts {
             view_dimension: wgpu::TextureViewDimension::D2,
             multisampled: false,
         };
+        let sides = |sample_type| wgpu::BindingType::Texture {
+            sample_type,
+            view_dimension: wgpu::TextureViewDimension::D2Array,
+            multisampled: false,
+        };
+        let probe = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("probe"),
+            entries: &[
+                fragment(
+                    0,
+                    wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(size_of::<ProbeTask>() as u64),
+                    },
+                ),
+                fragment(
+                    1,
+                    sides(wgpu::TextureSampleType::Float { filterable: true }),
+                ),
+                fragment(2, sides(wgpu::TextureSampleType::Depth)),
+            ],
+        });
         Self {
+            probe_pipeline: pipeline_layout(&[Some(&probe)]),
+            probe,
             empty_pipeline: pipeline_layout(&[]),
             scene_pipeline: pipeline_layout(&[Some(&scene), Some(&material), Some(&found)]),
             prepass_pipeline: pipeline_layout(&[Some(&scene), Some(&material)]),
@@ -198,6 +227,17 @@ impl Layouts {
             found,
         }
     }
+}
+
+/// Matches `Task` in `probes.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct ProbeTask {
+    /// Meters where the pictures start.
+    pub near: f32,
+    /// The longest distance to keep.
+    pub reach: f32,
+    pub padding: [f32; 2],
 }
 
 /// What a pipeline does with the depth texture of its pass.
@@ -267,7 +307,15 @@ pub(crate) struct Pipelines {
     /// For shadow maps, without and with holes.
     pub shadow: wgpu::RenderPipeline,
     pub shadow_cutout: wgpu::RenderPipeline,
+    /// For [`BakePipelines`].
+    sources: ShaderSources,
 }
+
+const VERTEX_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: size_of::<Vertex>() as u64,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
+};
 
 impl Pipelines {
     /// `format` is the one of the final image.
@@ -285,12 +333,7 @@ impl Pipelines {
         let bloom = sources.bloom().compile(device);
         let tonemap = sources.tonemap().compile(device);
         let environment = sources.environment().compile(device);
-        let vertex_layout = wgpu::VertexBufferLayout {
-            array_stride: size_of::<Vertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
-        };
-        let buffers = [Some(vertex_layout)];
+        let buffers = [Some(VERTEX_LAYOUT)];
         // Draws surfaces, and what they are like for the effects.
         let lit = (&layouts.scene_pipeline, DepthUse::EQUAL, &[HDR_FORMAT][..]);
         let prepass = (
@@ -423,6 +466,7 @@ impl Pipelines {
             ),
             meshes: meshes("meshes", "fs_main", lit),
             mesh_prepass: meshes("mesh prepass", "fs_prepass", prepass),
+            sources: sources.clone(),
         }
     }
 
@@ -432,6 +476,85 @@ impl Pipelines {
 
     pub fn mesh_prepass(&self, faces: Faces) -> &wgpu::RenderPipeline {
         &self.mesh_prepass[faces.index()]
+    }
+}
+
+/// Only for baking light, so they are made when that starts.
+pub(crate) struct BakePipelines {
+    pub sky: wgpu::RenderPipeline,
+    pub irradiance: wgpu::RenderPipeline,
+    pub distances: wgpu::RenderPipeline,
+    /// Indexed by [`Faces`].
+    meshes: [wgpu::RenderPipeline; 4],
+}
+
+impl BakePipelines {
+    /// From the shaders in use by `pipelines`.
+    pub fn new(device: &wgpu::Device, layouts: &Layouts, pipelines: &Pipelines) -> Self {
+        let capture = pipelines.sources.capture().compile(device);
+        let probes = pipelines.sources.probes().compile(device);
+        let buffers = [Some(VERTEX_LAYOUT)];
+        let seen = PipelineSpec {
+            label: "seen sky",
+            layout: &layouts.prepass_pipeline,
+            shader: &capture,
+            entries: ("vs_sky", Some("fs_sky_capture")),
+            buffers: &[],
+            primitive: Default::default(),
+            depth: Some(DepthUse::CLOSEST),
+            samples: 1,
+            formats: &[HDR_FORMAT],
+        };
+        let mesh = |mirrored: bool, entry| {
+            PipelineSpec {
+                label: "seen meshes",
+                entries: ("vs_main", Some(entry)),
+                buffers: &buffers,
+                primitive: wgpu::PrimitiveState {
+                    // The pictures are mirrored, as those of cube maps are.
+                    front_face: if mirrored {
+                        wgpu::FrontFace::Ccw
+                    } else {
+                        wgpu::FrontFace::Cw
+                    },
+                    // The back of a wall tells that a probe is inside of it.
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                ..seen
+            }
+            .build(device)
+        };
+        let kept = |label, entry, format: wgpu::TextureFormat| {
+            PipelineSpec {
+                label,
+                layout: &layouts.probe_pipeline,
+                shader: &probes,
+                entries: ("vs_main", Some(entry)),
+                buffers: &[],
+                primitive: Default::default(),
+                depth: None,
+                samples: 1,
+                formats: &[format],
+            }
+            .build(device)
+        };
+        let (single, double) = ("fs_capture", "fs_capture_double");
+        Self {
+            sky: seen.build(device),
+            irradiance: kept("irradiance", "fs_irradiance", IRRADIANCE_FORMAT),
+            distances: kept("distances", "fs_distances", DISTANCE_FORMAT),
+            meshes: [
+                mesh(false, single),
+                mesh(true, single),
+                mesh(false, double),
+                mesh(true, double),
+            ],
+        }
+    }
+
+    pub fn mesh(&self, faces: Faces) -> &wgpu::RenderPipeline {
+        &self.meshes[faces.index()]
     }
 }
 
