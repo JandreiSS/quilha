@@ -1,6 +1,7 @@
 //! Quilha's renderer. It knows about GPUs, meshes and scenes to draw, but not
 //! about windows libraries, input or game logic.
 
+mod environment;
 mod error;
 mod gpu;
 mod graph;

@@ -5,9 +5,12 @@
 
 #![allow(clippy::unwrap_used, reason = "helpers of tests may panic too")]
 
+mod common;
+
 use std::f32::consts::PI;
 
-use glam::{Mat4, Vec2, Vec3, Vec4};
+use common::{Surface, blurred, gathered};
+use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 use image::Rgba;
 use quilha_render::{
     Camera, ColorSpace, Filter, Gpu, Material, MaterialData, MaterialHandle, MeshData, MeshHandle,
@@ -103,7 +106,7 @@ fn quad() -> MeshData {
 }
 
 /// Seen from `+Z`, `height` meters fit in the image and everything receives a
-/// white light of strength 1, so surfaces show exactly their own color.
+/// white light of strength 1.
 fn evenly_lit(height: f32) -> Scene {
     Scene {
         camera: Camera {
@@ -119,8 +122,8 @@ fn evenly_lit(height: f32) -> Scene {
             ..Default::default()
         },
         sky: Sky {
-            zenith: Vec3::splat(1.25),
-            horizon: Vec3::splat(1.25),
+            zenith: Vec3::ONE,
+            horizon: Vec3::ONE,
             ground: Vec3::ONE,
         },
         ..Default::default()
@@ -142,6 +145,27 @@ fn sunlit(to_sun: Vec3) -> Scene {
         },
         ..evenly_lit(2.0)
     }
+}
+
+/// Matte plastic of this color, facing the camera.
+fn matte(color: [f32; 3]) -> Surface {
+    Surface {
+        color: color.into(),
+        metallic: 0.0,
+        roughness: 1.0,
+        normal: Vec3::Z,
+        view: Vec3::Z,
+    }
+}
+
+/// What [`evenly_lit`] shows of a matte color.
+fn under_sky(color: [f32; 3]) -> [f32; 3] {
+    matte(color).lit(Vec3::Z, 0.0, 1.0)
+}
+
+/// What [`sunlit`] shows of a matte gray, with the sun behind the camera.
+fn under_sun(gray: f32) -> [f32; 3] {
+    matte([gray; 3]).lit(Vec3::Z, PI, 0.0)
 }
 
 fn instance(mesh: MeshHandle, material: MaterialHandle, transform: Mat4) -> MeshInstance {
@@ -216,7 +240,7 @@ fn textures_appear_upright_with_their_colors() {
             (x * (SIZE - 5) + 2, y * (SIZE - 5) + 2),
             (SIZE / 2 - 3 + x * 5, SIZE / 2 - 3 + y * 5),
         ] {
-            assert_color(&picture, (x, y), linear);
+            assert_color(&picture, (x, y), under_sky(linear));
         }
     }
 }
@@ -238,12 +262,13 @@ fn color_textures_are_srgb_and_multiply_the_factor() {
     };
     let emissive = MaterialData {
         base_color: Vec3::ZERO.extend(1.0),
+        metallic: 1.0,
         emissive: factor,
         emissive_texture: texture,
         ..Default::default()
     };
     let mesh = studio.quad();
-    for data in [base, emissive] {
+    for (data, expected) in [(base, under_sky(expected)), (emissive, expected)] {
         let material = studio.material(data);
         let mut scene = evenly_lit(1.0);
         scene.meshes.push(instance(mesh, material, Mat4::IDENTITY));
@@ -273,7 +298,7 @@ fn distant_textures_use_mipmaps_averaged_in_linear_space() {
         let picture = studio.draw(&scene);
         for x in SIZE / 2 - 7..SIZE / 2 + 7 {
             for y in SIZE / 2 - 7..SIZE / 2 + 7 {
-                assert_color(&picture, (x, y), [0.5; 3]);
+                assert_color(&picture, (x, y), under_sky([0.5; 3]));
             }
         }
     }
@@ -298,7 +323,11 @@ fn mipmaps_of_odd_sizes_use_every_texel() {
     let mut scene = evenly_lit(65.0);
     let mesh = studio.quad();
     scene.meshes.push(instance(mesh, material, Mat4::IDENTITY));
-    assert_color(&studio.draw_sized(&scene, 65), (32, 32), [0.0625; 3]);
+    assert_color(
+        &studio.draw_sized(&scene, 65),
+        (32, 32),
+        under_sky([0.0625; 3]),
+    );
 }
 
 #[test]
@@ -329,7 +358,7 @@ fn alpha_cutoff_removes_only_what_is_below_it() {
         let picture = studio.draw(&scene);
         for (point, visible) in [(left, left_visible), (right, right_visible)] {
             // The mesh is black in front of a bright sky.
-            let dark = picture.get_pixel(point.0, point.1).0[0] < 50;
+            let dark = picture.get_pixel(point.0, point.1).0[0] < 100;
             assert_eq!(dark, visible, "{factor}, {alpha_cutoff:?}, {point:?}");
         }
     }
@@ -347,7 +376,7 @@ fn back_faces_appear_and_take_light_only_when_double_sided() {
         Mat4::from_rotation_y(PI),
         Mat4::from_rotation_y(PI) * Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0)),
     ] {
-        for (double_sided, expected) in [(false, 0.0), (true, 0.5)] {
+        for (double_sided, expected) in [(false, [0.0; 3]), (true, under_sun(0.5))] {
             let material = studio.material(MaterialData {
                 base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
                 double_sided,
@@ -355,7 +384,7 @@ fn back_faces_appear_and_take_light_only_when_double_sided() {
             });
             let mut scene = sunlit(Vec3::Z);
             scene.meshes.push(instance(mesh, material, transform));
-            assert_color(&studio.draw(&scene), CENTER, [expected; 3]);
+            assert_color(&studio.draw(&scene), CENTER, expected);
         }
     }
 }
@@ -376,7 +405,7 @@ fn mirrored_transforms_still_show_the_outside() {
         for transform in [Mat4::IDENTITY, mirror] {
             let mut scene = sunlit(Vec3::Z);
             scene.meshes.push(instance(mesh, material, transform));
-            assert_color(&studio.draw(&scene), CENTER, [0.5; 3]);
+            assert_color(&studio.draw(&scene), CENTER, under_sun(0.5));
         }
     }
     for transform in [Mat4::IDENTITY, mirror] {
@@ -390,7 +419,7 @@ fn mirrored_transforms_still_show_the_outside() {
                 ..Default::default()
             },
         });
-        assert_color(&studio.draw(&scene), CENTER, [0.5; 3]);
+        assert_color(&studio.draw(&scene), CENTER, under_sun(0.5));
     }
 }
 
@@ -492,10 +521,10 @@ fn handles_from_another_renderer_are_left_out() {
         instance(mesh, material, right),
     ];
     let picture = studio.draw(&scene);
-    let sky = [1.25; 3];
+    let sky = [1.0; 3];
     assert_color(&picture, (SIZE / 4, SIZE / 2), sky);
     // The ones left out must not shift the transforms of the others.
-    assert_color(&picture, (SIZE * 3 / 4, SIZE / 2), [0.5; 3]);
+    assert_color(&picture, (SIZE * 3 / 4, SIZE / 2), under_sky([0.5; 3]));
 }
 
 #[test]
@@ -515,7 +544,7 @@ fn orthographic_size_and_color_ignore_the_distance() {
         studio.draw(&scene)
     });
     for picture in &mut pictures {
-        assert_color(picture, CENTER, [0.1; 3]);
+        assert_color(picture, CENTER, under_sky([0.1; 3]));
         // One meter out of two takes half of the image on each axis.
         let dark = picture.pixels().filter(|pixel| pixel.0[0] < 150).count() as u32;
         assert_eq!(dark, (SIZE / 2).pow(2));
@@ -533,7 +562,7 @@ fn orthographic_highlight_is_even_on_flat_surfaces() {
     let mesh = studio.quad();
     let material = studio.material(MaterialData {
         base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
-        roughness: 0.2,
+        roughness: 0.4,
         ..Default::default()
     });
     let mut scene = sunlit(Vec3::new(0.3, 0.2, 1.0));
@@ -558,7 +587,9 @@ fn orthographic_camera_shows_the_sky_behind_everything() {
     };
     let mesh = studio.quad();
     let material = studio.material(MaterialData {
+        // Black metal reflects nothing.
         base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        metallic: 1.0,
         ..Default::default()
     });
     let mut scene = evenly_lit(4.0);
@@ -631,7 +662,7 @@ fn textures_wrap_independently_on_each_axis() {
                 let [r, g, ..] = picture.get_pixel(x * 4 + 2, y * 4 + 2).0;
                 for (found, wrap, position) in [(r, wrap_u, x), (g, wrap_v, y)] {
                     let texel = 40 + expected(wrap, position as i32) as u8 * 60;
-                    let wanted = shown(srgb_to_linear(texel));
+                    let wanted = shown(under_sky([srgb_to_linear(texel); 3])[0]);
                     assert!(
                         found.abs_diff(wanted) <= TOLERANCE,
                         "{wrap:?} at {position}: {found}, not {wanted}"
@@ -687,6 +718,7 @@ fn exposure_multiplies_light_of_any_strength() {
     let mut picture = |strength: f32, exposure| {
         let material = studio.material(MaterialData {
             base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            metallic: 1.0,
             emissive: Vec3::splat(strength),
             ..Default::default()
         });
@@ -726,6 +758,7 @@ fn edges_of_bright_things_are_smooth() {
     let mesh = studio.quad();
     let material = studio.material(MaterialData {
         base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        metallic: 1.0,
         emissive: Vec3::splat(50.0),
         ..Default::default()
     });
@@ -749,4 +782,413 @@ fn edges_of_bright_things_are_smooth() {
     for (found, expected) in row.iter().zip([0, half, 255, 255, half, 0]) {
         assert!(found.abs_diff(expected) <= TOLERANCE, "{row:?}");
     }
+}
+
+/// A white object that loses or creates light would show up against a sky of
+/// the same white.
+#[test]
+fn white_objects_disappear_in_a_white_sky() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    for metallic in [0.0, 1.0] {
+        for roughness in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let mut scene = evenly_lit(1.2);
+            scene.objects.push(Object {
+                shape: Shape::Sphere,
+                transform: Mat4::IDENTITY,
+                material: Material {
+                    color: Vec3::ONE,
+                    metallic,
+                    roughness,
+                    ..Default::default()
+                },
+            });
+            let white = shown(1.0);
+            for pixel in studio.draw(&scene).pixels() {
+                let close = pixel.0[..3].iter().all(|&c| c.abs_diff(white) <= 1);
+                assert!(close, "{metallic}, {roughness}: {pixel:?}, not {white}");
+            }
+        }
+    }
+}
+
+/// Draws a square turned by `turn` that fills the image, and returns the
+/// color in the middle.
+fn turned_square(
+    studio: &mut Studio,
+    mut scene: Scene,
+    data: MaterialData,
+    turn: Mat4,
+) -> RgbaImage {
+    let mesh = studio.quad();
+    let material = studio.material(data);
+    let transform = turn * Mat4::from_scale(Vec3::splat(20.0));
+    scene.camera.position.z = 100.0;
+    scene.meshes.push(instance(mesh, material, transform));
+    studio.draw(&scene)
+}
+
+const GOLD: Vec3 = Vec3::new(0.9, 0.6, 0.2);
+
+#[test]
+fn surfaces_follow_the_reference_under_sun_and_sky() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    for metallic in [0.0, 1.0] {
+        for roughness in [0.3, 0.6, 1.0] {
+            for tilt in [0.0, 40.0, 75.0_f32] {
+                let turn = Mat4::from_rotation_y(tilt.to_radians());
+                let data = MaterialData {
+                    base_color: GOLD.extend(1.0),
+                    metallic,
+                    roughness,
+                    ..Default::default()
+                };
+                let surface = Surface {
+                    color: GOLD,
+                    metallic,
+                    roughness,
+                    normal: turn.transform_vector3(Vec3::Z),
+                    view: Vec3::Z,
+                };
+                let picture = turned_square(&mut studio, evenly_lit(2.0), data, turn);
+                assert_color(&picture, CENTER, surface.lit(Vec3::Z, 0.0, 1.0));
+
+                // Close to the reflection, to the side and grazing.
+                for to_sun in [
+                    Vec3::new(
+                        (2.0 * tilt).to_radians().sin(),
+                        0.1,
+                        (2.0 * tilt).to_radians().cos(),
+                    ),
+                    Vec3::new(0.5, 0.8, 0.6),
+                    Vec3::new(0.9, 0.0, -0.2),
+                ] {
+                    let mut scene = sunlit(to_sun);
+                    scene.sun.color = Vec3::ONE;
+                    let picture = turned_square(&mut studio, scene, data, turn);
+                    assert_color(&picture, CENTER, surface.lit(to_sun, 1.0, 0.0));
+                }
+            }
+        }
+    }
+}
+
+/// Same as in `sky.wgsl`.
+fn sky_color(sky: &Sky, y: f32) -> Vec3 {
+    if y < 0.0 {
+        let t = (-y / 0.3).min(1.0);
+        sky.horizon.lerp(sky.ground, t * t * (3.0 - 2.0 * t))
+    } else {
+        sky.horizon.lerp(sky.zenith, y.sqrt())
+    }
+}
+
+fn colorful_sky() -> Sky {
+    Sky {
+        zenith: Vec3::new(0.05, 0.15, 0.8),
+        horizon: Vec3::new(0.9, 0.5, 0.3),
+        ground: Vec3::new(0.05, 0.2, 0.05),
+    }
+}
+
+/// White metal shows only the reflection. The sun must not be in it.
+#[test]
+fn metal_reflects_the_sky_blurred_by_its_roughness() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let sky = colorful_sky();
+    for roughness in [0.0, 0.2, 0.5, 1.0] {
+        for height in [-80.0, -10.0, -1.0, 0.0, 1.0, 10.0, 45.0, 80.0_f32] {
+            let angle = height.to_radians();
+            let turn = Mat4::from_rotation_x(-angle / 2.0);
+            let data = MaterialData {
+                metallic: 1.0,
+                roughness,
+                ..Default::default()
+            };
+            let mut scene = evenly_lit(2.0);
+            scene.sky = sky;
+            let picture = turned_square(&mut studio, scene, data, turn);
+            let direction = Vec3::new(0.0, angle.sin(), angle.cos());
+            let expected = blurred(
+                |direction| sky_color(&sky, direction.y),
+                direction,
+                roughness.max(0.045),
+            );
+            assert_color(&picture, CENTER, expected.to_array());
+        }
+    }
+}
+
+/// Above and below the horizon, a matte surface gets the light of its side.
+#[test]
+fn matte_surfaces_gather_the_sky_around_them() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let sky = colorful_sky();
+    for height in [-70.0, -30.0, 0.0, 30.0, 70.0_f32] {
+        let turn = Mat4::from_rotation_x(-height.to_radians());
+        let mut scene = evenly_lit(2.0);
+        scene.sky = sky;
+        let data = MaterialData::default();
+        let picture = turned_square(&mut studio, scene, data, turn);
+
+        let normal = turn.transform_vector3(Vec3::Z);
+        let direction = -Vec3::Z.reflect(normal);
+        let color = |direction: Vec3| sky_color(&sky, direction.y);
+        // White: what is not reflected is given back by the inside.
+        let reflected = Surface {
+            normal,
+            ..matte([0.0; 3])
+        }
+        .lit(Vec3::Z, 0.0, 1.0)[0];
+        let expected = gathered(color, normal) * (1.0 - reflected)
+            + blurred(color, direction, 1.0) * reflected;
+        let actual = picture.get_pixel(CENTER.0, CENTER.1).0;
+        for (actual, expected) in actual.into_iter().zip(expected.to_array()) {
+            // The three factors of the sky are an approximation.
+            assert!(
+                actual.abs_diff(shown(expected)) <= 6,
+                "{height}: {actual}, expected {}",
+                shown(expected)
+            );
+        }
+    }
+}
+
+#[test]
+fn reflections_follow_every_change_of_the_sky() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mut scene = evenly_lit(1.2);
+    scene.objects.push(Object {
+        shape: Shape::Sphere,
+        transform: Mat4::IDENTITY,
+        material: Material {
+            metallic: 1.0,
+            ..Default::default()
+        },
+    });
+    let mut pictures = [colorful_sky(), Sky::default(), colorful_sky()].map(|sky| {
+        scene.sky = sky;
+        studio.draw(&scene)
+    });
+    assert!(pictures[0] == pictures[2]);
+    assert!(pictures[0] != pictures[1]);
+    studio.renderer = Renderer::new(&studio.gpu, OffscreenTarget::FORMAT);
+    scene.sky = Sky::default();
+    pictures[0] = studio.draw(&scene);
+    assert!(pictures[0] == pictures[1], "same as in a new renderer");
+}
+
+/// Textures of a single color, sampled as plain numbers.
+fn data_texture(studio: &mut Studio, color: [u8; 3]) -> Option<TextureHandle> {
+    let [r, g, b] = color;
+    let image = RgbaImage::from_pixel(4, 4, Rgba([r, g, b, 255]));
+    Some(
+        studio
+            .try_texture(&image, ColorSpace::Linear, Filter::Linear)
+            .unwrap(),
+    )
+}
+
+#[test]
+fn roughness_is_green_and_metallic_is_blue() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mut scene = sunlit(Vec3::new(0.3, 0.2, 1.0));
+    scene.sky = colorful_sky();
+    let base = MaterialData {
+        base_color: GOLD.extend(1.0),
+        ..Default::default()
+    };
+    let mut draw = |data| {
+        let picture = turned_square(&mut studio, scene.clone(), data, Mat4::IDENTITY);
+        *picture.get_pixel(CENTER.0, CENTER.1)
+    };
+    let expected = draw(MaterialData {
+        roughness: 51.0 / 255.0 * 0.9,
+        metallic: 230.0 / 255.0 * 0.5,
+        ..base
+    });
+    let swapped = draw(MaterialData {
+        roughness: 230.0 / 255.0 * 0.9,
+        metallic: 51.0 / 255.0 * 0.5,
+        ..base
+    });
+    assert!(
+        (0..3).any(|i| expected.0[i].abs_diff(swapped.0[i]) > 20),
+        "swapping would not show: {expected:?}, {swapped:?}"
+    );
+    let texture = data_texture(&mut studio, [255, 51, 230]);
+    let picture = turned_square(
+        &mut studio,
+        scene,
+        MaterialData {
+            roughness: 0.9,
+            metallic: 0.5,
+            metallic_roughness_texture: texture,
+            ..base
+        },
+        Mat4::IDENTITY,
+    );
+    let actual = *picture.get_pixel(CENTER.0, CENTER.1);
+    for i in 0..3 {
+        assert!(
+            actual.0[i].abs_diff(expected.0[i]) <= 1,
+            "{actual:?}, {expected:?}"
+        );
+    }
+}
+
+/// A bump leans the same way in the world however the texture is laid on the
+/// mesh and whichever side of it is seen.
+#[test]
+fn normal_textures_bend_the_light_the_right_way() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let (straight, mirror) = (Mat4::IDENTITY, Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0)));
+    let behind = Mat4::from_rotation_y(PI);
+    let slanted = Mat4::from_rotation_y(0.5) * Mat4::from_rotation_x(-0.3);
+    let same: fn(Vec2) -> Vec2 = |uv| uv;
+    // Each layout with the directions of +U and of up in the image.
+    let layouts = [
+        (same, Vec3::X, Vec3::Y),
+        (|uv| Vec2::new(1.0 - uv.x, uv.y), Vec3::NEG_X, Vec3::Y),
+        (|uv| Vec2::new(uv.x, 1.0 - uv.y), Vec3::X, Vec3::NEG_Y),
+        // A quarter of a turn, repeated.
+        (|uv| Vec2::new(uv.y, 1.0 - uv.x) * 3.0, Vec3::NEG_Y, Vec3::X),
+    ];
+    let sun = Vec3::new(0.4, 0.3, 0.8);
+    for (layout, right, up) in layouts {
+        let mut data = quad();
+        for vertex in &mut data.vertices {
+            vertex.uv = layout(vertex.uv);
+        }
+        let mesh = studio.renderer.add_mesh(&studio.gpu, &data).unwrap();
+        for (texel, lean) in [
+            ([204, 128, 230], Vec2::X),
+            ([52, 128, 230], Vec2::NEG_X),
+            ([128, 204, 230], Vec2::Y),
+            ([128, 52, 230], Vec2::NEG_Y),
+            ([128, 128, 255], Vec2::ZERO),
+        ] {
+            let normal_texture = data_texture(&mut studio, texel);
+            for (transform, normal_scale) in [
+                (straight, 1.0),
+                (straight, 0.5),
+                (mirror, 1.0),
+                (behind, 1.0),
+                (behind * mirror, 1.0),
+                (slanted, 1.0),
+            ] {
+                let material = studio.material(MaterialData {
+                    base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
+                    normal_texture,
+                    normal_scale,
+                    double_sided: true,
+                    ..Default::default()
+                });
+                let mut scene = sunlit(sun);
+                let large = Mat4::from_scale(Vec3::new(8.0, 8.0, 1.0));
+                scene
+                    .meshes
+                    .push(instance(mesh, material, transform * large));
+
+                let texel = texel.map(|c: u8| (f32::from(c) - 128.0) / 127.5);
+                let side = lean * texel[0].abs().max(texel[1].abs()) * normal_scale;
+                let depth = if lean == Vec2::ZERO { 1.0 } else { texel[2] };
+                let bent = right * side.x + up * side.y + Vec3::Z * depth;
+                let mut normal = (Mat3::from_mat4(transform) * bent).normalize();
+                if normal.z < 0.0 {
+                    normal = -normal;
+                }
+                let expected = Surface {
+                    normal,
+                    ..matte([0.5; 3])
+                }
+                .lit(sun, PI, 0.0);
+                assert_color(&studio.draw(&scene), CENTER, expected);
+            }
+        }
+    }
+}
+
+/// The highlight of a small polished ball is thinner than a pixel. It must not
+/// blink as the ball moves.
+#[test]
+fn highlights_of_small_things_do_not_flicker() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let brightest = [0.0, 0.2, 0.4, 0.6, 0.8].map(|shift: f32| {
+        // One meter per pixel.
+        let mut scene = sunlit(Vec3::new(0.4, 0.5, 1.0));
+        scene.camera.projection = Projection::Orthographic {
+            height: SIZE as f32,
+            far: 1000.0,
+        };
+        scene.camera.position.z = 100.0;
+        // Low enough for the brightest pixel not to saturate.
+        scene.sun.color = Vec3::splat(0.2);
+        scene.objects.push(Object {
+            shape: Shape::Sphere,
+            transform: Mat4::from_translation(Vec3::new(shift, shift * 0.5, 0.0))
+                * Mat4::from_scale(Vec3::splat(40.0)),
+            material: Material {
+                color: Vec3::ZERO,
+                roughness: 0.05,
+                ..Default::default()
+            },
+        });
+        let picture = studio.draw(&scene);
+        picture.pixels().map(|pixel| pixel.0[0]).max().unwrap()
+    });
+    let (min, max) = (
+        *brightest.iter().min().unwrap(),
+        *brightest.iter().max().unwrap(),
+    );
+    assert!(min > 60 && max - min < 60, "{brightest:?}");
+}
+
+#[test]
+fn shapes_can_be_metal_and_give_off_light() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mut scene = sunlit(Vec3::NEG_Z);
+    scene.objects.push(Object {
+        shape: Shape::Cube,
+        transform: Mat4::IDENTITY,
+        material: Material {
+            emissive: Vec3::new(0.1, 0.4, 2.0),
+            ..Default::default()
+        },
+    });
+    assert_color(&studio.draw(&scene), CENTER, [0.1, 0.4, 2.0]);
+
+    let mut scene = evenly_lit(2.0);
+    scene.objects.push(Object {
+        shape: Shape::Cube,
+        transform: Mat4::IDENTITY,
+        material: Material {
+            color: GOLD,
+            metallic: 1.0,
+            ..Default::default()
+        },
+    });
+    let gold = Surface {
+        metallic: 1.0,
+        roughness: Material::default().roughness,
+        ..matte(GOLD.to_array())
+    };
+    assert_color(&studio.draw(&scene), CENTER, gold.lit(Vec3::Z, 0.0, 1.0));
 }

@@ -176,8 +176,9 @@ pub enum LightKind {
     },
 }
 
-/// Sky gradient, also used as ambient light and distance haze.
-#[derive(Debug, Clone, Copy)]
+/// Sky gradient, also used as light from all around, reflections and distance
+/// haze.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sky {
     pub zenith: Vec3,
     pub horizon: Vec3,
@@ -224,11 +225,10 @@ pub struct Material {
     pub color: Vec3,
     /// 0 is a mirror-like highlight, 1 is fully matte.
     pub roughness: f32,
-    /// 0 is plastic, wood or stone; 1 is bare metal. No effect yet: it waits
-    /// for physically based lighting.
+    /// 0 is plastic, wood or stone; 1 is bare metal, whose color is the one of
+    /// its reflections.
     pub metallic: f32,
-    /// Light the surface gives off by itself. No effect yet, unlike
-    /// [`MaterialData::emissive`](crate::MaterialData::emissive).
+    /// Light the surface gives off by itself.
     pub emissive: Vec3,
     /// Draws a one-meter grid in world space, useful as a ruler on floors.
     pub grid: bool,

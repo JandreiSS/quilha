@@ -37,11 +37,12 @@ impl OffscreenTarget {
         view: View<'_>,
     ) -> Result<RgbaImage, RenderError> {
         let size = (self.texture.width(), self.texture.height());
-        let buffer = gpu.checked(|| {
+        let drawn = gpu.checked(|| {
             let target = self.texture.create_view(&Default::default());
             renderer.render(gpu, &target, size, view)?;
             Ok::<_, RenderError>(self.copy_to_buffer(gpu))
-        })??;
+        });
+        let buffer = drawn.inspect_err(|_| renderer.discard_frame())??;
         self.read(gpu, &buffer)
     }
 
@@ -54,10 +55,11 @@ impl OffscreenTarget {
         view: View<'_>,
     ) -> Result<FrameTimings, RenderError> {
         let size = (self.texture.width(), self.texture.height());
-        let cpu = gpu.checked(|| {
+        let drawn = gpu.checked(|| {
             let target = self.texture.create_view(&Default::default());
             renderer.render_measured(gpu, &target, size, view)
-        })??;
+        });
+        let cpu = drawn.inspect_err(|_| renderer.discard_frame())??;
         renderer.timings(gpu, cpu)
     }
 

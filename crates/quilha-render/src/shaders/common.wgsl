@@ -13,6 +13,8 @@ struct Globals {
     // rgb: color, a: haze distance
     horizon: vec4f,
     ground: vec4f,
+    // Diffuse light by the height of the normal: constant, linear and squared.
+    irradiance: array<vec4f, 3>,
 }
 
 struct Instance {
@@ -20,8 +22,10 @@ struct Instance {
     normal: mat4x4f,
     // rgb: color, a: roughness. Both multiply the material.
     color: vec4f,
-    // x: 1 to draw the grid
+    // x: 1 to draw the grid, y: metallic, which multiplies the material
     options: vec4f,
+    // rgb: added to the material
+    emissive: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;

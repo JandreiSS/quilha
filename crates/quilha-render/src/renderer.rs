@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use glam::Vec4;
 use image::{Rgba, RgbaImage};
 
+use crate::environment::Environment;
 use crate::graph::{ColorOutput, Graph, GraphError, PassSpec, TextureId, TexturePool, TextureSpec};
 use crate::handle::RendererId;
 use crate::material::Material;
@@ -46,6 +46,7 @@ pub struct Renderer {
     shader_watch: Option<ShaderWatch>,
     mipmaps: MipmapGenerator,
     globals: wgpu::Buffer,
+    environment: Environment,
     instances: InstanceBuffer,
     meshes: Vec<Mesh>,
     textures: Vec<Texture>,
@@ -88,7 +89,8 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let instances = InstanceBuffer::new(device, &layouts.scene, &globals, 64);
+        let environment = Environment::new(device, &layouts.environment, &globals);
+        let instances = InstanceBuffer::new(device, &layouts.scene, &globals, &environment, 64);
         let mipmaps = MipmapGenerator::new(device);
 
         let meshes = vec![
@@ -111,7 +113,11 @@ impl Renderer {
         let plain = Material::new(
             gpu,
             &layouts.material,
-            &MaterialData::default(),
+            // Shapes bring their own values, which multiply these.
+            &MaterialData {
+                metallic: 1.0,
+                ..Default::default()
+            },
             [WHITE, WHITE, FLAT_NORMAL, WHITE].map(|index| &textures[index]),
         );
 
@@ -125,6 +131,7 @@ impl Renderer {
             shader_watch: shader_folder.map(ShaderWatch::new),
             mipmaps,
             globals,
+            environment,
             instances,
             meshes,
             textures,
@@ -207,6 +214,7 @@ impl Renderer {
         match built {
             Ok(pipelines) => {
                 self.pipelines = pipelines;
+                self.environment.forget();
                 tracing::info!("shaders loaded from {}", watch.folder().display());
             }
             Err(error) => tracing::error!(
@@ -271,7 +279,16 @@ impl Renderer {
         self.pool = pool;
         recorded.map_err(|error: GraphError| RenderError::Passes(error.to_string()))?;
         gpu.queue.submit([encoder.finish()]);
+        if let View::Scene(scene) = view {
+            self.environment.set_drawn(&scene.sky);
+        }
         Ok(())
+    }
+
+    /// Makes again what a frame refused by the GPU may have left broken.
+    pub(crate) fn discard_frame(&mut self) {
+        self.pool = TexturePool::default();
+        self.environment.forget();
     }
 
     /// Everything the frame draws, from the first pass to `target`.
@@ -310,7 +327,10 @@ impl Renderer {
                     },
                 );
             }
-            View::Scene(_) => {
+            View::Scene(scene) => {
+                let tables = self
+                    .environment
+                    .passes(&mut graph, &self.pipelines, &scene.sky);
                 let hdr = graph.texture(multisampled("hdr", HDR_FORMAT));
                 let depth = graph.texture(multisampled("depth", DEPTH_FORMAT));
                 graph.pass(
@@ -322,7 +342,7 @@ impl Renderer {
                             clear: wgpu::Color::BLACK,
                         }),
                         depth: Some(depth),
-                        reads: Vec::new(),
+                        reads: tables,
                     },
                     |pass, _| self.draw_scene(pass),
                 );
@@ -393,7 +413,7 @@ impl Renderer {
         for mesh in &scene.meshes {
             if let Some(draw) = self.mesh_draw(mesh) {
                 self.draws.push(draw);
-                instances.push(Instance::new(mesh.transform, Vec4::ONE, false));
+                instances.push(Instance::from_mesh(mesh.transform));
             }
         }
         if instances.len() > self.max_instances {
@@ -414,6 +434,7 @@ impl Renderer {
                 &gpu.device,
                 &self.layouts.scene,
                 &self.globals,
+                &self.environment,
                 instances.len().next_power_of_two().min(self.max_instances),
             );
         }
@@ -480,6 +501,7 @@ impl InstanceBuffer {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         globals: &wgpu::Buffer,
+        environment: &Environment,
         capacity: usize,
     ) -> Self {
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -488,6 +510,7 @@ impl InstanceBuffer {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let [sky, brdf, sampler] = environment.resources();
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("scene"),
             layout,
@@ -499,6 +522,18 @@ impl InstanceBuffer {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: sky,
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: brdf,
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: sampler,
                 },
             ],
         });
@@ -551,6 +586,8 @@ mod tests {
             for (name, contents) in [
                 ("common.wgsl", COMMON),
                 ("sky.wgsl", SKY),
+                ("brdf.wgsl", include_str!("shaders/brdf.wgsl")),
+                ("environment.wgsl", ENVIRONMENT),
                 ("scene.wgsl", SCENE),
                 ("tonemap.wgsl", TONEMAP),
                 ("triangle.wgsl", include_str!("shaders/triangle.wgsl")),
@@ -574,6 +611,7 @@ mod tests {
 
     const COMMON: &str = include_str!("shaders/common.wgsl");
     const SKY: &str = include_str!("shaders/sky.wgsl");
+    const ENVIRONMENT: &str = include_str!("shaders/environment.wgsl");
     const SCENE: &str = include_str!("shaders/scene.wgsl");
     const TONEMAP: &str = include_str!("shaders/tonemap.wgsl");
 
@@ -642,7 +680,7 @@ mod tests {
             ),
             ("cut in a character", ("scene.wgsl", cut_character)),
             ("syntax", scene("fn fs_main(", "fn fs_main((")),
-            ("type", scene("var albedo = ", "var albedo: u32 = ")),
+            ("type", scene("var color = ", "var color: u32 = ")),
             ("entry point", scene("fn fs_main(", "fn renamed(")),
             ("vertex input", scene("@location(2) uv", "@location(5) uv")),
             (
@@ -664,6 +702,13 @@ mod tests {
                     "    alpha_cutoff: f32, more: vec4f,",
                 ),
             ),
+            (
+                "environment entry",
+                (
+                    "environment.wgsl",
+                    edited(ENVIRONMENT, "fn fs_brdf(", "fn renamed(").into_bytes(),
+                ),
+            ),
             ("tonemap syntax", tonemap("fn fs_main(", "fn fs_main((")),
             (
                 "tonemap input",
@@ -681,6 +726,13 @@ mod tests {
         folder.write("tonemap.wgsl", TONEMAP);
         let [r, g, b, _] = corner(&look());
         assert!(r == 0 && g > 200 && b == 0, "{r} {g} {b}");
+
+        // The light of the sky follows its shader too.
+        let color = "fn sky_color(direction: vec3f) -> vec3f {";
+        let dark = format!("{color} if direction.y < 9.0 {{ return vec3f(0.0); }}");
+        folder.write("sky.wgsl", edited(SKY, color, &dark));
+        let middle = |image: &RgbaImage| image.get_pixel(16, 16).0;
+        assert_ne!(middle(&look()), middle(&original));
         folder.write("sky.wgsl", SKY);
         assert!(look() == original);
     }
@@ -815,65 +867,8 @@ mod tests {
         }
     }
 
-    /// The scene shader does not read these maps yet, but M4 will.
-    #[test]
-    fn data_maps_are_bound_to_their_own_slots() {
-        let Some(gpu) = open_gpu() else { return };
-        let folder = ShaderFolder::new("maps");
-        folder.write(
-            "scene.wgsl",
-            edited(
-                SCENE,
-                "@fragment\nfn fs_main(",
-                "\
-@group(1) @binding(3) var roughness_map: texture_2d<f32>;
-@group(1) @binding(4) var roughness_sampler: sampler;
-@group(1) @binding(5) var normal_map: texture_2d<f32>;
-@group(1) @binding(6) var normal_sampler: sampler;
-@fragment
-fn fs_main(",
-            )
-            .replace(
-                "    let instance = instances[in.instance];",
-                "    if in.uv.x < 9.0 {
-        return vec4f(textureSample(roughness_map, roughness_sampler, in.uv).r,
-            textureSample(normal_map, normal_sampler, in.uv).g, 0.0, 1.0);
-    }
-    let instance = instances[in.instance];",
-            ),
-        );
-        let mut renderer =
-            Renderer::with_shader_folder(&gpu, OffscreenTarget::FORMAT, Some(folder.0.clone()));
-        let mut map = |color| {
-            let data = TextureData {
-                image: &RgbaImage::from_pixel(2, 2, Rgba(color)),
-                color_space: ColorSpace::Linear,
-                sampling: Sampling::default(),
-            };
-            Some(renderer.add_texture(&gpu, data).unwrap())
-        };
-        let data = MaterialData {
-            metallic_roughness_texture: map([255, 0, 0, 255]),
-            normal_texture: map([0, 255, 0, 255]),
-            ..Default::default()
-        };
-        let material = renderer.add_material(&gpu, data).unwrap();
-        let mesh = renderer.add_mesh(&gpu, &MeshData::cube()).unwrap();
-        let scene = Scene {
-            meshes: vec![MeshInstance {
-                mesh,
-                material,
-                transform: Mat4::from_translation(Vec3::new(0.0, 1.7, 3.0)),
-            }],
-            ..Default::default()
-        };
-        let image = draw(&gpu, &mut renderer, View::Scene(&scene));
-        let [r, g, b, _] = image.get_pixel(16, 16).0;
-        assert!(r > 200 && g > 200 && b == 0, "{r} {g} {b}");
-    }
-
-    /// No visible slot takes linear textures yet, so this one goes around the
-    /// check of [`Renderer::add_material`].
+    /// The slots of linear textures do not show their values directly, so this
+    /// one goes around the check of [`Renderer::add_material`].
     #[test]
     fn linear_textures_keep_their_values() {
         let Some(gpu) = open_gpu() else { return };

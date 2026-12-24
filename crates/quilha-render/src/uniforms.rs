@@ -4,6 +4,7 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec3, Vec4};
 
+use crate::environment::irradiance;
 use crate::{Camera, Object, Projection, Scene};
 
 /// Turns normals so that they stay perpendicular under non-uniform scale. The
@@ -53,6 +54,7 @@ pub(crate) struct Globals {
     zenith: Vec4,
     horizon: Vec4,
     ground: Vec4,
+    irradiance: [Vec4; 3],
 }
 
 impl Globals {
@@ -81,6 +83,7 @@ impl Globals {
             zenith: scene.sky.zenith.extend(0.0),
             horizon: scene.sky.horizon.extend(scene.haze_distance.max(1e-3)),
             ground: scene.sky.ground.extend(0.0),
+            irradiance: irradiance(&scene.sky).map(|light| light.extend(0.0)),
         }
     }
 }
@@ -93,22 +96,31 @@ pub(crate) struct Instance {
     normal: Mat4,
     color: Vec4,
     options: Vec4,
+    emissive: Vec4,
 }
 
 impl Instance {
-    pub fn new(transform: Mat4, color: Vec4, grid: bool) -> Self {
+    /// Leaves everything to the material.
+    pub fn from_mesh(transform: Mat4) -> Self {
         Self {
             model: transform,
             normal: normal_matrix(transform),
-            color,
-            options: Vec4::new(f32::from(u8::from(grid)), 0.0, 0.0, 0.0),
+            color: Vec4::ONE,
+            options: Vec4::new(0.0, 1.0, 0.0, 0.0),
+            emissive: Vec4::ZERO,
         }
     }
 
     pub fn from_object(object: &Object) -> Self {
         let material = &object.material;
-        let color = material.color.extend(material.roughness.clamp(0.0, 1.0));
-        Self::new(object.transform, color, material.grid)
+        let grid = f32::from(u8::from(material.grid));
+        let metallic = material.metallic.clamp(0.0, 1.0);
+        Self {
+            color: material.color.extend(material.roughness.clamp(0.0, 1.0)),
+            options: Vec4::new(grid, metallic, 0.0, 0.0),
+            emissive: material.emissive.extend(0.0),
+            ..Self::from_mesh(object.transform)
+        }
     }
 }
 

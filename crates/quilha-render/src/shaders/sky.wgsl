@@ -1,5 +1,7 @@
 // The sky gradient and the sun disc.
 
+// Without the sun. `environment.rs` integrates this same gradient, so both
+// must change together.
 fn sky_color(direction: vec3f) -> vec3f {
     if direction.y < 0.0 {
         return mix(globals.horizon.rgb, globals.ground.rgb, smoothstep(0.0, 0.3, -direction.y));

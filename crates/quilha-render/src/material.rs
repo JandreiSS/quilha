@@ -6,9 +6,6 @@ use crate::{ColorSpace, Gpu, RenderError, TextureHandle};
 
 /// Surface of a mesh, following glTF's metallic-roughness model. Textures
 /// multiply the value of the same name. Colors are linear RGB.
-///
-/// Metallic, the metallic-roughness texture and the normal texture are stored
-/// but not visible yet: they wait for physically based lighting.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MaterialData {
     /// Color and opacity. Opacity only matters with `alpha_cutoff`.
@@ -19,6 +16,7 @@ pub struct MaterialData {
     pub roughness: f32,
     /// Roughness in green, metallic in blue.
     pub metallic_roughness_texture: Option<TextureHandle>,
+    /// Tangent space, with green pointing up in the image, as in glTF.
     pub normal_texture: Option<TextureHandle>,
     pub normal_scale: f32,
     /// Light the surface gives off by itself.

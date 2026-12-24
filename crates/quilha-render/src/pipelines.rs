@@ -1,6 +1,8 @@
+use crate::environment::{BRDF_FORMAT, SKY_FORMAT};
 use crate::material::create_material_layout;
 use crate::mesh::Vertex;
 use crate::shaders::ShaderSources;
+use crate::texture::texture_binding;
 use crate::uniforms::{Globals, Instance};
 
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -13,9 +15,12 @@ pub(crate) struct Layouts {
     pub scene: wgpu::BindGroupLayout,
     pub material: wgpu::BindGroupLayout,
     pub tonemap: wgpu::BindGroupLayout,
+    /// Globals only.
+    pub environment: wgpu::BindGroupLayout,
     empty_pipeline: wgpu::PipelineLayout,
     scene_pipeline: wgpu::PipelineLayout,
     tonemap_pipeline: wgpu::PipelineLayout,
+    environment_pipeline: wgpu::PipelineLayout,
 }
 
 impl Layouts {
@@ -30,6 +35,12 @@ impl Layouts {
             },
             count: None,
         };
+        let fragment = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty,
+            count: None,
+        };
         let scene = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("scene"),
             entries: &[
@@ -39,22 +50,34 @@ impl Layouts {
                     wgpu::BufferBindingType::Storage { read_only: true },
                     size_of::<Instance>(),
                 ),
+                fragment(4, texture_binding()),
+                fragment(5, texture_binding()),
+                fragment(
+                    6,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
             ],
+        });
+        let environment = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("environment"),
+            entries: &[entry(
+                0,
+                wgpu::BufferBindingType::Uniform,
+                size_of::<Globals>(),
+            )],
         });
         let material = create_material_layout(device);
         let tonemap = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("tonemap"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
+            entries: &[fragment(
+                0,
+                wgpu::BindingType::Texture {
                     // Multisampled textures are read sample by sample.
                     sample_type: wgpu::TextureSampleType::Float { filterable: false },
                     view_dimension: wgpu::TextureViewDimension::D2,
                     multisampled: true,
                 },
-                count: None,
-            }],
+            )],
         });
         let pipeline_layout = |bind_group_layouts: &[_]| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -66,9 +89,11 @@ impl Layouts {
             empty_pipeline: pipeline_layout(&[]),
             scene_pipeline: pipeline_layout(&[Some(&scene), Some(&material)]),
             tonemap_pipeline: pipeline_layout(&[Some(&tonemap)]),
+            environment_pipeline: pipeline_layout(&[Some(&environment)]),
             scene,
             material,
             tonemap,
+            environment,
         }
     }
 }
@@ -85,6 +110,8 @@ pub(crate) struct Pipelines {
     pub triangle: wgpu::RenderPipeline,
     pub sky: wgpu::RenderPipeline,
     pub tonemap: wgpu::RenderPipeline,
+    pub brdf_table: wgpu::RenderPipeline,
+    pub sky_table: wgpu::RenderPipeline,
     /// Indexed by [`Faces`].
     meshes: [wgpu::RenderPipeline; 4],
 }
@@ -100,6 +127,7 @@ impl Pipelines {
         let triangle = sources.triangle().compile(device);
         let scene = sources.scene().compile(device);
         let tonemap = sources.tonemap().compile(device);
+        let environment = sources.environment().compile(device);
         let vertex_layout = wgpu::VertexBufferLayout {
             array_stride: size_of::<Vertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
@@ -139,7 +167,21 @@ impl Pipelines {
             samples: SAMPLES,
             format,
         };
+        let table = |label, fragment_entry, format| {
+            PipelineSpec {
+                label,
+                layout: &layouts.environment_pipeline,
+                shader: &environment,
+                entries: ("vs_main", fragment_entry),
+                samples: 1,
+                format,
+                ..generated
+            }
+            .build(device)
+        };
         Self {
+            brdf_table: table("brdf table", "fs_brdf", BRDF_FORMAT),
+            sky_table: table("sky light", "fs_sky_light", SKY_FORMAT),
             triangle: generated.build(device),
             sky: PipelineSpec {
                 label: "sky",
@@ -173,6 +215,7 @@ impl Pipelines {
     }
 }
 
+#[derive(Clone, Copy)]
 struct PipelineSpec<'a> {
     label: &'a str,
     layout: &'a wgpu::PipelineLayout,

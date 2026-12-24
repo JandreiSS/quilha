@@ -13,6 +13,8 @@ const POLL_INTERVAL: Duration = Duration::from_millis(250);
 pub(crate) struct ShaderSources {
     common: Cow<'static, str>,
     sky: Cow<'static, str>,
+    brdf: Cow<'static, str>,
+    environment: Cow<'static, str>,
     scene: Cow<'static, str>,
     tonemap: Cow<'static, str>,
     triangle: Cow<'static, str>,
@@ -22,6 +24,8 @@ impl ShaderSources {
     pub const EMBEDDED: Self = Self {
         common: Cow::Borrowed(include_str!("shaders/common.wgsl")),
         sky: Cow::Borrowed(include_str!("shaders/sky.wgsl")),
+        brdf: Cow::Borrowed(include_str!("shaders/brdf.wgsl")),
+        environment: Cow::Borrowed(include_str!("shaders/environment.wgsl")),
         scene: Cow::Borrowed(include_str!("shaders/scene.wgsl")),
         tonemap: Cow::Borrowed(include_str!("shaders/tonemap.wgsl")),
         triangle: Cow::Borrowed(include_str!("shaders/triangle.wgsl")),
@@ -39,6 +43,8 @@ impl ShaderSources {
         Ok(Self {
             common: file("common.wgsl")?,
             sky: file("sky.wgsl")?,
+            brdf: file("brdf.wgsl")?,
+            environment: file("environment.wgsl")?,
             scene: file("scene.wgsl")?,
             tonemap: file("tonemap.wgsl")?,
             triangle: file("triangle.wgsl")?,
@@ -52,7 +58,21 @@ impl ShaderSources {
             files: vec![
                 ("common.wgsl", &self.common),
                 ("sky.wgsl", &self.sky),
+                ("brdf.wgsl", &self.brdf),
                 ("scene.wgsl", &self.scene),
+            ],
+        }
+    }
+
+    /// The tables that light surfaces from the sky.
+    pub fn environment(&self) -> ShaderModule<'_> {
+        ShaderModule {
+            label: "environment",
+            files: vec![
+                ("common.wgsl", &self.common),
+                ("sky.wgsl", &self.sky),
+                ("brdf.wgsl", &self.brdf),
+                ("environment.wgsl", &self.environment),
             ],
         }
     }
@@ -74,7 +94,9 @@ impl ShaderSources {
     /// Helps to find the line of an error, which counts from the start of the
     /// joined text.
     pub fn line_guide(&self) -> String {
-        self.scene().line_guide()
+        [self.scene(), self.environment()]
+            .map(|module| module.line_guide())
+            .join("\n")
     }
 }
 
