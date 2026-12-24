@@ -1,5 +1,9 @@
 // The surface of a mesh.
 
+// Reads textures a little sharper than one picture alone could take, as each
+// pixel is the average of many.
+const MIP_BIAS = -0.5;
+
 struct Material {
     base_color: vec4f,
     emissive: vec3f,
@@ -19,3 +23,7 @@ struct Material {
 @group(1) @binding(6) var normal_sampler: sampler;
 @group(1) @binding(7) var emissive_texture: texture_2d<f32>;
 @group(1) @binding(8) var emissive_sampler: sampler;
+
+fn sample(image: texture_2d<f32>, image_sampler: sampler, uv: vec2f) -> vec4f {
+    return textureSampleBias(image, image_sampler, uv, MIP_BIAS);
+}

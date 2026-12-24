@@ -2,12 +2,13 @@
 //! counterpart, including the alignment.
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
+use glam::{Mat3, Mat4, Vec3, Vec4};
 
 use crate::clusters::{Clusters, GRID};
 use crate::environment::irradiance;
 use crate::shadows::{CASCADES, LOCAL_MAPS, ShadowView};
-use crate::{Camera, Light, LightKind, Object, Projection, Scene};
+use crate::temporal::{Moment, Viewpoint};
+use crate::{Light, LightKind, Object, Projection, Scene};
 
 /// Turns normals so that they stay perpendicular under non-uniform scale. The
 /// length of the result is arbitrary.
@@ -62,32 +63,27 @@ pub(crate) struct Globals {
     cascade_texels: Vec4,
     sun_shadows: [Mat4; CASCADES],
     local_shadows: [Mat4; LOCAL_MAPS],
+    previous_view_projection: Mat4,
+    previous_sky: Mat4,
+    jitter: Vec4,
+    temporal: Vec4,
 }
 
 impl Globals {
+    /// Of a scene that stands still, before [`Globals::at`].
     pub fn new(
         scene: &Scene,
-        size: (u32, u32),
+        viewpoint: &Viewpoint,
         clusters: &Clusters,
         cascades: Option<&[ShadowView; CASCADES]>,
         local_shadows: &[ShadowView],
     ) -> Self {
-        let size = Vec2::new(size.0 as f32, size.1 as f32);
-        let aspect = size.x / size.y;
-        // Leaving the position out keeps the sky steady far from the origin. An
-        // orthographic sky would be a single color, since all rays are parallel.
-        let sky_camera = Camera {
-            position: Vec3::ZERO,
-            near: 1.0,
-            projection: Projection::Perspective,
-            ..scene.camera
-        };
         let forward = scene.camera.forward();
         // Far beyond any use, but inside the limits of f32.
         let exposure = scene.camera.exposure.clamp(-32.0, 32.0).exp2();
         Self {
-            view_projection: scene.camera.view_projection(aspect),
-            sky_directions: sky_camera.view_projection(aspect).inverse(),
+            view_projection: viewpoint.view_projection,
+            sky_directions: viewpoint.sky.inverse(),
             camera: match scene.camera.projection {
                 Projection::Perspective => scene.camera.position.extend(1.0),
                 Projection::Orthographic { .. } => (-scene.camera.forward()).extend(0.0),
@@ -103,8 +99,8 @@ impl Globals {
             irradiance: irradiance(&scene.sky).map(|light| light.extend(0.0)),
             view_depth: forward.extend(-forward.dot(scene.camera.position)),
             clusters: Vec4::new(
-                GRID[0] as f32 / size.x,
-                GRID[1] as f32 / size.y,
+                GRID[0] as f32 / viewpoint.size.0 as f32,
+                GRID[1] as f32 / viewpoint.size.1 as f32,
                 clusters.depth_scale,
                 clusters.depth_offset,
             ),
@@ -119,6 +115,22 @@ impl Globals {
                     .get(index)
                     .map_or(Mat4::ZERO, |view| view.view_projection)
             }),
+            previous_view_projection: viewpoint.view_projection,
+            previous_sky: viewpoint.sky,
+            jitter: Vec4::ZERO,
+            temporal: Vec4::ZERO,
+        }
+    }
+
+    /// The same scene in one of the pictures drawn of it.
+    pub fn at(&self, moment: &Moment) -> Self {
+        let jitter = moment.jitter.extend(0.0);
+        Self {
+            view_projection: Mat4::from_translation(jitter) * self.view_projection,
+            sky_directions: self.sky_directions * Mat4::from_translation(-jitter),
+            jitter: jitter.extend(0.0),
+            temporal: Vec4::new(0.0, moment.count as f32, 0.0, 0.0),
+            ..*self
         }
     }
 }
@@ -132,6 +144,7 @@ pub(crate) struct Instance {
     color: Vec4,
     options: Vec4,
     emissive: Vec4,
+    previous: Mat4,
 }
 
 impl Instance {
@@ -143,6 +156,7 @@ impl Instance {
             color: Vec4::ONE,
             options: Vec4::new(0.0, 1.0, 0.0, 0.0),
             emissive: Vec4::ZERO,
+            previous: transform,
         }
     }
 

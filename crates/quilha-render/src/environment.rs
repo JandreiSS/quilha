@@ -21,18 +21,13 @@ pub(crate) struct Environment {
     brdf_table: wgpu::TextureView,
     sky_table: wgpu::TextureView,
     sampler: wgpu::Sampler,
-    globals: wgpu::BindGroup,
     has_brdf: bool,
     /// The sky in the table now.
     sky: Option<Sky>,
 }
 
 impl Environment {
-    pub fn new(
-        device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        globals: &wgpu::Buffer,
-    ) -> Self {
+    pub fn new(device: &wgpu::Device) -> Self {
         let table = |label, (width, height), format| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -57,14 +52,6 @@ impl Environment {
                 min_filter: wgpu::FilterMode::Linear,
                 ..Default::default()
             }),
-            globals: device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("environment"),
-                layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: globals.as_entire_binding(),
-                }],
-            }),
             has_brdf: false,
             sky: None,
         }
@@ -85,6 +72,7 @@ impl Environment {
         &'f self,
         graph: &mut Graph<'f>,
         pipelines: &'f Pipelines,
+        globals: &'f wgpu::BindGroup,
         sky: &Sky,
     ) -> Vec<TextureId> {
         let mut written = Vec::new();
@@ -92,17 +80,13 @@ impl Environment {
             let target = graph.import(label, view);
             let spec = PassSpec {
                 label,
-                color: Some(ColorOutput {
-                    target,
-                    resolve: None,
-                    clear: wgpu::Color::BLACK,
-                }),
+                colors: vec![ColorOutput::new(target)],
                 depth: None,
                 reads: Vec::new(),
             };
             graph.pass(spec, move |pass, _| {
                 pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, &self.globals, &[]);
+                pass.set_bind_group(0, globals, &[]);
                 pass.draw(0..3, 0..1);
             });
             written.push(target);

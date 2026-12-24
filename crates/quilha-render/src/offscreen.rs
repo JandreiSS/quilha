@@ -29,24 +29,57 @@ impl OffscreenTarget {
         Ok(Self { texture })
     }
 
-    /// Draws one frame and returns it as an sRGB image.
+    /// Draws `view` as a picture of its own, with smooth edges, and returns it as
+    /// an sRGB image. The same view always gives the same image, whatever was
+    /// drawn before it.
+    ///
+    /// Meanwhile the scene stands still. To see how it looks in motion, as in a
+    /// window, use [`OffscreenTarget::frame`].
     pub fn capture(
         &self,
         gpu: &Gpu,
         renderer: &mut Renderer,
         view: View<'_>,
     ) -> Result<RgbaImage, RenderError> {
+        self.draw(gpu, renderer, |renderer, target, size| {
+            renderer.render_still(gpu, target, size, view)
+        })
+    }
+
+    /// Draws the next frame of a window and returns it as an sRGB image.
+    ///
+    /// It goes on from the last one drawn by `renderer`, so call it once for
+    /// each step of a movement. The first frame, or the one after a
+    /// [`capture`](OffscreenTarget::capture), has nothing to go on from: its
+    /// edges are not smooth yet.
+    pub fn frame(
+        &self,
+        gpu: &Gpu,
+        renderer: &mut Renderer,
+        view: View<'_>,
+    ) -> Result<RgbaImage, RenderError> {
+        self.draw(gpu, renderer, |renderer, target, size| {
+            renderer.render(gpu, target, size, view)
+        })
+    }
+
+    fn draw(
+        &self,
+        gpu: &Gpu,
+        renderer: &mut Renderer,
+        render: impl FnOnce(&mut Renderer, &wgpu::TextureView, (u32, u32)) -> Result<(), RenderError>,
+    ) -> Result<RgbaImage, RenderError> {
         let size = (self.texture.width(), self.texture.height());
         let drawn = gpu.checked(|| {
             let target = self.texture.create_view(&Default::default());
-            renderer.render(gpu, &target, size, view)?;
+            render(renderer, &target, size)?;
             Ok::<_, RenderError>(self.copy_to_buffer(gpu))
         });
         let buffer = drawn.inspect_err(|_| renderer.discard_frame())??;
         self.read(gpu, &buffer)
     }
 
-    /// Draws one frame without reading the image, waits for the GPU and returns
+    /// Draws the next frame of a window without reading the image, waits for the GPU and returns
     /// how long each part took.
     pub fn profile(
         &self,

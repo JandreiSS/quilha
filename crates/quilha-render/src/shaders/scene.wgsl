@@ -1,4 +1,5 @@
-// Meshes, lit by the sun, the sky and the lamps.
+// Meshes, lit by the sun, the sky and the lamps. `prepass.wgsl` draws them
+// first: only what it left closest to the camera is lit.
 
 // The tables of `environment.wgsl`.
 @group(0) @binding(4) var sky_table: texture_2d<f32>;
@@ -6,11 +7,14 @@
 @group(0) @binding(6) var table_sampler: sampler;
 
 struct Varyings {
-    @builtin(position) position: vec4f,
+    // Both passes must find exactly the same depth.
+    @builtin(position) @invariant position: vec4f,
     @location(0) world: vec3f,
     @location(1) normal: vec3f,
     @location(2) @interpolate(flat) instance: u32,
     @location(3) uv: vec2f,
+    // `world` in the previous frame
+    @location(4) previous: vec3f,
 }
 
 @vertex
@@ -27,6 +31,7 @@ fn vs_main(
     out.normal = (instances[index].normal * vec4f(normal, 0.0)).xyz;
     out.instance = index;
     out.uv = uv;
+    out.previous = (instances[index].previous * vec4f(position, 1.0)).xyz;
     return out;
 }
 
@@ -90,34 +95,43 @@ fn bend_normal(normal: vec3f, world: vec3f, uv: vec2f, texel: vec3f) -> vec3f {
     return normalize(bent);
 }
 
-@fragment
-fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-    let instance = instances[in.instance];
-    let base_color = material.base_color * textureSample(base_color_texture, base_color_sampler, in.uv);
-    let surface = textureSample(metallic_roughness_texture, metallic_roughness_sampler, in.uv);
-    let normal_texel = textureSample(normal_texture, normal_sampler, in.uv).xyz;
-    let emissive = instance.emissive.rgb
-        + material.emissive * textureSample(emissive_texture, emissive_sampler, in.uv).rgb;
-
+// The normal on the side that is seen, with the normal texture.
+fn seen_normal(in: Varyings, front: bool) -> vec3f {
+    let texel = sample(normal_texture, normal_sampler, in.uv).xyz;
     // Only double-sided materials show their back, where bumps become dents.
-    let bent = bend_normal(normalize(in.normal), in.world, in.uv, normal_texel);
-    let normal = select(-bent, bent, front);
+    let bent = bend_normal(normalize(in.normal), in.world, in.uv, texel);
+    return select(-bent, bent, front);
+}
 
+// `own` multiplies the material.
+fn seen_roughness(own: f32, normal: vec3f) -> f32 {
     // A curve that turns a lot inside a pixel reflects like a rougher surface.
     // Without this, highlights on it would flicker. From Kaplanyan et al. 2016
     // and Tokuyoshi and Kaplanyan 2019.
     let turn_x = dpdx(normal);
     let turn_y = dpdy(normal);
     let turn = min(0.5 * (dot(turn_x, turn_x) + dot(turn_y, turn_y)), 0.18);
+    let roughness = max(own * material.roughness, MIN_ROUGHNESS);
+    return sqrt(min(sqrt(pow(roughness, 4.0) + turn), 1.0));
+}
+
+@fragment
+fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    let instance = instances[in.instance];
+    let base_color = material.base_color * sample(base_color_texture, base_color_sampler, in.uv);
+    let surface = sample(metallic_roughness_texture, metallic_roughness_sampler, in.uv);
+    let emissive = instance.emissive.rgb
+        + material.emissive * sample(emissive_texture, emissive_sampler, in.uv).rgb;
+
+    let normal = seen_normal(in, front);
+    let roughness = seen_roughness(instance.color.a * surface.g, normal);
 
     if base_color.a < material.alpha_cutoff {
         discard;
     }
 
     let metallic = instance.options.y * material.metallic * surface.b;
-    let own_roughness = max(instance.color.a * material.roughness * surface.g, MIN_ROUGHNESS);
-    let alpha = min(sqrt(pow(own_roughness, 4.0) + turn), 1.0);
-    let roughness = sqrt(alpha);
+    let alpha = roughness * roughness;
     var color = instance.color.rgb * base_color.rgb;
     let grid = max(grid_lines(in.world.xz, 1.0, 0.015) * 0.35, grid_lines(in.world.xz, 5.0, 0.04) * 0.7);
     color = mix(color, color * 0.25, grid * instance.options.x);

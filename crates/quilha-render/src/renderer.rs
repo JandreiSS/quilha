@@ -11,12 +11,15 @@ use crate::graph::{ColorOutput, Graph, GraphError, PassSpec, TextureId, TextureP
 use crate::handle::RendererId;
 use crate::material::Material;
 use crate::mesh::Mesh;
-use crate::pipelines::{DEPTH_FORMAT, Faces, HDR_FORMAT, Layouts, Pipelines, SAMPLES};
+use crate::pipelines::{
+    DEPTH_FORMAT, Faces, HDR_FORMAT, Layouts, MOTION_FORMAT, NORMAL_FORMAT, Pipelines, SAMPLES,
+};
 use crate::profiler::Profiler;
 use crate::shaders::{ShaderSources, ShaderWatch};
 use crate::shadows::{
     CASCADES, LOCAL_MAPS, MapArray, ShadowMaps, ShadowView, cascades, local_views,
 };
+use crate::temporal::{STILL_SAMPLES, Step, Temporal, Viewpoint};
 use crate::texture::{MipmapGenerator, Texture};
 use crate::uniforms::{Globals, GpuLight, Instance, is_mirrored};
 use crate::{
@@ -53,6 +56,9 @@ pub struct Renderer {
     mipmaps: MipmapGenerator,
     globals: wgpu::Buffer,
     environment: Environment,
+    /// The globals, for passes that draw no mesh.
+    globals_bind_group: wgpu::BindGroup,
+    temporal: Temporal,
     lights: LightBuffers,
     shadow_maps: ShadowMaps,
     /// A matrix per shadow map, [`SHADOW_VIEW_STRIDE`] bytes apart: those of the
@@ -74,6 +80,14 @@ pub struct Renderer {
     excess_reported: bool,
     excess_lights_reported: bool,
     excess_shadows_reported: bool,
+}
+
+/// Place of a picture among the ones that make a still one. A frame of a window
+/// is both the first and the last.
+#[derive(Clone, Copy)]
+struct Order {
+    is_first: bool,
+    is_last: bool,
 }
 
 /// Uniforms read at an offset must start at a multiple of this.
@@ -111,7 +125,15 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let environment = Environment::new(device, &layouts.environment, &globals);
+        let globals_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("globals"),
+            layout: &layouts.globals,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: globals.as_entire_binding(),
+            }],
+        });
+        let environment = Environment::new(device);
         let lights = LightBuffers::new(device);
         let shadow_maps = ShadowMaps::new(device);
         let shadow_views = device.create_buffer(&wgpu::BufferDescriptor {
@@ -168,6 +190,8 @@ impl Renderer {
             mipmaps,
             globals,
             environment,
+            globals_bind_group,
+            temporal: Temporal::new(device),
             lights,
             shadow_maps,
             shadow_views,
@@ -268,7 +292,8 @@ impl Renderer {
         }
     }
 
-    /// Draws `view` to `target`, whose size in pixels is `size`.
+    /// Draws `view` to `target`, whose size in pixels is `size`, as the next
+    /// frame of a window.
     pub fn render(
         &mut self,
         gpu: &Gpu,
@@ -276,7 +301,19 @@ impl Renderer {
         size: (u32, u32),
         view: View<'_>,
     ) -> Result<(), RenderError> {
-        self.draw(gpu, target, size, view, None)
+        self.draw(gpu, target, size, view, false, None)
+    }
+
+    /// Draws `view` as a picture of its own, which does not depend on what was
+    /// drawn before. Takes the time of many frames.
+    pub(crate) fn render_still(
+        &mut self,
+        gpu: &Gpu,
+        target: &wgpu::TextureView,
+        size: (u32, u32),
+        view: View<'_>,
+    ) -> Result<(), RenderError> {
+        self.draw(gpu, target, size, view, true, None)
     }
 
     /// Like [`Renderer::render`], but takes the times of each pass. Returns the
@@ -290,7 +327,7 @@ impl Renderer {
     ) -> Result<Duration, RenderError> {
         let mut profiler = std::mem::take(&mut self.profiler);
         let start = Instant::now();
-        let drawn = self.draw(gpu, target, size, view, Some(&mut profiler));
+        let drawn = self.draw(gpu, target, size, view, false, Some(&mut profiler));
         let cpu = start.elapsed();
         self.profiler = profiler;
         drawn.map(|()| cpu)
@@ -307,23 +344,51 @@ impl Renderer {
         target: &wgpu::TextureView,
         size: (u32, u32),
         view: View<'_>,
-        profiler: Option<&mut Profiler>,
+        is_still: bool,
+        mut profiler: Option<&mut Profiler>,
     ) -> Result<(), RenderError> {
         self.reload_shaders(gpu);
-        if let View::Scene(scene) = view {
-            self.upload(gpu, scene, size);
-        }
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        // Out of `self` while the passes borrow it.
-        let mut pool = std::mem::take(&mut self.pool);
-        let recorded =
-            self.passes(gpu, target, size, view)
-                .execute(gpu, &mut pool, profiler, &mut encoder);
-        self.pool = pool;
-        recorded.map_err(|error: GraphError| RenderError::Passes(error.to_string()))?;
-        gpu.queue.submit([encoder.finish()]);
-        if let View::Scene(scene) = view {
-            self.environment.set_drawn(&scene.sky);
+        let globals = match view {
+            View::Triangle => None,
+            View::Scene(scene) => Some(self.upload(gpu, scene, size)),
+        };
+        let pictures = if is_still && globals.is_some() {
+            STILL_SAMPLES
+        } else {
+            1
+        };
+        for sample in 0..pictures {
+            let step = if is_still {
+                Step::Still { sample }
+            } else {
+                Step::Frame
+            };
+            if let Some(globals) = &globals {
+                let globals = globals.at(&self.temporal.moment(step));
+                // Reaches the GPU along with the next submission.
+                gpu.queue
+                    .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+            }
+            let order = Order {
+                is_first: sample == 0,
+                is_last: sample + 1 == pictures,
+            };
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            // Out of `self` while the passes borrow it.
+            let mut pool = std::mem::take(&mut self.pool);
+            let recorded = self.passes(gpu, target, size, view, order).execute(
+                gpu,
+                &mut pool,
+                profiler.as_deref_mut(),
+                &mut encoder,
+            );
+            self.pool = pool;
+            recorded.map_err(|error: GraphError| RenderError::Passes(error.to_string()))?;
+            gpu.queue.submit([encoder.finish()]);
+            if let View::Scene(scene) = view {
+                self.environment.set_drawn(&scene.sky);
+                self.temporal.advance();
+            }
         }
         Ok(())
     }
@@ -333,37 +398,38 @@ impl Renderer {
         self.pool = TexturePool::default();
         self.environment.forget();
         self.shadow_maps.forget();
+        self.temporal.forget();
         // They are bound along with the instances.
         self.instances.capacity = 0;
     }
 
-    /// Everything the frame draws, from the first pass to `target`.
+    /// Everything a picture draws, from the first pass to `target`.
     fn passes<'f>(
         &'f self,
         gpu: &'f Gpu,
         target: &'f wgpu::TextureView,
         size: (u32, u32),
         view: View<'_>,
+        order: Order,
     ) -> Graph<'f> {
         let mut graph = Graph::default();
         let target = graph.import("target", target);
-        let multisampled = |label, format| TextureSpec {
-            label,
-            size,
-            format,
-            samples: SAMPLES,
-        };
         match view {
             View::Triangle => {
-                let color = graph.texture(multisampled("triangle", self.format));
+                let color = graph.texture(TextureSpec {
+                    label: "triangle",
+                    size,
+                    format: self.format,
+                    samples: SAMPLES,
+                });
                 graph.pass(
                     PassSpec {
                         label: "triangle",
-                        color: Some(ColorOutput {
+                        colors: vec![ColorOutput {
                             target: color,
                             resolve: Some(target),
                             clear: TRIANGLE_BACKGROUND,
-                        }),
+                        }],
                         depth: None,
                         reads: Vec::new(),
                     },
@@ -374,9 +440,12 @@ impl Renderer {
                 );
             }
             View::Scene(scene) => {
-                let mut reads = self
-                    .environment
-                    .passes(&mut graph, &self.pipelines, &scene.sky);
+                let mut reads = self.environment.passes(
+                    &mut graph,
+                    &self.pipelines,
+                    &self.globals_bind_group,
+                    &scene.sky,
+                );
                 let ShadowMaps { sun, local, .. } = &self.shadow_maps;
                 let mut shadows =
                     |label, maps: &'f MapArray, first: usize, views: &'f [ShadowView]| {
@@ -386,7 +455,7 @@ impl Renderer {
                             graph.pass(
                                 PassSpec {
                                     label,
-                                    color: None,
+                                    colors: Vec::new(),
                                     depth: Some(map),
                                     reads: Vec::new(),
                                 },
@@ -394,31 +463,99 @@ impl Renderer {
                             );
                         }
                     };
-                if let (Some(cascades), Some(sun)) = (&self.cascades, sun) {
-                    shadows("sun shadows", sun, 0, cascades);
+                // Nothing moves between the pictures of a still one, so its
+                // later ones find the shadows ready.
+                if order.is_first {
+                    if let (Some(cascades), Some(sun)) = (&self.cascades, sun) {
+                        shadows("sun shadows", sun, 0, cascades);
+                    }
+                    if let Some(local) = local {
+                        shadows("local shadows", local, CASCADES, &self.local_shadows);
+                    }
                 }
-                if let Some(local) = local {
-                    shadows("local shadows", local, CASCADES, &self.local_shadows);
-                }
-                let hdr = graph.texture(multisampled("hdr", HDR_FORMAT));
-                let depth = graph.texture(multisampled("depth", DEPTH_FORMAT));
+                let [depth, normals, motion, hdr] = [
+                    ("depth", DEPTH_FORMAT),
+                    ("normals", NORMAL_FORMAT),
+                    ("motion", MOTION_FORMAT),
+                    ("hdr", HDR_FORMAT),
+                ]
+                .map(|(label, format)| {
+                    graph.texture(TextureSpec {
+                        label,
+                        size,
+                        format,
+                        samples: 1,
+                    })
+                });
+                graph.pass(
+                    PassSpec {
+                        label: "prepass",
+                        colors: [normals, motion].map(ColorOutput::new).into(),
+                        depth: Some(depth),
+                        reads: Vec::new(),
+                    },
+                    |pass, _| {
+                        let pipelines = &self.pipelines;
+                        let mesh = |faces| pipelines.mesh_prepass(faces);
+                        self.draw_scene(pass, mesh, &pipelines.sky_prepass);
+                    },
+                );
                 graph.pass(
                     PassSpec {
                         label: "scene",
-                        color: Some(ColorOutput {
-                            target: hdr,
-                            resolve: None,
-                            clear: wgpu::Color::BLACK,
-                        }),
+                        colors: vec![ColorOutput::new(hdr)],
                         depth: Some(depth),
                         reads,
                     },
-                    |pass, _| self.draw_scene(pass),
+                    |pass, _| {
+                        let pipelines = &self.pipelines;
+                        self.draw_scene(pass, |faces| pipelines.mesh(faces), &pipelines.sky);
+                    },
                 );
-                self.tonemap(&mut graph, gpu, hdr, target);
+                let joined = self.join_pictures(&mut graph, gpu, hdr);
+                if order.is_last {
+                    self.tonemap(&mut graph, gpu, joined, target);
+                }
             }
         }
         graph
+    }
+
+    /// Adds the pass that joins `hdr` to the pictures before it, and returns
+    /// the result.
+    fn join_pictures<'f>(
+        &'f self,
+        graph: &mut Graph<'f>,
+        gpu: &'f Gpu,
+        hdr: TextureId,
+    ) -> TextureId {
+        let [history, joined] = self.temporal.textures();
+        let history = graph.import_filled("history", history);
+        let joined = graph.import("joined", joined);
+        graph.pass(
+            PassSpec {
+                label: "temporal",
+                colors: vec![ColorOutput::new(joined)],
+                depth: None,
+                reads: vec![hdr, history],
+            },
+            move |pass, views| {
+                let texture = |binding, id| wgpu::BindGroupEntry {
+                    binding,
+                    resource: wgpu::BindingResource::TextureView(views.get(id)),
+                };
+                let input = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("temporal"),
+                    layout: &self.layouts.temporal,
+                    entries: &[texture(0, hdr), texture(1, history)],
+                });
+                pass.set_pipeline(&self.pipelines.temporal);
+                pass.set_bind_group(0, &self.globals_bind_group, &[]);
+                pass.set_bind_group(1, &input, &[]);
+                pass.draw(0..3, 0..1);
+            },
+        );
+        joined
     }
 
     /// Adds the pass that turns `hdr` into the final image.
@@ -432,11 +569,7 @@ impl Renderer {
         graph.pass(
             PassSpec {
                 label: "tonemap",
-                color: Some(ColorOutput {
-                    target,
-                    resolve: None,
-                    clear: wgpu::Color::BLACK,
-                }),
+                colors: vec![ColorOutput::new(target)],
                 depth: None,
                 reads: vec![hdr],
             },
@@ -456,8 +589,11 @@ impl Renderer {
         );
     }
 
-    fn upload(&mut self, gpu: &Gpu, scene: &Scene, size: (u32, u32)) {
+    /// Sends everything about the scene but the globals, which it returns.
+    fn upload(&mut self, gpu: &Gpu, scene: &Scene, size: (u32, u32)) -> Globals {
         let aspect = size.0 as f32 / size.1 as f32;
+        let viewpoint = Viewpoint::new(&scene.camera, size);
+        self.temporal.prepare(&gpu.device, size);
         let clusters = clusters::assign(&scene.camera, aspect, &scene.lights);
         if clusters.overflow && !self.excess_lights_reported {
             self.excess_lights_reported = true;
@@ -532,11 +668,10 @@ impl Renderer {
             instances.truncate(self.max_instances);
             self.draws.truncate(self.max_instances);
         }
-        let camera = scene.camera.view_projection(aspect);
         let mut casters = Aabb::EMPTY;
         for draw in &mut self.draws {
             let bounds = self.meshes[draw.mesh].bounds;
-            draw.in_view = visible(&(camera * draw.transform), &bounds);
+            draw.in_view = visible(&(viewpoint.view_projection * draw.transform), &bounds);
             let around = bounds.transformed(&draw.transform);
             if around.is_finite() {
                 casters = casters.join(&around);
@@ -554,13 +689,11 @@ impl Renderer {
         }
         let globals = Globals::new(
             scene,
-            size,
+            &viewpoint,
             &clusters,
             self.cascades.as_ref(),
             &self.local_shadows,
         );
-        gpu.queue
-            .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         let has_new_maps = self.shadow_maps.prepare(
             &gpu.device,
             self.cascades.is_some(),
@@ -586,6 +719,7 @@ impl Renderer {
         }
         gpu.queue
             .write_buffer(&self.instances.buffer, 0, bytemuck::cast_slice(&instances));
+        globals
     }
 
     fn mesh_draw(&mut self, instance: &MeshInstance) -> Option<Draw> {
@@ -613,20 +747,27 @@ impl Renderer {
         })
     }
 
-    fn draw_scene(&self, pass: &mut wgpu::RenderPass<'_>) {
+    /// Draws what is in view with one pipeline for each kind of mesh, and the
+    /// sky behind it.
+    fn draw_scene<'p>(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        mesh_pipeline: impl Fn(Faces) -> &'p wgpu::RenderPipeline,
+        sky_pipeline: &wgpu::RenderPipeline,
+    ) {
         pass.set_bind_group(0, &self.instances.bind_group, &[]);
         for (draw, instance) in self.draws.iter().zip(0..) {
             if !draw.in_view {
                 continue;
             }
             let mesh = &self.meshes[draw.mesh];
-            pass.set_pipeline(self.pipelines.mesh(draw.faces));
+            pass.set_pipeline(mesh_pipeline(draw.faces));
             pass.set_bind_group(1, &self.materials[draw.material].bind_group, &[]);
             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
             pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..mesh.index_count, 0, instance..instance + 1);
         }
-        pass.set_pipeline(&self.pipelines.sky);
+        pass.set_pipeline(sky_pipeline);
         // The sky shares the layout, so a material must be set even if unused.
         pass.set_bind_group(1, &self.materials[PLAIN_MATERIAL].bind_group, &[]);
         pass.draw(0..3, 0..1);
@@ -817,7 +958,9 @@ mod tests {
                 ("material.wgsl", MATERIAL),
                 ("shadows.wgsl", include_str!("shaders/shadows.wgsl")),
                 ("shadow_map.wgsl", SHADOW_MAP),
+                ("prepass.wgsl", PREPASS),
                 ("scene.wgsl", SCENE),
+                ("temporal.wgsl", TEMPORAL),
                 ("tonemap.wgsl", TONEMAP),
                 ("triangle.wgsl", include_str!("shaders/triangle.wgsl")),
             ] {
@@ -844,6 +987,8 @@ mod tests {
     const LIGHTS: &str = include_str!("shaders/lights.wgsl");
     const MATERIAL: &str = include_str!("shaders/material.wgsl");
     const SHADOW_MAP: &str = include_str!("shaders/shadow_map.wgsl");
+    const PREPASS: &str = include_str!("shaders/prepass.wgsl");
+    const TEMPORAL: &str = include_str!("shaders/temporal.wgsl");
     const SCENE: &str = include_str!("shaders/scene.wgsl");
     const TONEMAP: &str = include_str!("shaders/tonemap.wgsl");
 
@@ -939,6 +1084,20 @@ mod tests {
                 ),
             ),
             (
+                "prepass output",
+                (
+                    "prepass.wgsl",
+                    edited(PREPASS, "motion: vec2f,", "motion: vec2u,").into_bytes(),
+                ),
+            ),
+            (
+                "temporal entry",
+                (
+                    "temporal.wgsl",
+                    edited(TEMPORAL, "fn fs_main(", "fn renamed(").into_bytes(),
+                ),
+            ),
+            (
                 "environment entry",
                 (
                     "environment.wgsl",
@@ -960,7 +1119,7 @@ mod tests {
             ("tonemap syntax", tonemap("fn fs_main(", "fn fs_main((")),
             (
                 "tonemap input",
-                tonemap("texture_multisampled_2d<f32>", "texture_2d<f32>"),
+                tonemap("texture_2d<f32>", "texture_multisampled_2d<f32>"),
             ),
         ] {
             let good = std::fs::read(folder.0.join(file)).unwrap();
@@ -1030,10 +1189,10 @@ mod tests {
             renderer.pool.views()
         };
         let first = textures(32, View::Scene(&scene));
-        assert_eq!(first.len(), 2, "color and depth");
+        assert_eq!(first.len(), 4, "depth, normals, motion and light");
         assert!(textures(32, View::Scene(&scene)) == first);
         for side in 33..40 {
-            assert_eq!(textures(side, View::Scene(&scene)).len(), 2);
+            assert_eq!(textures(side, View::Scene(&scene)).len(), 4);
         }
         assert_eq!(textures(39, View::Triangle).len(), 1);
     }
@@ -1078,6 +1237,7 @@ mod tests {
         let nothing = nothing.create_view(&Default::default());
         renderer.pool.replace_views(&nothing);
         renderer.shadow_maps.replace_views(&nothing);
+        renderer.temporal.replace_views(&nothing);
         renderer.instances.buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("refused"),
             size: 16,
@@ -1142,16 +1302,18 @@ mod tests {
             assert!(!renderer.profiler.is_ready(), "only made when measuring");
 
             // The number of passes changes from one frame to the next.
+            let names = [
+                "sun shadows",
+                "local shadows",
+                "prepass",
+                "scene",
+                "temporal",
+                "tonemap",
+            ];
             for (view, names) in [
                 (View::Triangle, &["triangle"][..]),
-                (
-                    View::Scene(&scene),
-                    &["sun shadows", "local shadows", "scene", "tonemap"],
-                ),
-                (
-                    View::Scene(&scene),
-                    &["sun shadows", "local shadows", "scene", "tonemap"],
-                ),
+                (View::Scene(&scene), &names),
+                (View::Scene(&scene), &names),
                 (View::Triangle, &["triangle"]),
             ] {
                 let frame = target.profile(gpu, &mut renderer, view).unwrap();

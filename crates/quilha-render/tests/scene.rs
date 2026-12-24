@@ -13,9 +13,10 @@ use common::{Surface, blurred, gathered};
 use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 use image::Rgba;
 use quilha_render::{
-    Camera, ColorSpace, Filter, Gpu, Light, LightKind, Material, MaterialData, MaterialHandle,
-    MeshData, MeshHandle, MeshInstance, Object, OffscreenTarget, Projection, RenderError, Renderer,
-    RgbaImage, Sampling, Scene, Shape, Sky, Sun, TextureData, TextureHandle, Vertex, View, Wrap,
+    Camera, ColorSpace, Effects, Filter, Gpu, Light, LightKind, Material, MaterialData,
+    MaterialHandle, MeshData, MeshHandle, MeshInstance, Object, OffscreenTarget, Projection,
+    RenderError, Renderer, RgbaImage, Sampling, Scene, Shape, Sky, Sun, TextureData, TextureHandle,
+    Vertex, View, Wrap,
 };
 
 /// Side of the images, in pixels.
@@ -26,6 +27,8 @@ const TOLERANCE: u8 = 2;
 struct Studio {
     gpu: Gpu,
     renderer: Renderer,
+    /// How many times [`Studio::draw_centers`] was used.
+    shots: u64,
 }
 
 impl Studio {
@@ -35,6 +38,7 @@ impl Studio {
             Ok(gpu) => Some(Self {
                 renderer: Renderer::new(&gpu, OffscreenTarget::FORMAT),
                 gpu,
+                shots: 0,
             }),
             Err(RenderError::NoAdapter { .. })
                 if std::env::var("QUILHA_REQUIRE_GPU").is_ok_and(|value| value == "1") =>
@@ -58,6 +62,19 @@ impl Studio {
 
     fn draw(&mut self, scene: &Scene) -> RgbaImage {
         self.draw_sized(scene, SIZE)
+    }
+
+    /// Only what is in the center of each pixel, without smooth edges. For light
+    /// that changes a lot inside a pixel, whose average is something else.
+    fn draw_centers(&mut self, scene: &Scene) -> RgbaImage {
+        let mut scene = scene.clone();
+        // Unlike the last one, so nothing goes on from it.
+        self.shots += 1;
+        scene.camera.shot = self.shots;
+        OffscreenTarget::new(&self.gpu, SIZE, SIZE)
+            .unwrap()
+            .frame(&self.gpu, &mut self.renderer, View::Scene(&scene))
+            .unwrap()
     }
 
     fn quad(&mut self) -> MeshHandle {
@@ -126,6 +143,7 @@ fn evenly_lit(height: f32) -> Scene {
             horizon: Vec3::ONE,
             ground: Vec3::ONE,
         },
+        effects: Effects::NONE,
         ..Default::default()
     }
 }
@@ -778,7 +796,8 @@ fn exposure_multiplies_light_of_any_strength() {
     assert!(shown(4.0) > shown(1.0) + 10);
 }
 
-/// Averaging the samples before the tone curve would leave this edge white.
+/// An average that gave the same weight to every sample would leave this edge
+/// white, as the tone curve only comes later.
 #[test]
 fn edges_of_bright_things_are_smooth() {
     let Some(mut studio) = Studio::new() else {
@@ -807,7 +826,8 @@ fn edges_of_bright_things_are_smooth() {
     let row: Vec<_> = [23, 24, 25, 39, 40, 41]
         .map(|x| picture.get_pixel(x, SIZE / 2).0[0])
         .to_vec();
-    let half = linear_to_srgb(0.5);
+    // Half of the samples weigh 1 and half 1 / 51, of a light of 50.
+    let half = shown(50.0 / 52.0);
     for (found, expected) in row.iter().zip([0, half, 255, 255, half, 0]) {
         assert!(found.abs_diff(expected) <= TOLERANCE, "{row:?}");
     }
@@ -1289,7 +1309,7 @@ fn lamp_picture(studio: &mut Studio, projection: Projection, lights: Vec<Light>)
     scene.lights = lights;
     let large = Mat4::from_scale(Vec3::splat(20.0));
     scene.meshes.push(instance(mesh, material, large));
-    studio.draw(&scene)
+    studio.draw_centers(&scene)
 }
 
 const PROJECTIONS: [Projection; 2] = [

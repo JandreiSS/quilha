@@ -19,6 +19,7 @@ mod scene;
 mod shaders;
 mod shadows;
 mod surface;
+mod temporal;
 mod texture;
 mod uniforms;
 

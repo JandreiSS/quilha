@@ -26,7 +26,8 @@ pub(crate) struct TextureSpec {
 
 pub(crate) struct PassSpec {
     pub label: &'static str,
-    pub color: Option<ColorOutput>,
+    /// In the order of the `@location` each one has in the shader.
+    pub colors: Vec<ColorOutput>,
     /// Cleared to 0, the farthest depth.
     pub depth: Option<TextureId>,
     /// Textures the shaders sample.
@@ -39,6 +40,17 @@ pub(crate) struct ColorOutput {
     pub resolve: Option<TextureId>,
     /// Used only if no earlier pass wrote to `target`.
     pub clear: wgpu::Color,
+}
+
+impl ColorOutput {
+    /// Starts black.
+    pub fn new(target: TextureId) -> Self {
+        Self {
+            target,
+            resolve: None,
+            clear: wgpu::Color::BLACK,
+        }
+    }
 }
 
 /// What happens to an attachment around a pass.
@@ -67,9 +79,10 @@ impl Ops {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PassOps {
-    pub color: Option<Ops>,
+    /// In the order of [`PassSpec::colors`].
+    pub colors: Vec<Ops>,
     pub depth: Option<Ops>,
 }
 
@@ -112,7 +125,11 @@ type Draw<'f> = Box<dyn FnOnce(&mut wgpu::RenderPass<'_>, &Views) + 'f>;
 
 enum Texture<'f> {
     Temporary(TextureSpec),
-    Imported(&'static str, &'f wgpu::TextureView),
+    Imported {
+        label: &'static str,
+        view: &'f wgpu::TextureView,
+        is_filled: bool,
+    },
 }
 
 /// One frame. `'f` is how long the drawing code and imported textures live.
@@ -129,7 +146,21 @@ impl<'f> Graph<'f> {
 
     /// A texture that outlives the frame, so what is drawn to it is kept.
     pub fn import(&mut self, label: &'static str, view: &'f wgpu::TextureView) -> TextureId {
-        self.add(Texture::Imported(label, view))
+        self.add(Texture::Imported {
+            label,
+            view,
+            is_filled: false,
+        })
+    }
+
+    /// Like [`Graph::import`], but holds what an earlier frame drew, so passes
+    /// may read it before any writes it, and none clears it.
+    pub fn import_filled(&mut self, label: &'static str, view: &'f wgpu::TextureView) -> TextureId {
+        self.add(Texture::Imported {
+            label,
+            view,
+            is_filled: true,
+        })
     }
 
     fn add(&mut self, texture: Texture<'f>) -> TextureId {
@@ -148,13 +179,22 @@ impl<'f> Graph<'f> {
     fn label(&self, id: TextureId) -> &'static str {
         match self.textures[id.0] {
             Texture::Temporary(spec) => spec.label,
-            Texture::Imported(label, _) => label,
+            Texture::Imported { label, .. } => label,
         }
     }
 
     /// Decides the operations of each pass, without touching the GPU.
     pub fn plan(&self) -> Result<Vec<PassOps>, GraphError> {
-        let mut written = vec![false; self.textures.len()];
+        let is_filled = |texture: &_| {
+            matches!(
+                texture,
+                Texture::Imported {
+                    is_filled: true,
+                    ..
+                }
+            )
+        };
+        let mut written: Vec<_> = self.textures.iter().map(is_filled).collect();
         let mut plan = Vec::with_capacity(self.passes.len());
         for (index, (pass, _)) in self.passes.iter().enumerate() {
             for &read in &pass.reads {
@@ -171,7 +211,7 @@ impl<'f> Graph<'f> {
                 keep: self.is_needed_after(index, id),
             };
             plan.push(PassOps {
-                color: pass.color.as_ref().map(|color| ops(color.target)),
+                colors: pass.colors.iter().map(|color| ops(color.target)).collect(),
                 depth: pass.depth.map(ops),
             });
             for id in self.writes(index) {
@@ -183,18 +223,15 @@ impl<'f> Graph<'f> {
 
     fn writes(&self, pass: usize) -> impl Iterator<Item = TextureId> {
         let (pass, _) = &self.passes[pass];
-        let color = pass.color.as_ref();
-        [
-            color.map(|color| color.target),
-            color.and_then(|color| color.resolve),
-            pass.depth,
-        ]
-        .into_iter()
-        .flatten()
+        pass.colors
+            .iter()
+            .flat_map(|color| [Some(color.target), color.resolve])
+            .chain([pass.depth])
+            .flatten()
     }
 
     fn is_needed_after(&self, pass: usize, id: TextureId) -> bool {
-        matches!(self.textures[id.0], Texture::Imported(..))
+        matches!(self.textures[id.0], Texture::Imported { .. })
             || (pass + 1..self.passes.len()).any(|later| {
                 self.passes[later].0.reads.contains(&id) || self.writes(later).any(|w| w == id)
             })
@@ -226,7 +263,7 @@ impl<'f> Graph<'f> {
                 Texture::Temporary(spec) => {
                     pool.take(&gpu.device, *spec, self.usage(TextureId(index)))
                 }
-                Texture::Imported(_, view) => (*view).clone(),
+                Texture::Imported { view, .. } => (*view).clone(),
             });
         let views = Views(views.collect());
         pool.end_frame();
@@ -236,15 +273,19 @@ impl<'f> Graph<'f> {
         }
         for ((pass, draw), ops) in self.passes.into_iter().zip(plan) {
             let start = profiler.as_ref().map(|_| Instant::now());
-            let color =
-                pass.color
-                    .zip(ops.color)
-                    .map(|(color, ops)| wgpu::RenderPassColorAttachment {
+            let colors: Vec<_> = pass
+                .colors
+                .iter()
+                .zip(ops.colors)
+                .map(|(color, ops)| {
+                    Some(wgpu::RenderPassColorAttachment {
                         view: views.get(color.target),
                         depth_slice: None,
                         resolve_target: color.resolve.map(|id| views.get(id)),
                         ops: ops.with(color.clear),
-                    });
+                    })
+                })
+                .collect();
             let depth = pass.depth.zip(ops.depth).map(|(depth, ops)| {
                 wgpu::RenderPassDepthStencilAttachment {
                     view: views.get(depth),
@@ -254,7 +295,7 @@ impl<'f> Graph<'f> {
             });
             let mut recorded = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(pass.label),
-                color_attachments: color.map(Some).as_slice(),
+                color_attachments: &colors,
                 depth_stencil_attachment: depth,
                 timestamp_writes: profiler.as_ref().and_then(|profiler| profiler.next_pass()),
                 ..Default::default()
@@ -360,72 +401,110 @@ mod tests {
     fn pass(
         graph: &mut Graph<'_>,
         label: &'static str,
-        color: Option<(TextureId, Option<TextureId>)>,
+        colors: &[(TextureId, Option<TextureId>)],
         depth: Option<TextureId>,
         reads: &[TextureId],
     ) {
         let spec = PassSpec {
             label,
-            color: color.map(|(target, resolve)| ColorOutput {
-                target,
-                resolve,
-                clear: wgpu::Color::BLACK,
-            }),
+            colors: colors
+                .iter()
+                .map(|&(target, resolve)| ColorOutput {
+                    target,
+                    resolve,
+                    clear: wgpu::Color::BLACK,
+                })
+                .collect(),
             depth,
             reads: reads.to_vec(),
         };
         graph.pass(spec, |_, _| {});
     }
 
-    const fn ops(clear: bool, keep: bool) -> Option<Ops> {
-        Some(Ops { clear, keep })
+    const fn ops(clear: bool, keep: bool) -> Ops {
+        Ops { clear, keep }
     }
 
     #[test]
     fn plan_clears_first_and_keeps_only_what_is_needed() {
         let mut graph = Graph::default();
-        let [color, depth, resolved, last] =
-            ["color", "depth", "resolved", "last"].map(|label| texture(&mut graph, label));
-        pass(&mut graph, "depth", None, Some(depth), &[]);
-        pass(&mut graph, "first", Some((color, None)), Some(depth), &[]);
+        let [color, depth, resolved, last, extra] =
+            ["color", "depth", "resolved", "last", "extra"].map(|label| texture(&mut graph, label));
+        pass(&mut graph, "depth", &[], Some(depth), &[]);
         pass(
             &mut graph,
-            "second",
-            Some((color, Some(resolved))),
-            None,
+            "first",
+            &[(extra, None), (color, None)],
+            Some(depth),
             &[],
         );
-        pass(&mut graph, "last", Some((last, None)), None, &[resolved]);
+        pass(&mut graph, "second", &[(color, Some(resolved))], None, &[]);
+        pass(&mut graph, "last", &[(last, None)], None, &[resolved]);
         let plan: Vec<_> = graph
             .plan()
             .unwrap()
             .into_iter()
-            .map(|pass| (pass.color, pass.depth))
+            .map(|pass| (pass.colors, pass.depth))
             .collect();
         let expected = [
-            (None, ops(true, true)),
-            // Color goes on to the next pass; no one uses the depth again.
-            (ops(true, true), ops(false, false)),
+            (vec![], Some(ops(true, true))),
+            // Color goes on to the next pass; no one uses the others again.
+            (
+                vec![ops(true, false), ops(true, true)],
+                Some(ops(false, false)),
+            ),
             // Only its average is read.
-            (ops(false, false), None),
-            (ops(true, false), None),
+            (vec![ops(false, false)], None),
+            (vec![ops(true, false)], None),
         ];
         assert_eq!(plan, expected);
 
-        let sampled = [color, depth, resolved, last].map(|id| {
+        let sampled = [color, depth, resolved, last, extra].map(|id| {
             graph
                 .usage(id)
                 .contains(wgpu::TextureUsages::TEXTURE_BINDING)
         });
-        assert_eq!(sampled, [false, false, true, false]);
+        assert_eq!(sampled, [false, false, true, false, false]);
+    }
+
+    /// Needs a view, so it needs a GPU.
+    #[test]
+    fn filled_textures_are_read_first_and_never_cleared() {
+        let gpu = match Gpu::headless() {
+            Ok(gpu) => gpu,
+            Err(error) if std::env::var("QUILHA_REQUIRE_GPU").is_ok_and(|value| value == "1") => {
+                panic!("{error}")
+            }
+            Err(error) => return eprintln!("SKIPPED: {error}"),
+        };
+        let spec = TextureSpec {
+            label: "history",
+            size: (1, 1),
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            samples: 1,
+        };
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let view = TexturePool::default().take(&gpu.device, spec, usage);
+        let mut graph = Graph::default();
+        let filled = graph.import_filled("history", &view);
+        let empty = graph.import("target", &view);
+        pass(&mut graph, "reader", &[(empty, None)], None, &[filled]);
+        pass(&mut graph, "writer", &[(filled, None)], None, &[]);
+        let plan: Vec<_> = graph
+            .plan()
+            .unwrap()
+            .into_iter()
+            .map(|pass| pass.colors)
+            .collect();
+        assert_eq!(plan, [[ops(true, true)], [ops(false, true)]]);
     }
 
     #[test]
     fn plan_refuses_impossible_reads() {
         let mut graph = Graph::default();
         let [a, b] = ["a", "b"].map(|label| texture(&mut graph, label));
-        pass(&mut graph, "reader", Some((b, None)), None, &[a]);
-        pass(&mut graph, "writer", Some((a, None)), None, &[]);
+        pass(&mut graph, "reader", &[(b, None)], None, &[a]);
+        pass(&mut graph, "writer", &[(a, None)], None, &[]);
         let error = GraphError::ReadBeforeWrite {
             pass: "reader",
             texture: "a",
@@ -434,8 +513,8 @@ mod tests {
 
         let mut graph = Graph::default();
         let a = texture(&mut graph, "a");
-        pass(&mut graph, "writer", Some((a, None)), None, &[]);
-        pass(&mut graph, "both", Some((a, None)), None, &[a]);
+        pass(&mut graph, "writer", &[(a, None)], None, &[]);
+        pass(&mut graph, "both", &[(a, None)], None, &[a]);
         let error = GraphError::ReadWhileWritten {
             pass: "both",
             texture: "a",

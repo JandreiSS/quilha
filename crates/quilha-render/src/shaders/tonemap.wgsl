@@ -1,6 +1,6 @@
 // Turns the HDR picture into display colors.
 
-@group(0) @binding(0) var hdr: texture_multisampled_2d<f32>;
+@group(0) @binding(0) var hdr: texture_2d<f32>;
 
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
@@ -48,17 +48,10 @@ fn dither(position: vec2f) -> f32 {
     return fract(52.9829189 * fract(dot(position, vec2f(0.06711056, 0.00583715)))) - 0.5;
 }
 
-// Each sample goes through the curve before the average. The other way around,
-// the edges of anything very bright would be jagged.
 @fragment
 fn fs_main(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    let pixel = vec2i(position.xy);
-    let samples = textureNumSamples(hdr);
-    var sum = vec3f(0.0);
-    for (var i = 0u; i < samples; i++) {
-        sum += pow(tonemap(textureLoad(hdr, pixel, i).rgb), vec3f(GAMMA));
-    }
+    let color = tonemap(textureLoad(hdr, vec2i(position.xy), 0).rgb);
     // Up to half a step of an 8-bit screen, which hides bands in smooth skies.
-    let encoded = pow(sum / f32(samples), vec3f(1.0 / GAMMA)) + dither(position.xy) / 255.0;
+    let encoded = color + dither(position.xy) / 255.0;
     return vec4f(pow(saturate(encoded), vec3f(GAMMA)), 1.0);
 }

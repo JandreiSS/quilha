@@ -19,7 +19,9 @@ pub(crate) struct ShaderSources {
     material: Cow<'static, str>,
     shadows: Cow<'static, str>,
     shadow_map: Cow<'static, str>,
+    prepass: Cow<'static, str>,
     scene: Cow<'static, str>,
+    temporal: Cow<'static, str>,
     tonemap: Cow<'static, str>,
     triangle: Cow<'static, str>,
 }
@@ -34,7 +36,9 @@ impl ShaderSources {
         material: Cow::Borrowed(include_str!("shaders/material.wgsl")),
         shadows: Cow::Borrowed(include_str!("shaders/shadows.wgsl")),
         shadow_map: Cow::Borrowed(include_str!("shaders/shadow_map.wgsl")),
+        prepass: Cow::Borrowed(include_str!("shaders/prepass.wgsl")),
         scene: Cow::Borrowed(include_str!("shaders/scene.wgsl")),
+        temporal: Cow::Borrowed(include_str!("shaders/temporal.wgsl")),
         tonemap: Cow::Borrowed(include_str!("shaders/tonemap.wgsl")),
         triangle: Cow::Borrowed(include_str!("shaders/triangle.wgsl")),
     };
@@ -57,13 +61,15 @@ impl ShaderSources {
             material: file("material.wgsl")?,
             shadows: file("shadows.wgsl")?,
             shadow_map: file("shadow_map.wgsl")?,
+            prepass: file("prepass.wgsl")?,
             scene: file("scene.wgsl")?,
+            temporal: file("temporal.wgsl")?,
             tonemap: file("tonemap.wgsl")?,
             triangle: file("triangle.wgsl")?,
         })
     }
 
-    /// Meshes and sky.
+    /// Meshes and sky, lit and in the prepass.
     pub fn scene(&self) -> ShaderModule<'_> {
         ShaderModule {
             label: "scene",
@@ -75,6 +81,7 @@ impl ShaderSources {
                 ("shadows.wgsl", &self.shadows),
                 ("material.wgsl", &self.material),
                 ("scene.wgsl", &self.scene),
+                ("prepass.wgsl", &self.prepass),
             ],
         }
     }
@@ -104,6 +111,17 @@ impl ShaderSources {
         }
     }
 
+    /// Joins each picture to the ones before it.
+    pub fn temporal(&self) -> ShaderModule<'_> {
+        ShaderModule {
+            label: "temporal",
+            files: vec![
+                ("common.wgsl", &self.common),
+                ("temporal.wgsl", &self.temporal),
+            ],
+        }
+    }
+
     pub fn tonemap(&self) -> ShaderModule<'_> {
         ShaderModule {
             label: "tonemap",
@@ -121,9 +139,14 @@ impl ShaderSources {
     /// Helps to find the line of an error, which counts from the start of the
     /// joined text.
     pub fn line_guide(&self) -> String {
-        [self.scene(), self.shadow_map(), self.environment()]
-            .map(|module| module.line_guide())
-            .join("\n")
+        [
+            self.scene(),
+            self.shadow_map(),
+            self.environment(),
+            self.temporal(),
+        ]
+        .map(|module| module.line_guide())
+        .join("\n")
     }
 }
 

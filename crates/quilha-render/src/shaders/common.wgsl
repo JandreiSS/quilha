@@ -26,6 +26,15 @@ struct Globals {
     sun_shadows: array<mat4x4f, 4>,
     // And of each map of the lamps.
     local_shadows: array<mat4x4f, 16>,
+    // The next two are of the previous frame and have no jitter.
+    previous_view_projection: mat4x4f,
+    // Directions to clip space.
+    previous_sky: mat4x4f,
+    // xy: how far this frame is moved in clip space, less than a pixel. The
+    // matrices of the camera include it.
+    jitter: vec4f,
+    // y: how many pictures the history has
+    temporal: vec4f,
 }
 
 struct Instance {
@@ -37,6 +46,8 @@ struct Instance {
     options: vec4f,
     // rgb: added to the material
     emissive: vec4f,
+    // `model` in the previous frame
+    previous: mat4x4f,
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;
