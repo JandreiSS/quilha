@@ -1,0 +1,2460 @@
+(
+    version: 1,
+    entities: [
+        (
+            id: "camera",
+            name: "Camera",
+            components: [
+                Transform(
+                    position: (0.6, 3.1, 8.8),
+                    rotation: (-10.7027, 3.3339, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Camera(
+                    fov_y: 48.0,
+                    near: 0.05,
+                    exposure: 0.0,
+                ),
+            ],
+        ),
+        (
+            id: "sun",
+            name: "Low sun",
+            components: [
+                Sun(
+                    direction: (-0.62, -0.42, -0.55),
+                    color: (5.2, 3.3, 1.8),
+                    shadow_distance: 40.0,
+                ),
+            ],
+        ),
+        (
+            id: "sky",
+            name: "Evening sky",
+            components: [
+                Sky(
+                    zenith: (0.04, 0.09, 0.24),
+                    horizon: (0.55, 0.34, 0.24),
+                    ground: (0.09, 0.07, 0.06),
+                ),
+            ],
+        ),
+        (
+            id: "ground",
+            name: "Ground",
+            components: [
+                Transform(
+                    position: (0.0, -0.04, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (200.0, 1.0, 200.0),
+                ),
+                Shape(Plane),
+                Material(
+                    color: (0.07, 0.06, 0.05),
+                    roughness: 0.95,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slabs",
+            name: "Floor slabs",
+            components: [],
+        ),
+        (
+            id: "slab-1-1",
+            name: "Slab 1.1",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (-8.75, -0.06, -5.55),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.24, 0.21, 0.18),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-1-2",
+            name: "Slab 1.2",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (-6.25, -0.06, -5.55),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.2256, 0.1974, 0.1692),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-1-3",
+            name: "Slab 1.3",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (-3.75, -0.06, -5.55),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.2112, 0.1848, 0.1584),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-1-4",
+            name: "Slab 1.4",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (-1.25, -0.06, -5.55),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.252, 0.2205, 0.189),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-1-5",
+            name: "Slab 1.5",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (1.25, -0.06, -5.55),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.264, 0.231, 0.198),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-1-6",
+            name: "Slab 1.6",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (3.75, -0.06, -5.55),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.24, 0.21, 0.18),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-1-7",
+            name: "Slab 1.7",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (6.25, -0.06, -5.55),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.2256, 0.1974, 0.1692),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-1-8",
+            name: "Slab 1.8",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (8.75, -0.06, -5.55),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.2112, 0.1848, 0.1584),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-2-1",
+            name: "Slab 2.1",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (-8.75, -0.06, -3.05),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.264, 0.231, 0.198),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-2-2",
+            name: "Slab 2.2",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (-6.25, -0.06, -3.05),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.24, 0.21, 0.18),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-2-3",
+            name: "Slab 2.3",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (-3.75, -0.06, -3.05),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.2256, 0.1974, 0.1692),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-2-4",
+            name: "Slab 2.4",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (-1.25, -0.06, -3.05),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.2112, 0.1848, 0.1584),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-2-5",
+            name: "Slab 2.5",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (1.25, -0.06, -3.05),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.252, 0.2205, 0.189),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-2-6",
+            name: "Slab 2.6",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (3.75, -0.06, -3.05),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.264, 0.231, 0.198),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-2-7",
+            name: "Slab 2.7",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (6.25, -0.06, -3.05),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.24, 0.21, 0.18),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-2-8",
+            name: "Slab 2.8",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (8.75, -0.06, -3.05),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.2256, 0.1974, 0.1692),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-3-1",
+            name: "Slab 3.1",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (-8.75, -0.06, -0.55),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.252, 0.2205, 0.189),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-3-2",
+            name: "Slab 3.2",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (-6.25, -0.06, -0.55),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.264, 0.231, 0.198),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-3-3",
+            name: "Slab 3.3",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (-3.75, -0.06, -0.55),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.24, 0.21, 0.18),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-3-4",
+            name: "Slab 3.4",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (-1.25, -0.06, -0.55),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.2256, 0.1974, 0.1692),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-3-5",
+            name: "Slab 3.5",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (1.25, -0.06, -0.55),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.2112, 0.1848, 0.1584),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-3-6",
+            name: "Slab 3.6",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (3.75, -0.06, -0.55),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.252, 0.2205, 0.189),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-3-7",
+            name: "Slab 3.7",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (6.25, -0.06, -0.55),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.264, 0.231, 0.198),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-3-8",
+            name: "Slab 3.8",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (8.75, -0.06, -0.55),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.24, 0.21, 0.18),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-4-1",
+            name: "Slab 4.1",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (-8.75, -0.06, 1.95),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.2112, 0.1848, 0.1584),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-4-2",
+            name: "Slab 4.2",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (-6.25, -0.06, 1.95),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.252, 0.2205, 0.189),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-4-3",
+            name: "Slab 4.3",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (-3.75, -0.06, 1.95),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.264, 0.231, 0.198),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-4-4",
+            name: "Slab 4.4",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (-1.25, -0.06, 1.95),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.24, 0.21, 0.18),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-4-5",
+            name: "Slab 4.5",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (1.25, -0.06, 1.95),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.2256, 0.1974, 0.1692),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-4-6",
+            name: "Slab 4.6",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (3.75, -0.06, 1.95),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.2112, 0.1848, 0.1584),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-4-7",
+            name: "Slab 4.7",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (6.25, -0.06, 1.95),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.252, 0.2205, 0.189),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-4-8",
+            name: "Slab 4.8",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (8.75, -0.06, 1.95),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.264, 0.231, 0.198),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-5-1",
+            name: "Slab 5.1",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (-8.75, -0.06, 4.45),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.2256, 0.1974, 0.1692),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-5-2",
+            name: "Slab 5.2",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (-6.25, -0.06, 4.45),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.2112, 0.1848, 0.1584),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-5-3",
+            name: "Slab 5.3",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (-3.75, -0.06, 4.45),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.252, 0.2205, 0.189),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-5-4",
+            name: "Slab 5.4",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (-1.25, -0.06, 4.45),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.264, 0.231, 0.198),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-5-5",
+            name: "Slab 5.5",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (1.25, -0.06, 4.45),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.24, 0.21, 0.18),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-5-6",
+            name: "Slab 5.6",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (3.75, -0.06, 4.45),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.2256, 0.1974, 0.1692),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-5-7",
+            name: "Slab 5.7",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (6.25, -0.06, 4.45),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.2112, 0.1848, 0.1584),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-5-8",
+            name: "Slab 5.8",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (8.75, -0.06, 4.45),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.252, 0.2205, 0.189),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-6-1",
+            name: "Slab 6.1",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (-8.75, -0.06, 6.95),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.24, 0.21, 0.18),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-6-2",
+            name: "Slab 6.2",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (-6.25, -0.06, 6.95),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.2256, 0.1974, 0.1692),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-6-3",
+            name: "Slab 6.3",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (-3.75, -0.06, 6.95),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.2112, 0.1848, 0.1584),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-6-4",
+            name: "Slab 6.4",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (-1.25, -0.06, 6.95),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.252, 0.2205, 0.189),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-6-5",
+            name: "Slab 6.5",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (1.25, -0.06, 6.95),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.264, 0.231, 0.198),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-6-6",
+            name: "Slab 6.6",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (3.75, -0.06, 6.95),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.24, 0.21, 0.18),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-6-7",
+            name: "Slab 6.7",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (6.25, -0.06, 6.95),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.2256, 0.1974, 0.1692),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "slab-6-8",
+            name: "Slab 6.8",
+            parent: "slabs",
+            components: [
+                Transform(
+                    position: (8.75, -0.06, 6.95),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (2.44, 0.12, 2.44),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.2112, 0.1848, 0.1584),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "walls",
+            name: "Walls",
+            components: [],
+        ),
+        (
+            id: "back-wall",
+            name: "Back wall",
+            parent: "walls",
+            components: [
+                Transform(
+                    position: (0.0, 1.7, -7.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (20.4, 3.6, 0.4),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.55, 0.46, 0.36),
+                    roughness: 0.9,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "back-wall-cap",
+            name: "Back wall cap",
+            parent: "walls",
+            components: [
+                Transform(
+                    position: (0.0, 3.56, -7.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (20.7, 0.2, 0.6),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.33, 0.29, 0.25),
+                    roughness: 0.7,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "back-wall-base",
+            name: "Back wall base",
+            parent: "walls",
+            components: [
+                Transform(
+                    position: (0.0, 0.17, -6.76),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (20.2, 0.4, 0.14),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.33, 0.29, 0.25),
+                    roughness: 0.7,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "left-wall",
+            name: "Low left wall",
+            parent: "walls",
+            components: [
+                Transform(
+                    position: (-9.4, 0.55, -3.2),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.4, 1.2, 7.4),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.55, 0.46, 0.36),
+                    roughness: 0.9,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "left-wall-cap",
+            name: "Low left wall cap",
+            parent: "walls",
+            components: [
+                Transform(
+                    position: (-9.4, 1.2, -3.2),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.6, 0.16, 7.6),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.33, 0.29, 0.25),
+                    roughness: 0.7,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "colonnade",
+            name: "Colonnade",
+            components: [],
+        ),
+        (
+            id: "column-1",
+            name: "Column 1",
+            parent: "colonnade",
+            components: [
+                Transform(
+                    position: (4.3, 0.0, 1.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+            ],
+        ),
+        (
+            id: "column-1-base",
+            name: "Column 1 base",
+            parent: "column-1",
+            components: [
+                Transform(
+                    position: (0.0, 0.12, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.72, 0.26, 0.72),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.33, 0.29, 0.25),
+                    roughness: 0.7,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "column-1-shaft",
+            name: "Column 1 shaft",
+            parent: "column-1",
+            components: [
+                Transform(
+                    position: (0.0, 1.75, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.42, 3.1, 0.42),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.62, 0.56, 0.47),
+                    roughness: 0.6,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "column-1-capital",
+            name: "Column 1 capital",
+            parent: "column-1",
+            components: [
+                Transform(
+                    position: (0.0, 3.34, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.72, 0.2, 0.72),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.33, 0.29, 0.25),
+                    roughness: 0.7,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "column-2",
+            name: "Column 2",
+            parent: "colonnade",
+            components: [
+                Transform(
+                    position: (4.3, 0.0, -1.6),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+            ],
+        ),
+        (
+            id: "column-2-base",
+            name: "Column 2 base",
+            parent: "column-2",
+            components: [
+                Transform(
+                    position: (0.0, 0.12, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.72, 0.26, 0.72),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.33, 0.29, 0.25),
+                    roughness: 0.7,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "column-2-shaft",
+            name: "Column 2 shaft",
+            parent: "column-2",
+            components: [
+                Transform(
+                    position: (0.0, 1.75, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.42, 3.1, 0.42),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.62, 0.56, 0.47),
+                    roughness: 0.6,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "column-2-capital",
+            name: "Column 2 capital",
+            parent: "column-2",
+            components: [
+                Transform(
+                    position: (0.0, 3.34, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.72, 0.2, 0.72),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.33, 0.29, 0.25),
+                    roughness: 0.7,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "column-3",
+            name: "Column 3",
+            parent: "colonnade",
+            components: [
+                Transform(
+                    position: (4.3, 0.0, -4.2),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+            ],
+        ),
+        (
+            id: "column-3-base",
+            name: "Column 3 base",
+            parent: "column-3",
+            components: [
+                Transform(
+                    position: (0.0, 0.12, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.72, 0.26, 0.72),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.33, 0.29, 0.25),
+                    roughness: 0.7,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "column-3-shaft",
+            name: "Column 3 shaft",
+            parent: "column-3",
+            components: [
+                Transform(
+                    position: (0.0, 1.75, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.42, 3.1, 0.42),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.62, 0.56, 0.47),
+                    roughness: 0.6,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "column-3-capital",
+            name: "Column 3 capital",
+            parent: "column-3",
+            components: [
+                Transform(
+                    position: (0.0, 3.34, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.72, 0.2, 0.72),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.33, 0.29, 0.25),
+                    roughness: 0.7,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "lintel",
+            name: "Lintel",
+            parent: "colonnade",
+            components: [
+                Transform(
+                    position: (4.3, 3.55, -1.6),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.56, 0.26, 6.1),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.62, 0.56, 0.47),
+                    roughness: 0.6,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "blocks",
+            name: "Blocks",
+            components: [],
+        ),
+        (
+            id: "crate-large",
+            name: "Large crate",
+            parent: "blocks",
+            components: [
+                Transform(
+                    position: (-2.9, 0.395, 1.3),
+                    rotation: (0.0, 24.0, 0.0),
+                    scale: (0.8, 0.8, 0.8),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.28, 0.15, 0.07),
+                    roughness: 0.65,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "crate-small",
+            name: "Small crate",
+            parent: "blocks",
+            components: [
+                Transform(
+                    position: (-2.75, 1.04, 1.25),
+                    rotation: (0.0, -14.0, 0.0),
+                    scale: (0.5, 0.5, 0.5),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.28, 0.15, 0.07),
+                    roughness: 0.65,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "crate-low",
+            name: "Low crate",
+            parent: "blocks",
+            components: [
+                Transform(
+                    position: (-3.55, 0.245, 2.15),
+                    rotation: (0.0, 51.0, 0.0),
+                    scale: (0.5, 0.5, 0.5),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.28, 0.15, 0.07),
+                    roughness: 0.65,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "block-tall",
+            name: "Tall block",
+            parent: "blocks",
+            components: [
+                Transform(
+                    position: (2.6, 0.695, -4.7),
+                    rotation: (0.0, 18.0, 0.0),
+                    scale: (1.0, 1.4, 1.0),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.33, 0.29, 0.25),
+                    roughness: 0.7,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "block-flat",
+            name: "Flat block",
+            parent: "blocks",
+            components: [
+                Transform(
+                    position: (1.3, 0.295, -4.3),
+                    rotation: (0.0, -22.0, 0.0),
+                    scale: (1.2, 0.6, 0.8),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.33, 0.29, 0.25),
+                    roughness: 0.7,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "spheres",
+            name: "Material spheres",
+            components: [
+                Transform(
+                    position: (0.45, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+            ],
+        ),
+        (
+            id: "sphere-step",
+            name: "Sphere step",
+            parent: "spheres",
+            components: [
+                Transform(
+                    position: (0.0, 0.245, 0.7),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (5.2, 0.5, 0.95),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.33, 0.29, 0.25),
+                    roughness: 0.7,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "plastic-1",
+            name: "Plastic, roughness 0.0",
+            parent: "spheres",
+            components: [
+                Transform(
+                    position: (-2.0, 0.89, 0.7),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.78, 0.78, 0.78),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.55, 0.045, 0.035),
+                    roughness: 0.0,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "metal-1",
+            name: "Metal, roughness 0.0",
+            parent: "spheres",
+            components: [
+                Transform(
+                    position: (-2.0, 0.39, 2.25),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.78, 0.78, 0.78),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.95, 0.72, 0.34),
+                    roughness: 0.0,
+                    metallic: 1.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "plastic-2",
+            name: "Plastic, roughness 0.25",
+            parent: "spheres",
+            components: [
+                Transform(
+                    position: (-1.0, 0.89, 0.7),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.78, 0.78, 0.78),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.55, 0.045, 0.035),
+                    roughness: 0.25,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "metal-2",
+            name: "Metal, roughness 0.25",
+            parent: "spheres",
+            components: [
+                Transform(
+                    position: (-1.0, 0.39, 2.25),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.78, 0.78, 0.78),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.95, 0.72, 0.34),
+                    roughness: 0.25,
+                    metallic: 1.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "plastic-3",
+            name: "Plastic, roughness 0.5",
+            parent: "spheres",
+            components: [
+                Transform(
+                    position: (0.0, 0.89, 0.7),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.78, 0.78, 0.78),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.55, 0.045, 0.035),
+                    roughness: 0.5,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "metal-3",
+            name: "Metal, roughness 0.5",
+            parent: "spheres",
+            components: [
+                Transform(
+                    position: (0.0, 0.39, 2.25),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.78, 0.78, 0.78),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.95, 0.72, 0.34),
+                    roughness: 0.5,
+                    metallic: 1.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "plastic-4",
+            name: "Plastic, roughness 0.75",
+            parent: "spheres",
+            components: [
+                Transform(
+                    position: (1.0, 0.89, 0.7),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.78, 0.78, 0.78),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.55, 0.045, 0.035),
+                    roughness: 0.75,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "metal-4",
+            name: "Metal, roughness 0.75",
+            parent: "spheres",
+            components: [
+                Transform(
+                    position: (1.0, 0.39, 2.25),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.78, 0.78, 0.78),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.95, 0.72, 0.34),
+                    roughness: 0.75,
+                    metallic: 1.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "plastic-5",
+            name: "Plastic, roughness 1.0",
+            parent: "spheres",
+            components: [
+                Transform(
+                    position: (2.0, 0.89, 0.7),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.78, 0.78, 0.78),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.55, 0.045, 0.035),
+                    roughness: 1.0,
+                    metallic: 0.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "metal-5",
+            name: "Metal, roughness 1.0",
+            parent: "spheres",
+            components: [
+                Transform(
+                    position: (2.0, 0.39, 2.25),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.78, 0.78, 0.78),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.95, 0.72, 0.34),
+                    roughness: 1.0,
+                    metallic: 1.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "boat",
+            name: "Boat",
+            components: [
+                Transform(
+                    position: (-4.6, -0.005, -2.6),
+                    rotation: (0.0, 62.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/boat.glb",
+                ),
+            ],
+        ),
+        (
+            id: "lamp-post",
+            name: "Lamp post",
+            components: [
+                Transform(
+                    position: (-1.75, 0.0, -1.9),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+            ],
+        ),
+        (
+            id: "lamp-post-pole",
+            name: "Lamp post pole",
+            parent: "lamp-post",
+            components: [
+                Transform(
+                    position: (0.0, 1.36, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.11, 2.74, 0.11),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.05, 0.05, 0.055),
+                    roughness: 0.5,
+                    metallic: 1.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-post-arm",
+            name: "Lamp post arm",
+            parent: "lamp-post",
+            components: [
+                Transform(
+                    position: (0.3, 2.74, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.72, 0.07, 0.07),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.05, 0.05, 0.055),
+                    roughness: 0.5,
+                    metallic: 1.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-post-bulb",
+            name: "Lamp post bulb",
+            parent: "lamp-post",
+            components: [
+                Transform(
+                    position: (0.6, 2.58, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.2, 0.2, 0.2),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.05, 0.05, 0.05),
+                    roughness: 0.4,
+                    metallic: 0.0,
+                    emissive: (12.0, 7.0, 3.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-post-light",
+            name: "Lamp post light",
+            parent: "lamp-post",
+            components: [
+                Transform(
+                    position: (0.6, 2.3, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                PointLight(
+                    color: (9.0, 5.2, 2.4),
+                    range: 8.0,
+                    shadows: true,
+                ),
+            ],
+        ),
+        (
+            id: "spot-bulb",
+            name: "Spot bulb",
+            components: [
+                Transform(
+                    position: (3.7583, 3.3385, 0.1357),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.2, 0.2, 0.2),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.05, 0.05, 0.05),
+                    roughness: 0.4,
+                    metallic: 0.0,
+                    emissive: (6.0, 7.0, 9.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "spot-arm",
+            name: "Spot arm",
+            components: [
+                Transform(
+                    position: (4.0, 3.36, 0.14),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.6, 0.06, 0.06),
+                ),
+                Shape(Cube),
+                Material(
+                    color: (0.05, 0.05, 0.055),
+                    roughness: 0.5,
+                    metallic: 1.0,
+                    emissive: (0.0, 0.0, 0.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "spot-light",
+            name: "Spot light",
+            components: [
+                Transform(
+                    position: (3.6, 3.2, 0.2),
+                    rotation: (-39.0302, 112.1094, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                SpotLight(
+                    color: (26.0, 30.0, 40.0),
+                    range: 11.0,
+                    shadows: true,
+                    inner_angle: 22.0,
+                    outer_angle: 34.0,
+                ),
+            ],
+        ),
+        (
+            id: "lamps",
+            name: "Colored lamps",
+            components: [],
+        ),
+        (
+            id: "lamp-1",
+            name: "Red lamp",
+            parent: "lamps",
+            components: [
+                Transform(
+                    position: (-7.0, 2.45, -6.6),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+            ],
+        ),
+        (
+            id: "lamp-1-bulb",
+            name: "Red bulb",
+            parent: "lamp-1",
+            components: [
+                Transform(
+                    position: (0.0, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.18, 0.18, 0.18),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.05, 0.05, 0.05),
+                    roughness: 0.4,
+                    metallic: 0.0,
+                    emissive: (5.0, 0.4, 0.25),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-1-light",
+            name: "Red light",
+            parent: "lamp-1",
+            components: [
+                Transform(
+                    position: (0.0, -0.05, 0.3),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                PointLight(
+                    color: (2.2, 0.176, 0.11),
+                    range: 3.5,
+                    shadows: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-2",
+            name: "Amber lamp",
+            parent: "lamps",
+            components: [
+                Transform(
+                    position: (-5.0, 2.65, -6.6),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+            ],
+        ),
+        (
+            id: "lamp-2-bulb",
+            name: "Amber bulb",
+            parent: "lamp-2",
+            components: [
+                Transform(
+                    position: (0.0, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.18, 0.18, 0.18),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.05, 0.05, 0.05),
+                    roughness: 0.4,
+                    metallic: 0.0,
+                    emissive: (5.0, 2.25, 0.2),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-2-light",
+            name: "Amber light",
+            parent: "lamp-2",
+            components: [
+                Transform(
+                    position: (0.0, -0.05, 0.3),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                PointLight(
+                    color: (2.2, 0.99, 0.088),
+                    range: 3.5,
+                    shadows: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-3",
+            name: "Green lamp",
+            parent: "lamps",
+            components: [
+                Transform(
+                    position: (-3.0, 2.45, -6.6),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+            ],
+        ),
+        (
+            id: "lamp-3-bulb",
+            name: "Green bulb",
+            parent: "lamp-3",
+            components: [
+                Transform(
+                    position: (0.0, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.18, 0.18, 0.18),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.05, 0.05, 0.05),
+                    roughness: 0.4,
+                    metallic: 0.0,
+                    emissive: (0.5, 4.5, 1.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-3-light",
+            name: "Green light",
+            parent: "lamp-3",
+            components: [
+                Transform(
+                    position: (0.0, -0.05, 0.3),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                PointLight(
+                    color: (0.22, 1.98, 0.44),
+                    range: 3.5,
+                    shadows: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-4",
+            name: "Teal lamp",
+            parent: "lamps",
+            components: [
+                Transform(
+                    position: (-1.0, 2.65, -6.6),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+            ],
+        ),
+        (
+            id: "lamp-4-bulb",
+            name: "Teal bulb",
+            parent: "lamp-4",
+            components: [
+                Transform(
+                    position: (0.0, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.18, 0.18, 0.18),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.05, 0.05, 0.05),
+                    roughness: 0.4,
+                    metallic: 0.0,
+                    emissive: (0.2, 3.5, 3.75),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-4-light",
+            name: "Teal light",
+            parent: "lamp-4",
+            components: [
+                Transform(
+                    position: (0.0, -0.05, 0.3),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                PointLight(
+                    color: (0.088, 1.54, 1.65),
+                    range: 3.5,
+                    shadows: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-5",
+            name: "Blue lamp",
+            parent: "lamps",
+            components: [
+                Transform(
+                    position: (1.0, 2.45, -6.6),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+            ],
+        ),
+        (
+            id: "lamp-5-bulb",
+            name: "Blue bulb",
+            parent: "lamp-5",
+            components: [
+                Transform(
+                    position: (0.0, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.18, 0.18, 0.18),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.05, 0.05, 0.05),
+                    roughness: 0.4,
+                    metallic: 0.0,
+                    emissive: (0.4, 1.0, 5.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-5-light",
+            name: "Blue light",
+            parent: "lamp-5",
+            components: [
+                Transform(
+                    position: (0.0, -0.05, 0.3),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                PointLight(
+                    color: (0.176, 0.44, 2.2),
+                    range: 3.5,
+                    shadows: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-6",
+            name: "Violet lamp",
+            parent: "lamps",
+            components: [
+                Transform(
+                    position: (3.0, 2.65, -6.6),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+            ],
+        ),
+        (
+            id: "lamp-6-bulb",
+            name: "Violet bulb",
+            parent: "lamp-6",
+            components: [
+                Transform(
+                    position: (0.0, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.18, 0.18, 0.18),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.05, 0.05, 0.05),
+                    roughness: 0.4,
+                    metallic: 0.0,
+                    emissive: (2.75, 0.5, 4.5),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-6-light",
+            name: "Violet light",
+            parent: "lamp-6",
+            components: [
+                Transform(
+                    position: (0.0, -0.05, 0.3),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                PointLight(
+                    color: (1.21, 0.22, 1.98),
+                    range: 3.5,
+                    shadows: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-7",
+            name: "Red lamp",
+            parent: "lamps",
+            components: [
+                Transform(
+                    position: (5.0, 2.45, -6.6),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+            ],
+        ),
+        (
+            id: "lamp-7-bulb",
+            name: "Red bulb",
+            parent: "lamp-7",
+            components: [
+                Transform(
+                    position: (0.0, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.18, 0.18, 0.18),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.05, 0.05, 0.05),
+                    roughness: 0.4,
+                    metallic: 0.0,
+                    emissive: (5.0, 0.4, 0.25),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-7-light",
+            name: "Red light",
+            parent: "lamp-7",
+            components: [
+                Transform(
+                    position: (0.0, -0.05, 0.3),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                PointLight(
+                    color: (2.2, 0.176, 0.11),
+                    range: 3.5,
+                    shadows: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-8",
+            name: "Amber lamp",
+            parent: "lamps",
+            components: [
+                Transform(
+                    position: (7.0, 2.65, -6.6),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+            ],
+        ),
+        (
+            id: "lamp-8-bulb",
+            name: "Amber bulb",
+            parent: "lamp-8",
+            components: [
+                Transform(
+                    position: (0.0, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.18, 0.18, 0.18),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.05, 0.05, 0.05),
+                    roughness: 0.4,
+                    metallic: 0.0,
+                    emissive: (5.0, 2.25, 0.2),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-8-light",
+            name: "Amber light",
+            parent: "lamp-8",
+            components: [
+                Transform(
+                    position: (0.0, -0.05, 0.3),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                PointLight(
+                    color: (2.2, 0.99, 0.088),
+                    range: 3.5,
+                    shadows: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-9",
+            name: "Teal lamp",
+            parent: "lamps",
+            components: [
+                Transform(
+                    position: (-6.3, 0.07, 0.6),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+            ],
+        ),
+        (
+            id: "lamp-9-bulb",
+            name: "Teal bulb",
+            parent: "lamp-9",
+            components: [
+                Transform(
+                    position: (0.0, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.18, 0.18, 0.18),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.05, 0.05, 0.05),
+                    roughness: 0.4,
+                    metallic: 0.0,
+                    emissive: (0.2, 3.5, 3.75),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-9-light",
+            name: "Teal light",
+            parent: "lamp-9",
+            components: [
+                Transform(
+                    position: (0.0, 0.3, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                PointLight(
+                    color: (0.088, 1.54, 1.65),
+                    range: 3.5,
+                    shadows: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-10",
+            name: "Violet lamp",
+            parent: "lamps",
+            components: [
+                Transform(
+                    position: (-4.4, 0.07, 3.4),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+            ],
+        ),
+        (
+            id: "lamp-10-bulb",
+            name: "Violet bulb",
+            parent: "lamp-10",
+            components: [
+                Transform(
+                    position: (0.0, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.18, 0.18, 0.18),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.05, 0.05, 0.05),
+                    roughness: 0.4,
+                    metallic: 0.0,
+                    emissive: (2.75, 0.5, 4.5),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-10-light",
+            name: "Violet light",
+            parent: "lamp-10",
+            components: [
+                Transform(
+                    position: (0.0, 0.3, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                PointLight(
+                    color: (1.21, 0.22, 1.98),
+                    range: 3.5,
+                    shadows: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-11",
+            name: "Amber lamp",
+            parent: "lamps",
+            components: [
+                Transform(
+                    position: (3.5, 0.07, 2.7),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+            ],
+        ),
+        (
+            id: "lamp-11-bulb",
+            name: "Amber bulb",
+            parent: "lamp-11",
+            components: [
+                Transform(
+                    position: (0.0, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.18, 0.18, 0.18),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.05, 0.05, 0.05),
+                    roughness: 0.4,
+                    metallic: 0.0,
+                    emissive: (5.0, 2.25, 0.2),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-11-light",
+            name: "Amber light",
+            parent: "lamp-11",
+            components: [
+                Transform(
+                    position: (0.0, 0.3, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                PointLight(
+                    color: (2.2, 0.99, 0.088),
+                    range: 3.5,
+                    shadows: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-12",
+            name: "Blue lamp",
+            parent: "lamps",
+            components: [
+                Transform(
+                    position: (3.3, 0.07, -2.9),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+            ],
+        ),
+        (
+            id: "lamp-12-bulb",
+            name: "Blue bulb",
+            parent: "lamp-12",
+            components: [
+                Transform(
+                    position: (0.0, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (0.18, 0.18, 0.18),
+                ),
+                Shape(Sphere),
+                Material(
+                    color: (0.05, 0.05, 0.05),
+                    roughness: 0.4,
+                    metallic: 0.0,
+                    emissive: (0.4, 1.0, 5.0),
+                    grid: false,
+                ),
+            ],
+        ),
+        (
+            id: "lamp-12-light",
+            name: "Blue light",
+            parent: "lamp-12",
+            components: [
+                Transform(
+                    position: (0.0, 0.3, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                PointLight(
+                    color: (0.176, 0.44, 2.2),
+                    range: 3.5,
+                    shadows: false,
+                ),
+            ],
+        ),
+    ],
+)
