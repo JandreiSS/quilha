@@ -12,7 +12,7 @@ use glam::{Mat4, Vec2, Vec3};
 use crate::bloom::pyramid_sizes;
 use crate::offscreen::extent;
 use crate::pipelines::HDR_FORMAT;
-use crate::{Camera, Projection};
+use crate::{Camera, Pose, Projection};
 
 /// Pictures that make a still one.
 pub(crate) const STILL_SAMPLES: u32 = 16;
@@ -100,6 +100,9 @@ pub(crate) struct Temporal {
     /// By key, where things were in the last frame and are in the current one.
     transforms: HashMap<u64, Mat4>,
     next_transforms: HashMap<u64, Mat4>,
+    /// The same for the joints of each pose.
+    poses: HashMap<u64, Vec<Mat4>>,
+    next_poses: HashMap<u64, Vec<Mat4>>,
 }
 
 impl Temporal {
@@ -142,6 +145,8 @@ impl Temporal {
             frames: 0,
             transforms: HashMap::new(),
             next_transforms: HashMap::new(),
+            poses: HashMap::new(),
+            next_poses: HashMap::new(),
         }
     }
 
@@ -155,6 +160,7 @@ impl Temporal {
             self.cut();
         }
         self.next_transforms.clear();
+        self.next_poses.clear();
     }
 
     /// The next frame starts again, without a history.
@@ -162,6 +168,7 @@ impl Temporal {
         self.last = None;
         self.frames = 0;
         self.transforms.clear();
+        self.poses.clear();
     }
 
     /// Where the thing with this key was in the last frame. What is new, or has
@@ -172,6 +179,19 @@ impl Temporal {
         }
         self.next_transforms.insert(key, current);
         self.transforms.get(&key).copied().unwrap_or(current)
+    }
+
+    /// Where the joints of this pose were in the last frame, by the same rules. A
+    /// pose with another number of joints is of something else.
+    pub fn previous_pose<'a>(&'a mut self, pose: &'a Pose) -> &'a [Mat4] {
+        if pose.key == 0 {
+            return &pose.joints;
+        }
+        self.next_poses.insert(pose.key, pose.joints.clone());
+        self.poses
+            .get(&pose.key)
+            .filter(|last| last.len() == pose.joints.len())
+            .unwrap_or(&pose.joints)
     }
 
     /// Makes the textures again in the next picture.
@@ -220,6 +240,7 @@ impl Temporal {
             self.last = Some(*viewpoint);
             self.frames = self.frames.wrapping_add(1);
             std::mem::swap(&mut self.transforms, &mut self.next_transforms);
+            std::mem::swap(&mut self.poses, &mut self.next_poses);
         }
     }
 

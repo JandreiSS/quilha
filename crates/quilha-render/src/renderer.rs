@@ -15,7 +15,7 @@ use crate::fog;
 use crate::graph::{ColorOutput, Graph, GraphError, PassSpec, TextureId, TexturePool, TextureSpec};
 use crate::handle::RendererId;
 use crate::material::Material;
-use crate::mesh::Mesh;
+use crate::mesh::{Influence, Mesh, Skin};
 use crate::occlusion;
 use crate::pipelines::{
     BakePipelines, DEPTH_FORMAT, Faces, HDR_FORMAT, Layouts, MOTION_FORMAT, NORMAL_FORMAT,
@@ -33,8 +33,8 @@ use crate::texture::{MipmapGenerator, Texture};
 use crate::uniforms::{Globals, GpuLight, Instance, is_mirrored};
 use crate::{
     BakedLight, ColorSpace, FrameTimings, Gpu, Light, LightHandle, MaterialData, MaterialHandle,
-    MeshData, MeshHandle, MeshInstance, RenderError, Sampling, Scene, Shape, Sky, TextureData,
-    TextureHandle, View,
+    MeshData, MeshHandle, MeshInstance, Pose, RenderError, Sampling, Scene, Shape, Sky,
+    TextureData, TextureHandle, VertexJoints, View,
 };
 
 const TRIANGLE_BACKGROUND: wgpu::Color = wgpu::Color {
@@ -82,6 +82,9 @@ pub struct Renderer {
     /// What each map of the lamps draws in the current frame.
     local_shadows: Vec<ShadowView>,
     instances: InstanceBuffer,
+    /// Of the vertices of all the skinned meshes, also in `influence_buffer`.
+    influences: Vec<Influence>,
+    influence_buffer: wgpu::Buffer,
     meshes: Vec<Mesh>,
     textures: Vec<Texture>,
     materials: Vec<Material>,
@@ -93,6 +96,9 @@ pub struct Renderer {
     foreign_handle_reported: bool,
     /// How many instances fit in one buffer of this GPU.
     max_instances: usize,
+    /// The same for joints, of this frame and the last.
+    max_joints: usize,
+    pose_reported: bool,
     excess_reported: bool,
     excess_lights_reported: bool,
     excess_shadows_reported: bool,
@@ -115,7 +121,25 @@ struct Draw {
     material: usize,
     faces: Faces,
     transform: Mat4,
+    /// Before the transform, but already in its pose.
+    bounds: Aabb,
     in_view: bool,
+}
+
+/// What to send about the things to draw, besides [`Renderer::draws`].
+struct Listed {
+    instances: Vec<Instance>,
+    joints: Vec<Mat4>,
+    /// The box around everything.
+    casters: Aabb,
+}
+
+/// The joints of all the poses: first those of this frame, then those of the
+/// last one, in the same order.
+struct Joints {
+    all: Vec<Mat4>,
+    /// Where each pose starts.
+    starts: Vec<usize>,
 }
 
 impl Renderer {
@@ -159,6 +183,7 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let baked = vec![Baked::new(gpu, &BakedLight::default())];
+        let influence_buffer = influence_buffer(gpu, &[]);
         let instances = InstanceBuffer::new(
             device,
             &layouts,
@@ -170,7 +195,8 @@ impl Renderer {
                 &baked[NO_LIGHT],
             ),
             &shadow_views,
-            64,
+            &influence_buffer,
+            [64, 1],
         );
         let mipmaps = MipmapGenerator::new(device);
 
@@ -222,6 +248,8 @@ impl Renderer {
             cascades: None,
             local_shadows: Vec::new(),
             instances,
+            influences: Vec::new(),
+            influence_buffer,
             meshes,
             textures,
             materials: vec![plain],
@@ -229,7 +257,9 @@ impl Renderer {
             baked_in_use: NO_LIGHT,
             draws: Vec::new(),
             foreign_handle_reported: false,
-            max_instances: max_instances(&device.limits()),
+            max_instances: max_in_buffer::<Instance>(&device.limits()),
+            max_joints: max_in_buffer::<Mat4>(&device.limits()),
+            pose_reported: false,
             excess_reported: false,
             excess_lights_reported: false,
             excess_shadows_reported: false,
@@ -246,6 +276,42 @@ impl Renderer {
         data.validate(gpu.device.limits().max_buffer_size)?;
         self.meshes
             .push(gpu.checked(|| Mesh::new(gpu, "mesh", data))?);
+        Ok(MeshHandle(self.id.handle(self.meshes.len() - 1)))
+    }
+
+    /// Sends a mesh that bends with a [`Pose`]. `joints` has one element per
+    /// vertex.
+    pub fn add_skinned_mesh(
+        &mut self,
+        gpu: &Gpu,
+        data: &MeshData,
+        joints: &[VertexJoints],
+    ) -> Result<MeshHandle, RenderError> {
+        data.validate(gpu.device.limits().max_buffer_size)?;
+        let influences = Influence::of(data, joints)?;
+        let first = self.influences.len();
+        let max = max_in_buffer::<Influence>(&gpu.device.limits());
+        if first + influences.len() > max {
+            return Err(RenderError::InvalidMesh(format!(
+                "with it, skinned meshes would have {} vertices and this GPU takes {max}. Use \
+                 fewer or simpler ones",
+                first + influences.len()
+            )));
+        }
+        let skin = Skin::new(first, data, &influences);
+        self.influences.extend(influences);
+        let made = gpu.checked(|| {
+            let mesh = Mesh::new(gpu, "skinned mesh", data);
+            (mesh, influence_buffer(gpu, &self.influences))
+        });
+        let (mesh, buffer) = made.inspect_err(|_| self.influences.truncate(first))?;
+        self.influence_buffer = buffer;
+        // It is bound along with the instances.
+        self.instances.capacity = 0;
+        self.meshes.push(Mesh {
+            skin: Some(skin),
+            ..mesh
+        });
         Ok(MeshHandle(self.id.handle(self.meshes.len() - 1)))
     }
 
@@ -643,14 +709,14 @@ impl Renderer {
         let aspect = viewpoint.size.0 as f32 / viewpoint.size.1 as f32;
         let clusters = clusters::assign(&scene.camera, aspect, &scene.lights);
         self.upload_lamps(gpu, &scene.lights, &clusters);
-        let (instances, casters) = self.list_draws(scene);
+        let listed = self.list_draws(scene);
         for draw in &mut self.draws {
-            let bounds = self.meshes[draw.mesh].bounds;
-            draw.in_view = visible(&(viewpoint.view_projection * draw.transform), &bounds);
+            let matrix = viewpoint.view_projection * draw.transform;
+            draw.in_view = visible(&matrix, &draw.bounds);
         }
-        self.cascades = cascades(&scene.camera, aspect, &scene.sun, &casters);
+        self.cascades = cascades(&scene.camera, aspect, &scene.sun, &listed.casters);
         let baked = self.baked_index(scene.light);
-        self.upload_draws(gpu, &instances, baked);
+        self.upload_draws(gpu, &listed, baked);
         Globals::new(
             scene,
             viewpoint,
@@ -699,24 +765,26 @@ impl Renderer {
         write(&self.lights.masks, bytemuck::cast_slice(&clusters.masks));
     }
 
-    /// Fills [`Renderer::draws`] with what the scene has. Returns what to send
-    /// about each, and the box around all of it.
-    fn list_draws(&mut self, scene: &Scene) -> (Vec<Instance>, Aabb) {
+    /// Fills [`Renderer::draws`] with what the scene has.
+    fn list_draws(&mut self, scene: &Scene) -> Listed {
+        let joints = self.list_joints(&scene.poses);
         let mut instances = Vec::with_capacity(scene.objects.len() + scene.meshes.len());
         self.draws.clear();
         for object in &scene.objects {
+            let mesh = match object.shape {
+                Shape::Cube => CUBE,
+                Shape::Sphere => SPHERE,
+                Shape::Plane => PLANE,
+            };
             self.draws.push(Draw {
-                mesh: match object.shape {
-                    Shape::Cube => CUBE,
-                    Shape::Sphere => SPHERE,
-                    Shape::Plane => PLANE,
-                },
+                mesh,
                 material: PLAIN_MATERIAL,
                 faces: Faces {
                     mirrored: is_mirrored(object.transform),
                     double_sided: false,
                 },
                 transform: object.transform,
+                bounds: self.meshes[mesh].bounds,
                 in_view: false,
             });
             let previous = self
@@ -725,11 +793,17 @@ impl Renderer {
             instances.push(Instance::from_object(object, previous));
         }
         for mesh in &scene.meshes {
-            if let Some(draw) = self.mesh_draw(mesh) {
-                self.draws.push(draw);
-                let previous = self.temporal.previous_transform(mesh.key, mesh.transform);
-                instances.push(Instance::from_mesh(mesh.transform, previous));
+            let Some(mut draw) = self.mesh_draw(mesh) else {
+                continue;
+            };
+            let previous = self.temporal.previous_transform(mesh.key, mesh.transform);
+            let mut instance = Instance::from_mesh(mesh.transform, previous);
+            if let Some((bounds, first)) = self.bend(scene, mesh, draw.mesh, &joints) {
+                draw.bounds = bounds;
+                instance = instance.bent(first);
             }
+            self.draws.push(draw);
+            instances.push(instance);
         }
         if instances.len() > self.max_instances {
             if !self.excess_reported {
@@ -746,17 +820,75 @@ impl Renderer {
         }
         let mut casters = Aabb::EMPTY;
         for draw in &self.draws {
-            let around = self.meshes[draw.mesh].bounds.transformed(&draw.transform);
+            let around = draw.bounds.transformed(&draw.transform);
             if around.is_finite() {
                 casters = casters.join(&around);
             }
         }
-        (instances, casters)
+        Listed {
+            instances,
+            joints: joints.all,
+            casters,
+        }
+    }
+
+    fn list_joints(&mut self, poses: &[Pose]) -> Joints {
+        let (mut all, mut last, mut starts) = (Vec::new(), Vec::new(), Vec::new());
+        for pose in poses {
+            if 2 * (all.len() + pose.joints.len()) > self.max_joints {
+                self.report_pose(format_args!(
+                    "the poses of the scene have more joints than the {} this GPU takes",
+                    self.max_joints / 2
+                ));
+                break;
+            }
+            starts.push(all.len());
+            all.extend_from_slice(&pose.joints);
+            last.extend_from_slice(self.temporal.previous_pose(pose));
+        }
+        all.append(&mut last);
+        Joints { all, starts }
+    }
+
+    /// The box around a mesh in the pose of `instance`, and what
+    /// [`Instance::bent`] needs. `None` if it does not bend.
+    fn bend(
+        &mut self,
+        scene: &Scene,
+        instance: &MeshInstance,
+        mesh: usize,
+        joints: &Joints,
+    ) -> Option<(Aabb, [usize; 3])> {
+        let skin = self.meshes[mesh].skin.as_ref()?;
+        let index = instance.pose?;
+        let needed = skin.joint_count();
+        let pose = scene.poses.get(index);
+        let found = pose.map_or(0, |pose| pose.joints.len());
+        let (Some(pose), Some(&start)) =
+            (pose.filter(|_| found >= needed), joints.starts.get(index))
+        else {
+            self.report_pose(format_args!(
+                "a mesh needs {needed} joints and pose {index} of the scene has {found}"
+            ));
+            return None;
+        };
+        let last = start + joints.all.len() / 2;
+        Some((skin.posed_bounds(&pose.joints), [skin.first, start, last]))
+    }
+
+    fn report_pose(&mut self, problem: std::fmt::Arguments<'_>) {
+        if !self.pose_reported {
+            self.pose_reported = true;
+            tracing::error!(
+                "{problem}; what is left without a pose is drawn as modeled. Give each skinned \
+                 mesh a pose with all of its joints"
+            );
+        }
     }
 
     /// Sends what the draws and the shadow maps need, and binds it along with the
     /// baked light at this position.
-    fn upload_draws(&mut self, gpu: &Gpu, instances: &[Instance], baked: usize) {
+    fn upload_draws(&mut self, gpu: &Gpu, listed: &Listed, baked: usize) {
         let views = self.cascades.iter().flatten().zip(0..);
         let local_views = self.local_shadows.iter().zip(CASCADES..);
         for (view, index) in views.chain(local_views) {
@@ -773,8 +905,16 @@ impl Renderer {
         );
         let has_new_light = baked != self.baked_in_use;
         self.baked_in_use = baked;
-        let needed = instances.len().max(1);
-        if has_new_maps || has_new_light || needed > self.instances.capacity {
+        let needed = listed.instances.len().max(1);
+        let needed_joints = listed.joints.len().max(1);
+        if has_new_maps
+            || has_new_light
+            || needed > self.instances.capacity
+            || needed_joints > self.instances.joint_capacity
+        {
+            let grown = |needed: usize, capacity: usize, max: usize| {
+                needed.max(capacity).next_power_of_two().min(max)
+            };
             self.instances = InstanceBuffer::new(
                 &gpu.device,
                 &self.layouts,
@@ -786,14 +926,23 @@ impl Renderer {
                     &self.baked[self.baked_in_use],
                 ),
                 &self.shadow_views,
-                needed
-                    .max(self.instances.capacity)
-                    .next_power_of_two()
-                    .min(self.max_instances),
+                &self.influence_buffer,
+                [
+                    grown(needed, self.instances.capacity, self.max_instances),
+                    grown(
+                        needed_joints,
+                        self.instances.joint_capacity,
+                        self.max_joints,
+                    ),
+                ],
             );
         }
-        gpu.queue
-            .write_buffer(&self.instances.buffer, 0, bytemuck::cast_slice(instances));
+        let write = |buffer, data| gpu.queue.write_buffer(buffer, 0, data);
+        write(
+            &self.instances.buffer,
+            bytemuck::cast_slice(&listed.instances),
+        );
+        write(&self.instances.joints, bytemuck::cast_slice(&listed.joints));
     }
 
     fn baked_index(&mut self, light: Option<LightHandle>) -> usize {
@@ -829,6 +978,7 @@ impl Renderer {
                 double_sided: self.materials[material].double_sided,
             },
             transform: instance.transform,
+            bounds: self.meshes[mesh].bounds,
             in_view: false,
         })
     }
@@ -865,10 +1015,10 @@ impl Renderer {
         let offset = (index * SHADOW_VIEW_STRIDE) as u32;
         pass.set_bind_group(0, &self.instances.shadow_bind_group, &[offset]);
         for (draw, instance) in self.draws.iter().zip(0..) {
-            let mesh = &self.meshes[draw.mesh];
-            if !visible(&(view.view_projection * draw.transform), &mesh.bounds) {
+            if !visible(&(view.view_projection * draw.transform), &draw.bounds) {
                 continue;
             }
+            let mesh = &self.meshes[draw.mesh];
             let material = &self.materials[draw.material];
             pass.set_pipeline(if material.has_holes {
                 &self.pipelines.shadow_cutout
@@ -883,12 +1033,26 @@ impl Renderer {
     }
 }
 
-fn max_instances(limits: &wgpu::Limits) -> usize {
+/// How many `T` the shaders can read from one buffer.
+fn max_in_buffer<T>(limits: &wgpu::Limits) -> usize {
     let bytes = limits
         .max_buffer_size
         .min(limits.max_storage_buffer_binding_size);
-    // Instance indices have 32 bits.
-    (bytes / size_of::<Instance>() as u64).min(u64::from(u32::MAX)) as usize
+    // Indices have 32 bits.
+    (bytes / size_of::<T>() as u64).min(u64::from(u32::MAX)) as usize
+}
+
+/// Has room for one even if there are none, as an empty buffer cannot be bound.
+fn influence_buffer(gpu: &Gpu, influences: &[Influence]) -> wgpu::Buffer {
+    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("influences"),
+        size: (influences.len().max(1) * size_of::<Influence>()) as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    gpu.queue
+        .write_buffer(&buffer, 0, bytemuck::cast_slice(influences));
+    buffer
 }
 
 /// Lamps and the clusters they reach.
@@ -914,7 +1078,8 @@ impl LightBuffers {
     }
 }
 
-/// What the scene shaders read besides the instances, whose buffer grows.
+/// What the scene shaders read besides the instances and their joints, whose
+/// buffers grow.
 fn fixed_inputs<'a>(
     globals: &'a wgpu::Buffer,
     environment: &'a Environment,
@@ -946,9 +1111,13 @@ fn fixed_inputs<'a>(
 
 struct InstanceBuffer {
     buffer: wgpu::Buffer,
+    /// [`Joints::all`]
+    joints: wgpu::Buffer,
+    influences: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     shadow_bind_group: wgpu::BindGroup,
     capacity: usize,
+    joint_capacity: usize,
 }
 
 impl InstanceBuffer {
@@ -957,38 +1126,42 @@ impl InstanceBuffer {
         layouts: &Layouts,
         fixed_inputs: &[wgpu::BindGroupEntry<'_>],
         shadow_views: &wgpu::Buffer,
-        capacity: usize,
+        influences: &wgpu::Buffer,
+        [capacity, joint_capacity]: [usize; 2],
     ) -> Self {
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("instances"),
-            size: (capacity * size_of::<Instance>()) as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let bind_group = bind_scene(device, layouts, fixed_inputs, &buffer);
+        let storage = |label, size: usize| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: size as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let buffer = storage("instances", capacity * size_of::<Instance>());
+        let joints = storage("joints", joint_capacity * size_of::<Mat4>());
+        let own = own_inputs(&buffer, influences, &joints);
+        let bind_group = bind_scene(device, layouts, fixed_inputs, &own);
+        let view = wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: shadow_views,
+                offset: 0,
+                size: wgpu::BufferSize::new(size_of::<Mat4>() as u64),
+            }),
+        };
         let shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("shadow map"),
             layout: &layouts.shadow,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: shadow_views,
-                        offset: 0,
-                        size: wgpu::BufferSize::new(size_of::<Mat4>() as u64),
-                    }),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: buffer.as_entire_binding(),
-                },
-            ],
+            entries: &[&[view][..], &own].concat(),
         });
         Self {
             buffer,
+            joints,
+            influences: influences.clone(),
             bind_group,
             shadow_bind_group,
             capacity,
+            joint_capacity,
         }
     }
 
@@ -999,25 +1172,34 @@ impl InstanceBuffer {
         layouts: &Layouts,
         fixed_inputs: &[wgpu::BindGroupEntry<'_>],
     ) -> wgpu::BindGroup {
-        bind_scene(device, layouts, fixed_inputs, &self.buffer)
+        let own = own_inputs(&self.buffer, &self.influences, &self.joints);
+        bind_scene(device, layouts, fixed_inputs, &own)
     }
+}
+
+/// What the vertex shaders read of each instance, in the scene and in shadow
+/// maps.
+fn own_inputs<'a>(
+    instances: &'a wgpu::Buffer,
+    influences: &'a wgpu::Buffer,
+    joints: &'a wgpu::Buffer,
+) -> [wgpu::BindGroupEntry<'a>; 3] {
+    [(1, instances), (14, influences), (15, joints)].map(|(binding, buffer)| wgpu::BindGroupEntry {
+        binding,
+        resource: buffer.as_entire_binding(),
+    })
 }
 
 fn bind_scene(
     device: &wgpu::Device,
     layouts: &Layouts,
     fixed_inputs: &[wgpu::BindGroupEntry<'_>],
-    instances: &wgpu::Buffer,
+    own_inputs: &[wgpu::BindGroupEntry<'_>],
 ) -> wgpu::BindGroup {
-    let mut entries = fixed_inputs.to_vec();
-    entries.push(wgpu::BindGroupEntry {
-        binding: 1,
-        resource: instances.as_entire_binding(),
-    });
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("scene"),
         layout: &layouts.scene,
-        entries: &entries,
+        entries: &[fixed_inputs, own_inputs].concat(),
     })
 }
 
@@ -1406,6 +1588,71 @@ mod tests {
         );
     }
 
+    /// The same for joints: the poses that do not fit are left out.
+    #[test]
+    fn scenes_beyond_the_joint_limit_are_cut() {
+        let Some(gpu) = open_gpu() else { return };
+        let mut renderer = Renderer::with_shader_folder(&gpu, OffscreenTarget::FORMAT, None);
+        let joints = [VertexJoints {
+            joints: [1, 0, 0, 0],
+            weights: [1.0, 0.0, 0.0, 0.0],
+        }; 4];
+        let mesh = renderer
+            .add_skinned_mesh(&gpu, &MeshData::plane(), &joints)
+            .unwrap();
+        let material = renderer.add_material(&gpu, Default::default()).unwrap();
+        renderer.max_joints = 11;
+        let moved = |x| Pose {
+            key: 0,
+            joints: vec![Mat4::from_translation(Vec3::X * x); 2],
+        };
+        let mut scene = Scene {
+            poses: vec![moved(5.0), moved(6.0), moved(7.0)],
+            ..Default::default()
+        };
+        scene.meshes = (0..3)
+            .map(|pose| MeshInstance {
+                mesh,
+                material,
+                transform: Mat4::IDENTITY,
+                key: 0,
+                pose: Some(pose),
+            })
+            .collect();
+        draw(&gpu, &mut renderer, View::Scene(&scene));
+        let places: Vec<_> = renderer.draws.iter().map(|d| d.bounds.max.x).collect();
+        assert_eq!(places, [5.5, 6.5, 0.5]);
+        assert_eq!(renderer.instances.joint_capacity, 8);
+    }
+
+    #[test]
+    fn poses_are_remembered_until_a_cut() {
+        let Some(gpu) = open_gpu() else { return };
+        let mut temporal = Temporal::new(&gpu.device);
+        let camera = crate::Camera::default();
+        let pose = |key, x, joints| Pose {
+            key,
+            joints: vec![Mat4::from_translation(Vec3::X * x); joints],
+        };
+        let mut last = |pose: &Pose, shot| {
+            let camera = crate::Camera { shot, ..camera };
+            let viewpoint = Viewpoint::new(&camera, (4, 4));
+            temporal.begin(&gpu.device, &viewpoint, false);
+            let last = temporal.previous_pose(pose).to_vec();
+            temporal.advance(Step::Frame, &viewpoint);
+            last
+        };
+        assert_eq!(last(&pose(1, 1.0, 2), 0), pose(1, 1.0, 2).joints, "new");
+        assert_eq!(last(&pose(1, 2.0, 2), 0), pose(1, 1.0, 2).joints);
+        assert_eq!(last(&pose(1, 3.0, 2), 0), pose(1, 2.0, 2).joints);
+        assert_eq!(last(&pose(1, 4.0, 3), 0), pose(1, 4.0, 3).joints, "size");
+        assert_eq!(last(&pose(1, 5.0, 3), 1), pose(1, 5.0, 3).joints, "cut");
+        assert_eq!(last(&pose(2, 6.0, 3), 1), pose(2, 6.0, 3).joints, "other");
+        assert_eq!(last(&pose(1, 7.0, 3), 1), pose(1, 7.0, 3).joints, "gone");
+        assert_eq!(last(&pose(0, 8.0, 3), 1), pose(0, 8.0, 3).joints);
+        assert_eq!(last(&pose(0, 9.0, 3), 1), pose(0, 9.0, 3).joints, "no key");
+    }
+
     /// Leaves what a frame makes or fills as a refused one may: textures and
     /// buffers that do not exist, and tables with something else.
     fn break_frame(gpu: &Gpu, renderer: &mut Renderer) {
@@ -1587,6 +1834,7 @@ mod tests {
                 material,
                 transform: Mat4::IDENTITY,
                 key: 0,
+                pose: None,
             });
             draw(&gpu, &mut renderer, View::Scene(&scene))
                 .get_pixel(16, 16)

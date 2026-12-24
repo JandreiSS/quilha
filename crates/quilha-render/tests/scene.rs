@@ -196,6 +196,7 @@ fn instance(mesh: MeshHandle, material: MaterialHandle, transform: Mat4) -> Mesh
         material,
         transform,
         key: 0,
+        pose: None,
     }
 }
 

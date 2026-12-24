@@ -12,8 +12,14 @@ fn vs_main(
     @location(0) position: vec3f,
     @location(2) uv: vec2f,
     @builtin(instance_index) index: u32,
+    @builtin(vertex_index) vertex: u32,
 ) -> Caster {
-    let world = instances[index].model * vec4f(position, 1.0);
+    let skin = instances[index].skin;
+    var place = vec4f(position, 1.0);
+    if skin.x != 0u {
+        place = bend(skin, skin.y, vertex) * place;
+    }
+    let world = instances[index].model * place;
     return Caster(light_view * world, uv);
 }
 
