@@ -1,1 +1,764 @@
 //! Runs the rules of a game over a scene, at a fixed step.
+
+use bevy_ecs::entity::Entity;
+use bevy_ecs::world::World;
+use glam::{EulerRot, Mat4, Vec2};
+use quilha_core::FIXED_DT;
+use quilha_render::{Gpu, Overlay, OverlayItem, Renderer, View};
+use serde::Serialize;
+
+use crate::animation::advance;
+use crate::physics::{matrix_above, orientation};
+use crate::scene::{Animation, Document, Motion, SceneApp, Transform, Walker, remember_places};
+use crate::{
+    App, Audio, CursorMode, EngineError, Eye, Input, InputScript, Physics, WalkerState, WindowMode,
+    character,
+};
+
+/// The rules of a game. [`GameApp`] runs them.
+pub trait Game {
+    /// Finds its entities and adds its sounds. Called once, before the first step.
+    fn start(&mut self, stage: &mut Stage) -> Result<(), EngineError>;
+
+    /// The rules, 60 times per second. Also called while paused.
+    ///
+    /// Given the same scene and the same inputs, it must do the same: no clock
+    /// and no chance from outside.
+    fn step(&mut self, stage: &mut Stage, input: &Input);
+
+    /// What is drawn over the picture now.
+    fn overlay(&self) -> Overlay;
+}
+
+/// What the rules of a game work with.
+pub struct Stage<'a> {
+    pub world: &'a mut World,
+    /// As the last step left it: it follows the `world` after the rules.
+    pub physics: &'a mut Physics,
+    pub audio: &'a mut Audio,
+    /// Stops physics, animation and sounds, and frees the cursor.
+    pub paused: &'a mut bool,
+    /// Closes the window.
+    pub quit: &'a mut bool,
+    ids: &'a [(String, Entity)],
+    step: u64,
+}
+
+impl Stage<'_> {
+    /// The entity with this id in the scene.
+    pub fn entity(&self, id: &str) -> Result<Entity, EngineError> {
+        self.ids
+            .iter()
+            .find(|(own, entity)| own == id && self.world.get_entity(*entity).is_ok())
+            .map(|&(_, entity)| entity)
+            .ok_or_else(|| EngineError::NoEntity { id: id.to_owned() })
+    }
+
+    /// The number of this step: the first is 1, and [`Game::start`] is in 0.
+    pub fn step(&self) -> u64 {
+        self.step
+    }
+}
+
+/// A [`Game`] over a scene, as an [`App`].
+///
+/// Everything that counts happens in steps of [`FIXED_DT`], each with its own
+/// [`Input`], and what is drawn is in between the last two. So the same inputs
+/// give the same game at any frame rate.
+pub struct GameApp<G> {
+    scene: SceneApp,
+    game: G,
+    physics: Physics,
+    audio: Audio,
+    /// In the order of the scene.
+    ids: Vec<(String, Entity)>,
+    paused: bool,
+    quit: bool,
+    steps: u64,
+    /// Seconds the game is ahead of the picture, less than one step.
+    ahead: f32,
+    /// What no step has used yet.
+    pending: Input,
+    /// Mouse movement of the last step.
+    looked: Vec2,
+    recording: Option<InputScript>,
+    loaded: bool,
+}
+
+impl<G: Game> GameApp<G> {
+    /// Reads the models of the scene and starts the game. Needs no GPU.
+    pub fn open(
+        title: impl Into<String>,
+        document: &Document,
+        game: G,
+    ) -> Result<Self, EngineError> {
+        let scene = SceneApp::from_document(title, document);
+        let ids = document.entities().iter();
+        let ids = ids.filter_map(|record| Some((record.id.clone(), scene.entity(&record.id)?)));
+        let mut app = Self {
+            ids: ids.collect(),
+            scene,
+            game,
+            physics: Physics::new(),
+            audio: Audio::silent(),
+            paused: false,
+            quit: false,
+            steps: 0,
+            ahead: 0.0,
+            pending: Input::default(),
+            looked: Vec2::ZERO,
+            recording: None,
+            loaded: false,
+        };
+        let (world, files) = app.scene.world_and_files()?;
+        app.physics.sync(world, files);
+        app.game.start(&mut Stage {
+            world,
+            physics: &mut app.physics,
+            audio: &mut app.audio,
+            paused: &mut app.paused,
+            quit: &mut app.quit,
+            ids: &app.ids,
+            step: 0,
+        })?;
+        // The first step already finds what the game changed.
+        app.physics.sync(world, files);
+        app.audio.set_paused(app.paused);
+        app.refresh();
+        Ok(app)
+    }
+
+    pub fn game(&self) -> &G {
+        &self.game
+    }
+
+    /// Keeps the input of every step from now on. To play it again from the
+    /// start, call it before the first one.
+    pub fn record(&mut self) {
+        self.recording = Some(InputScript::default());
+    }
+
+    pub fn recording(&self) -> Option<&InputScript> {
+        self.recording.as_ref()
+    }
+
+    fn step(&mut self, input: &Input) {
+        self.steps += 1;
+        if let Some(recording) = &mut self.recording {
+            recording.push(input);
+        }
+        self.audio.set_step(self.steps);
+        self.looked = input.look_delta();
+        let (world, files) = match self.scene.world_and_files() {
+            Ok(both) => both,
+            // Only after a load that failed, which already stopped the app.
+            Err(error) => return tracing::error!("the game does not advance: {error}"),
+        };
+        remember_places(world);
+        character::remember(world);
+        self.game.step(
+            &mut Stage {
+                world,
+                physics: &mut self.physics,
+                audio: &mut self.audio,
+                paused: &mut self.paused,
+                quit: &mut self.quit,
+                ids: &self.ids,
+                step: self.steps,
+            },
+            input,
+        );
+        // Here, so that the rules see as `Changed` what physics moved.
+        world.clear_trackers();
+        self.audio.set_paused(self.paused);
+        if self.paused {
+            self.physics.forget_impacts();
+            return;
+        }
+        self.physics.step(world, files);
+        advance(world, FIXED_DT);
+    }
+
+    /// Prepares what to draw and to hear now.
+    fn refresh(&mut self) {
+        // Nothing is on its way while paused, not even the pose of a clip.
+        let alpha = if self.paused {
+            1.0
+        } else {
+            1.0 - self.ahead / FIXED_DT
+        };
+        let look = self.pending.look_delta();
+        let kept = character::preview(self.scene.world_mut(), look, self.looked, alpha);
+        self.scene.refresh(alpha);
+        character::restore(self.scene.world_mut(), kept);
+        self.scene.set_overlay(self.game.overlay());
+        if let View::Scene(scene) = self.scene.view() {
+            self.audio.listen(Eye {
+                position: scene.camera.position,
+                direction: scene.camera.forward(),
+            });
+        }
+    }
+}
+
+impl<G: Game> App for GameApp<G> {
+    fn title(&self) -> &str {
+        self.scene.title()
+    }
+
+    fn load(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<(), EngineError> {
+        self.scene.load(gpu, renderer)?;
+        self.loaded = true;
+        self.refresh();
+        Ok(())
+    }
+
+    /// Takes as many steps as it needs to reach the moment to show: exactly one
+    /// if `dt` is [`FIXED_DT`].
+    fn update(&mut self, input: &Input, dt: f32) {
+        self.pending.absorb(input);
+        if self.paused {
+            // Or leaving the pause would turn the view at once.
+            self.pending = std::mem::take(&mut self.pending).with_look(Vec2::ZERO);
+        }
+        if dt.is_finite() {
+            self.ahead -= dt.max(0.0);
+        }
+        while self.ahead < 0.0 {
+            let input = self.pending.take_step();
+            self.step(&input);
+            self.ahead += FIXED_DT;
+        }
+        if self.loaded {
+            self.scene.warn_about_missing_models();
+        }
+        self.refresh();
+    }
+
+    fn view(&self) -> View<'_> {
+        self.scene.view()
+    }
+
+    fn window_mode(&self) -> WindowMode {
+        WindowMode {
+            cursor: if self.paused {
+                CursorMode::Free
+            } else {
+                CursorMode::Captured
+            },
+            escape_closes: false,
+            quit: self.quit,
+        }
+    }
+
+    fn window_opened(&mut self) {
+        self.audio.open();
+    }
+}
+
+/// Where a game is, to be read by a person or a program. Places are in the
+/// world, in meters and degrees, rounded to thousandths.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Report {
+    /// How many were taken.
+    pub step: u64,
+    pub paused: bool,
+    pub walker: Option<WalkerReport>,
+    /// What physics or the game moves, in the order of the scene. What was not
+    /// in it from the start is left out.
+    pub entities: Vec<EntityReport>,
+    /// In the order of the scene.
+    pub animations: Vec<AnimationReport>,
+    /// The texts over the picture, in the order they are drawn.
+    pub texts: Vec<String>,
+    /// Every sound played so far.
+    pub sounds: Vec<SoundReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WalkerReport {
+    pub id: String,
+    /// Of its feet.
+    pub position: [f32; 3],
+    /// 0 looks along `-Z`; positive turns left.
+    pub yaw: f32,
+    /// Positive looks up.
+    pub pitch: f32,
+    pub grounded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EntityReport {
+    pub id: String,
+    pub position: [f32; 3],
+    /// As in `Transform`.
+    pub rotation: [f32; 3],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AnimationReport {
+    pub id: String,
+    /// The one it plays, or passes to.
+    pub clip: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SoundReport {
+    /// The step it was played in.
+    pub step: u64,
+    pub name: &'static str,
+}
+
+impl<G: Game> GameApp<G> {
+    pub fn report(&self) -> Report {
+        let world = self.scene.world();
+        let mut report = Report {
+            step: self.steps,
+            paused: self.paused,
+            walker: None,
+            entities: Vec::new(),
+            animations: Vec::new(),
+            texts: Vec::new(),
+            sounds: Vec::new(),
+        };
+        for (id, entity) in &self.ids {
+            let entity = *entity;
+            let Some(transform) = world.get::<Transform>(entity) else {
+                continue;
+            };
+            let (position, rotation) = place(matrix_above(world, entity) * transform.matrix());
+            if world.get::<Walker>(entity).is_some() {
+                let direction = character::eye(world, entity).map(|eye| eye.direction);
+                let pitch = direction.map_or(0.0, |direction| {
+                    direction.y.clamp(-1.0, 1.0).asin().to_degrees()
+                });
+                let state = world.get::<WalkerState>(entity);
+                report.walker.get_or_insert(WalkerReport {
+                    id: id.clone(),
+                    position,
+                    yaw: rotation[1],
+                    pitch: rounded(pitch),
+                    grounded: state.is_some_and(|state| state.grounded),
+                });
+            } else if world.get::<Motion>(entity).is_some() {
+                report.entities.push(EntityReport {
+                    id: id.clone(),
+                    position,
+                    rotation,
+                });
+            }
+            if let Some(animation) = world.get::<Animation>(entity) {
+                report.animations.push(AnimationReport {
+                    id: id.clone(),
+                    clip: self.scene.clip_name(entity, animation),
+                });
+            }
+        }
+        for item in self.game.overlay().items {
+            if let OverlayItem::Text { text, .. } = item {
+                report.texts.push(text);
+            }
+        }
+        let sounds = self.audio.log().iter();
+        report.sounds = sounds
+            .map(|&(step, name)| SoundReport { step, name })
+            .collect();
+        report
+    }
+}
+
+fn place(matrix: Mat4) -> ([f32; 3], [f32; 3]) {
+    let (yaw, pitch, roll) = orientation(matrix).to_euler(EulerRot::YXZ);
+    (
+        matrix.w_axis.truncate().to_array().map(rounded),
+        [pitch, yaw, roll].map(|angle| rounded(angle.to_degrees())),
+    )
+}
+
+fn rounded(value: f32) -> f32 {
+    // Adding 0 turns -0 into 0.
+    (value * 1000.0).round() / 1000.0 + 0.0
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use glam::Vec3;
+    use quilha_render::{Place, Scene};
+
+    use super::*;
+    use crate::animation::Playing;
+    use crate::animation::tests::Folder;
+    use crate::{Action, Play, Sound, SoundData, simulate};
+
+    pub(crate) const FLOOR: &str = r#"(id: "floor", components: [
+        Transform(position: (0.0, -0.5, 0.0), scale: (40.0, 1.0, 40.0)), BoxCollider(),
+    ]),"#;
+
+    pub(crate) fn walker(x: f32, z: f32) -> String {
+        format!(
+            "(id: \"walker\", components: [Transform(position: ({x:?}, 0.01, {z:?})), \
+             Walker()]),\
+             (id: \"eyes\", parent: \"walker\", components: [\
+             Transform(position: (0.0, 1.65, 0.0)), Camera()]),"
+        )
+    }
+
+    fn crates(count: usize) -> String {
+        let of = |i: usize| {
+            let (x, y) = ((i % 3) as f32 * 0.3 - 0.3, 0.3 + i as f32 * 0.6);
+            format!(
+                "(id: \"crate-{i}\", components: [Transform(position: ({x:?}, {y:?}, -2.0), \
+                 scale: (0.5, 0.5, 0.5)), Body(Dynamic), BoxCollider()]),"
+            )
+        };
+        (0..count).map(of).collect()
+    }
+
+    /// Walks, and pauses with [`Action::Pause`].
+    #[derive(Default)]
+    pub(crate) struct Walks {
+        walker: Option<Entity>,
+        jump: Option<Sound>,
+        steps: Vec<u64>,
+    }
+
+    impl Game for Walks {
+        fn start(&mut self, stage: &mut Stage) -> Result<(), EngineError> {
+            assert_eq!(stage.step(), 0);
+            self.walker = Some(stage.entity("walker")?);
+            let data = SoundData {
+                rate: 1000,
+                samples: vec![0.0],
+            };
+            self.jump = Some(stage.audio.add("jump", data));
+            Ok(())
+        }
+
+        fn step(&mut self, stage: &mut Stage, input: &Input) {
+            self.steps.push(stage.step());
+            if input.pressed(Action::Pause) {
+                *stage.paused = !*stage.paused;
+            }
+            *stage.quit = input.pressed(Action::Confirm);
+            stage.walk(self.walker.unwrap(), input);
+            if input.pressed(Action::Jump) {
+                stage.audio.play(self.jump.unwrap(), Play::default());
+            }
+        }
+
+        fn overlay(&self) -> Overlay {
+            let text = OverlayItem::Text {
+                place: Place::default(),
+                size: 20.0,
+                color: glam::Vec4::ONE,
+                text: format!("{} steps", self.steps.len()),
+            };
+            Overlay { items: vec![text] }
+        }
+    }
+
+    impl<G> GameApp<G> {
+        pub(crate) fn scene(&self) -> &SceneApp {
+            &self.scene
+        }
+    }
+
+    pub(crate) fn app(entities: &str) -> GameApp<Walks> {
+        open(entities).unwrap()
+    }
+
+    fn open(entities: &str) -> Result<GameApp<Walks>, EngineError> {
+        let text = format!("(version: 1, entities: [{entities}])");
+        let document = Document::from_ron(&text, "test.ron".as_ref()).unwrap();
+        GameApp::open("Test", &document, Walks::default())
+    }
+
+    fn drawn(app: &GameApp<Walks>) -> &Scene {
+        match app.view() {
+            View::Scene(scene) => scene,
+            View::Triangle => panic!("a game shows a scene"),
+        }
+    }
+
+    /// Everything that moves, by its bits.
+    fn bits(app: &GameApp<Walks>) -> Vec<[[u32; 3]; 2]> {
+        let world = app.scene.world();
+        let places = app.ids.iter().map(|&(_, entity)| {
+            let place = world.get::<Transform>(entity).unwrap();
+            [place.position, place.rotation].map(|v| v.map(f32::to_bits))
+        });
+        places.collect()
+    }
+
+    /// Runs, turns, jumps, hits the crates.
+    fn tour(steps: usize) -> Vec<Input> {
+        (0..steps)
+            .map(|step| {
+                let mut input = Input::default().with_look(Vec2::new((step % 5) as f32 - 1.9, 0.3));
+                if step % 90 < 70 {
+                    input = input.with_held(Action::Forward).with_held(Action::Fast);
+                }
+                if step % 50 == 20 {
+                    input = input.with_pressed(Action::Jump);
+                }
+                input
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_same_inputs_give_the_same_game_at_any_frame_rate() {
+        let scene = format!("{FLOOR}{}{}", walker(0.0, 0.0), crates(8));
+        let inputs = tour(300);
+        let mut fixed = app(&scene);
+        fixed.record();
+        simulate(&mut fixed, inputs.iter().cloned());
+        assert_eq!(fixed.game().steps, (1..=300).collect::<Vec<_>>());
+        assert_ne!(bits(&fixed), bits(&app(&scene)));
+
+        // Each input is there when its step is taken.
+        let mut smooth = app(&scene);
+        let mut frames = 0;
+        while smooth.steps < 300 {
+            let next = &inputs[smooth.steps as usize];
+            // Only the frame that takes the step gets it; the ones before have
+            // the same keys and nothing new.
+            let input = if smooth.ahead - 1.0 / 144.0 < 0.0 {
+                next.clone()
+            } else {
+                Input::default()
+            };
+            smooth.update(&input, 1.0 / 144.0);
+            frames += 1;
+        }
+        assert!((715..=725).contains(&frames), "{frames}");
+        assert_eq!(bits(&smooth), bits(&fixed));
+        assert_eq!(smooth.report(), fixed.report());
+
+        // Two steps per frame: the second keeps the keys, and nothing else.
+        let recorded: Vec<Input> = fixed.recording().unwrap().inputs().collect();
+        assert_eq!(recorded, inputs);
+        let mut slow = app(&scene);
+        slow.record();
+        for input in inputs.iter().step_by(2) {
+            slow.update(input, 1.0 / 30.0);
+        }
+        assert_eq!(slow.steps, 300);
+        let recorded: Vec<Input> = slow.recording().unwrap().inputs().collect();
+        assert_eq!(recorded[1].look_delta(), Vec2::ZERO);
+        assert!(recorded[1].is_down(Action::Forward));
+        let mut again = app(&scene);
+        simulate(&mut again, recorded);
+        assert_eq!(bits(&slow), bits(&again));
+        assert_eq!(slow.report(), again.report());
+    }
+
+    #[test]
+    fn a_tap_between_steps_counts_once() {
+        let mut app = app(&format!("{FLOOR}{}", walker(0.0, 0.0)));
+        app.update(&Input::default(), 0.001);
+        assert_eq!(app.steps, 1);
+        app.update(&Input::default().with_pressed(Action::Jump), 0.001);
+        assert_eq!(app.steps, 1);
+        app.update(&Input::default(), 0.05);
+        assert_eq!(app.steps, 4);
+        let sounds = app.report().sounds;
+        let name = "jump";
+        assert_eq!(sounds, [SoundReport { step: 2, name }]);
+        // Not a time.
+        app.update(&Input::default(), f32::NAN);
+        app.update(&Input::default(), -1.0);
+        assert_eq!(app.steps, 4);
+    }
+
+    #[test]
+    fn looking_has_no_delay_and_walking_is_drawn_in_between() {
+        let mut app = app(&format!("{FLOOR}{}", walker(0.0, 0.0)));
+        let ahead = Input::default().with_held(Action::Forward);
+        simulate(&mut app, std::iter::repeat_n(ahead.clone(), 30));
+        let start = drawn(&app).camera.position.z;
+        let look = ahead.with_look(Vec2::new(10.0, 20.0));
+        app.update(&look, FIXED_DT / 4.0);
+        let end = app.report().walker.unwrap().position[2];
+        let quarter = start + (end - start) / 4.0;
+        assert!((drawn(&app).camera.position.z - quarter).abs() < 2e-3);
+        // A step used that movement; the next does not have one yet.
+        let before = bits(&app);
+        app.update(&look, FIXED_DT / 4.0);
+        assert_eq!(app.steps, 31);
+        assert_eq!(bits(&app), before);
+        let camera = drawn(&app).camera;
+        assert!((camera.yaw.to_degrees() + 2.0).abs() < 1e-3);
+        assert!((camera.pitch.to_degrees() + 4.0).abs() < 1e-3);
+        app.update(&Input::default(), FIXED_DT);
+        let camera = drawn(&app).camera;
+        assert!((camera.yaw.to_degrees() + 2.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn nothing_moves_while_paused_but_the_rules_go_on() {
+        let mut app = app(&format!("{FLOOR}{}{}", walker(0.0, 0.0), crates(3)));
+        let ahead = Input::default()
+            .with_held(Action::Forward)
+            .with_look(Vec2::new(5.0, 5.0));
+        simulate(&mut app, std::iter::repeat_n(ahead.clone(), 10));
+        assert_eq!(app.window_mode().cursor, CursorMode::Captured);
+        let pause = ahead.clone().with_pressed(Action::Pause);
+        simulate(&mut app, [pause.clone()]);
+        assert!(app.report().paused);
+        assert_eq!(app.window_mode().cursor, CursorMode::Free);
+        let (paused, camera) = (bits(&app), drawn(&app).camera);
+        for _ in 0..50 {
+            app.update(&ahead, 0.007);
+            let now = drawn(&app).camera;
+            assert_eq!(now.position, camera.position);
+            assert_eq!([now.yaw, now.pitch], [camera.yaw, camera.pitch]);
+        }
+        assert_eq!(bits(&app), paused);
+        assert_eq!(app.game().steps.len() as u64, app.steps);
+        assert!(app.steps > 25);
+
+        // Leaving it does not turn the view, also between two steps.
+        app.update(&pause, FIXED_DT);
+        assert!(!app.report().paused);
+        assert_ne!(bits(&app), paused);
+        assert_eq!(drawn(&app).camera.yaw, camera.yaw);
+        assert_eq!(drawn(&app).camera.pitch, camera.pitch);
+        simulate(&mut app, [ahead]);
+        assert_ne!(drawn(&app).camera.yaw, camera.yaw);
+    }
+
+    #[test]
+    fn the_window_closes_only_when_the_game_says() {
+        let mut app = app(&format!("{FLOOR}{}", walker(0.0, 0.0)));
+        let mode = app.window_mode();
+        assert!(!mode.quit && !mode.escape_closes);
+        simulate(&mut app, [Input::default().with_pressed(Action::Confirm)]);
+        assert!(app.window_mode().quit);
+    }
+
+    #[test]
+    fn a_missing_entity_is_named() {
+        let error = open(FLOOR).err().unwrap().to_string();
+        assert!(
+            error.contains("\"walker\"") && error.contains("add it"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_report_tells_where_everything_is() {
+        let scene = format!(
+            "{FLOOR}(id: \"rig\", components: [Transform(position: (5.0, 0.0, 0.0))]),
+            (id: \"door\", parent: \"rig\", components: [
+                Transform(position: (0.0, 1.0, 0.0), rotation: (0.0, 30.0, 0.0)),
+                Body(Kinematic), BoxCollider(),
+            ]),{}{}
+            (id: \"ball\", components: [Transform(position: (1.0, 0.5, 0.0)), Body(Dynamic),
+                BallCollider()]),",
+            walker(0.0, 0.0),
+            crates(1),
+        );
+        let mut app = app(&scene);
+        let jump = Input::default()
+            .with_pressed(Action::Jump)
+            .with_look(Vec2::new(-100.0, -200.0));
+        simulate(&mut app, [Input::default(), jump, Input::default()]);
+        let report = app.report();
+        let ids: Vec<&str> = report.entities.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["door", "crate-0", "ball"]);
+        assert_eq!(report.entities[0].position, [5.0, 1.0, 0.0]);
+        assert_eq!(report.entities[0].rotation, [0.0, 30.0, 0.0]);
+        let walker = report.walker.as_ref().unwrap();
+        assert_eq!((walker.yaw, walker.pitch), (10.0, 20.0));
+        assert!(!walker.grounded && walker.position[1] > 0.1);
+        assert_eq!(report.texts, ["3 steps"]);
+        assert_eq!(drawn(&app).overlay, app.game().overlay());
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(json.starts_with(r#"{"step":3,"paused":false,"walker":{"id":"walker","#));
+        assert!(
+            json.ends_with(r#""sounds":[{"step":2,"name":"jump"}]}"#),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn clips_go_on_with_the_steps_and_are_reported_by_name() {
+        let folder = Folder::new("game");
+        let document = folder.scene(&format!(
+            "{FLOOR}{}(id: \"hero\", components: [Model(path: \"figure.glb\"), Animation()]),",
+            walker(0.0, 0.0)
+        ));
+        let mut app = GameApp::open("Test", &document, Walks::default()).unwrap();
+        let hero = app.scene.entity("hero").unwrap();
+        let clip = |app: &GameApp<Walks>| app.report().animations[0].clip.clone();
+        let clock = |app: &GameApp<Walks>| {
+            let playing = app.scene.world().get::<Playing>(hero);
+            format!("{playing:?}")
+        };
+        assert_eq!(clip(&app), "stand");
+        app.scene
+            .world_mut()
+            .get_mut::<Animation>(hero)
+            .unwrap()
+            .clip = "bend".to_owned();
+        simulate(&mut app, vec![Input::default(); 3]);
+        assert_eq!(clip(&app), "bend");
+        let playing = clock(&app);
+        simulate(&mut app, [Input::default()]);
+        assert_ne!(clock(&app), playing);
+        simulate(&mut app, [Input::default().with_pressed(Action::Pause)]);
+        let paused = clock(&app);
+        simulate(&mut app, vec![Input::default(); 9]);
+        assert_eq!(clock(&app), paused);
+    }
+
+    #[test]
+    fn the_rules_see_what_physics_changed() {
+        #[derive(Default)]
+        struct Sees(usize);
+        impl Game for Sees {
+            fn start(&mut self, _: &mut Stage) -> Result<(), EngineError> {
+                Ok(())
+            }
+            fn step(&mut self, stage: &mut Stage, _: &Input) {
+                type Falls = bevy_ecs::query::Changed<Transform>;
+                let mut changed = stage.world.query_filtered::<Entity, Falls>();
+                self.0 = changed.iter(stage.world).count();
+            }
+            fn overlay(&self) -> Overlay {
+                Overlay::default()
+            }
+        }
+        let text = format!("(version: 1, entities: [{FLOOR}{}])", crates(1));
+        let document = Document::from_ron(&text, "test.ron".as_ref()).unwrap();
+        let mut app = GameApp::open("Test", &document, Sees::default()).unwrap();
+        simulate(&mut app, vec![Input::default(); 3]);
+        assert_eq!(app.game().0, 1);
+    }
+
+    /// `cargo test -p quilha-engine --lib -- --ignored --nocapture cost`
+    #[test]
+    #[ignore = "measures time"]
+    fn the_cost_of_a_step_with_20_bodies() {
+        let mut app = app(&format!("{FLOOR}{}{}", walker(0.0, 0.0), crates(20)));
+        let mut times: Vec<f64> = tour(600)
+            .iter()
+            .map(|input| {
+                let start = std::time::Instant::now();
+                app.update(input, FIXED_DT);
+                start.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        let at = |part: usize| times[times.len() * part / 100];
+        println!(
+            "update: median {:.3} ms, p95 {:.3} ms, worst {:.3} ms",
+            at(50),
+            at(95),
+            times[times.len() - 1]
+        );
+        assert!(app.report().walker.is_some_and(|w| w.position != [0.0; 3]));
+        assert!(drawn(&app).camera.position != Vec3::ZERO);
+    }
+}

@@ -5,6 +5,7 @@ use quilha_render::RenderError;
 use thiserror::Error;
 use winit::error::{EventLoopError, OsError};
 
+use crate::ScriptError;
 use crate::scene::LightFileError;
 
 /// Everything that can stop [`run`](crate::run), [`capture`](crate::capture) or
@@ -39,6 +40,15 @@ pub enum EngineError {
 
     #[error(transparent)]
     Light(#[from] LightFileError),
+
+    #[error(transparent)]
+    Script(#[from] ScriptError),
+
+    #[error(
+        "the scene has no entity with the id {id:?}, which the game needs. Give that id to the \
+         right entity, or add it"
+    )]
+    NoEntity { id: String },
 
     #[error("could not save the light in {}: {source}. Check the folder and its permissions", path.display())]
     SaveLight {

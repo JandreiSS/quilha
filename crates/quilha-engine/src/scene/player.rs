@@ -82,6 +82,10 @@ impl SceneApp {
         &mut self.world
     }
 
+    pub fn world(&self) -> &World {
+        &self.world
+    }
+
     /// The entity spawned from the record with this id.
     pub fn entity(&self, id: &str) -> Option<Entity> {
         self.ids.get(id).copied()
@@ -89,13 +93,24 @@ impl SceneApp {
 
     /// The world and its models on the CPU, for physics. Needs no GPU: reads the
     /// files the first time, which [`App::load`] then does not repeat.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the game loop calls it"))]
     pub(crate) fn world_and_files(&mut self) -> Result<(&mut World, &ModelFiles), EngineError> {
         let files = match self.files.take() {
             Some(files) => files,
             None => read_models(&mut self.world, &self.folder)?,
         };
         Ok((&mut self.world, self.files.insert(files)))
+    }
+
+    /// The clip that `animation`, of `entity`, names: an empty name is the first
+    /// one of its model.
+    pub(crate) fn clip_name(&self, entity: Entity, animation: &Animation) -> String {
+        let model = self.world.get::<Model>(entity).zip(self.files.as_ref());
+        let model = model.and_then(|(model, files)| files.get(&model.path));
+        let first = model.and_then(|model| model.clips.first());
+        match first.filter(|_| animation.clip.is_empty()) {
+            Some(first) => first.name.clone(),
+            None => animation.clip.clone(),
+        }
     }
 
     /// Sends the baked light of the scene to the GPU. A scene that cannot have
@@ -137,6 +152,11 @@ impl SceneApp {
         self.scene.light = self.light;
     }
 
+    /// What is drawn over the scene until the next [`Self::refresh`].
+    pub(crate) fn set_overlay(&mut self, overlay: render::Overlay) {
+        self.scene.overlay = overlay;
+    }
+
     /// Says once that a clip does not exist: the model stays at rest.
     fn warn_about_missing_clips(&mut self) {
         let mut query = self.world.query::<(&Model, &Animation)>();
@@ -151,7 +171,7 @@ impl SceneApp {
     }
 
     /// Says once that a model added while running is not on the GPU.
-    fn warn_about_missing_models(&mut self) {
+    pub(crate) fn warn_about_missing_models(&mut self) {
         let mut query = self.world.query::<&Model>();
         for model in query.iter(&self.world) {
             if !self.models.contains_key(&model.path) {

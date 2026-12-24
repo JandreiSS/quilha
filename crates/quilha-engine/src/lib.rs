@@ -25,8 +25,11 @@ pub use audio::{Audio, Play, Sound, SoundData, Voice};
 pub use bake::bake;
 pub use camera::FlyCamera;
 pub use capture::{CaptureOptions, capture, capture_after, simulate};
-pub use character::Eye;
+pub use character::{Eye, WalkerState};
 pub use error::EngineError;
+pub use game::{
+    AnimationReport, EntityReport, Game, GameApp, Report, SoundReport, Stage, WalkerReport,
+};
 pub use input::{Action, Input};
 pub use model::upload_model;
 pub use physics::{Impact, Physics, RayHit};

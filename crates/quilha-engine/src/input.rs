@@ -195,6 +195,23 @@ impl Input {
         }
     }
 
+    /// Joins what happened since: what is held is as in `newer`, and the rest
+    /// adds up.
+    pub(crate) fn absorb(&mut self, newer: &Self) {
+        *self = Self {
+            pressed: self.pressed | newer.pressed,
+            look_delta: self.look_delta + newer.look_delta,
+            ..newer.clone()
+        };
+    }
+
+    /// The input of one step. What only happens once is not in the next.
+    pub(crate) fn take_step(&mut self) -> Self {
+        let step = self.clone();
+        self.end_frame();
+        step
+    }
+
     /// Forgets what only lasts one frame.
     pub(crate) fn end_frame(&mut self) {
         self.pressed = 0;
