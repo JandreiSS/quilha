@@ -21,6 +21,9 @@ pub enum EngineError {
     #[error("the window system failed: {0}. A graphical session is required to open a window")]
     EventLoop(#[from] EventLoopError),
 
+    #[error("there are no frames to profile. Measure at least 1, as in --frames 1")]
+    NoFramesToProfile,
+
     #[error("could not create the window: {0}")]
     Window(#[from] OsError),
 }

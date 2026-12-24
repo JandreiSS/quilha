@@ -1,5 +1,6 @@
 //! Quilha's engine: what a game implements ([`App`]) and the two ways of
 //! driving it, in a window ([`run`]) or headless to an image ([`capture`]).
+//! [`profile`](fn@profile) measures how long the headless frames take.
 
 mod app;
 mod camera;
@@ -7,6 +8,7 @@ mod capture;
 mod error;
 mod input;
 mod model;
+mod profile;
 pub mod scene;
 mod window;
 
@@ -16,6 +18,7 @@ pub use capture::{CaptureOptions, capture};
 pub use error::EngineError;
 pub use input::{Input, Key};
 pub use model::upload_model;
+pub use profile::{Device, PassProfile, Profile, ProfileOptions, Spread, Times, profile};
 pub use window::{RunOptions, run};
 
 pub use bevy_ecs as ecs;

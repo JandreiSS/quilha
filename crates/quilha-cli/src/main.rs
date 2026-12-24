@@ -1,5 +1,6 @@
 //! `quilha`: runs and inspects the engine from the terminal.
 
+mod profile;
 mod scene;
 
 use std::io::{self, Write};
@@ -10,7 +11,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use demo_basic::{BasicDemo, TriangleDemo};
 use demo_model::{AssetError, ModelDemo};
 use quilha_engine::scene::{BatchError, Document, SceneApp, SceneErrors};
-use quilha_engine::{App, CaptureOptions, EngineError, RunOptions, render};
+use quilha_engine::{App, CaptureOptions, EngineError, ProfileOptions, RunOptions, render};
 
 #[derive(Parser)]
 #[command(name = "quilha", version, about = "Quilha game engine")]
@@ -39,6 +40,24 @@ enum Command {
         /// Where to save the image
         #[arg(long, short, default_value = "out/shot.png", value_parser = parse_png)]
         out: PathBuf,
+    },
+    /// Measure how long a scene takes to draw, without a window
+    ///
+    /// Prints the median and the 95th percentile, in milliseconds, of each pass
+    /// and of the whole frame, after 30 frames of warm-up. The CPU time of a
+    /// pass only covers recording its commands, so the passes add up to less
+    /// than the total. GPU times are missing if this GPU cannot measure them.
+    #[command(mut_arg("size", |arg| arg.default_value("2560x1440")))]
+    Profile {
+        #[command(flatten)]
+        view: ViewArgs,
+        /// Frames to measure
+        #[arg(long, default_value_t = ProfileOptions::default().frames,
+              value_parser = clap::value_parser!(u32).range(1..))]
+        frames: u32,
+        /// Print the measurements as JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Validate a scene file and report everything wrong with it
     Check {
@@ -231,6 +250,15 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
             save(&image, &out)?;
             print(&out.display().to_string())?;
         }
+        Some(Command::Profile { view, frames, json }) => {
+            let options = ProfileOptions {
+                size: view.size,
+                frames,
+                ..Default::default()
+            };
+            let measured = quilha_engine::profile(view.open()?.as_mut(), options)?;
+            profile::report(&measured, json)?;
+        }
         Some(Command::Check { file }) => scene::check(&file)?,
         Some(Command::Inspect { file, json }) => scene::inspect(&file, json)?,
         Some(Command::Schema) => scene::schema()?,
@@ -274,6 +302,26 @@ mod tests {
         for invalid in ["1920", "0x10", "10x", "-1x5", "axb"] {
             assert!(parse_size(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn profile_has_its_own_default_size_and_needs_frames() {
+        let parse = |args: &[&str]| Cli::try_parse_from(args).map(|cli| cli.command);
+        let Ok(Some(Command::Profile { view, frames, json })) = parse(&["quilha", "profile"])
+        else {
+            panic!("profile takes no arguments");
+        };
+        let defaults = ProfileOptions::default();
+        assert_eq!(
+            (view.size, frames, json),
+            (defaults.size, defaults.frames, false)
+        );
+        let Ok(Some(Command::Shot { view, .. })) = parse(&["quilha", "shot"]) else {
+            panic!("shot takes no arguments");
+        };
+        assert_eq!(view.size, (1280, 720));
+        assert!(parse(&["quilha", "profile", "--frames", "0"]).is_err());
+        assert!(parse(&["quilha", "profile", "--frames", "1"]).is_ok());
     }
 
     #[test]
