@@ -1,39 +1,43 @@
 //! Puts the document together: container, scene, primitives and materials.
 
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use glam::Vec3;
 use gltf::json::Root;
 use gltf::json::mesh::Semantic;
 use gltf::json::validation::Checked;
+use serde_json::value::RawValue;
 
 use crate::accessor::Buffers;
 use crate::error::{Fail, malformed, unsupported};
 use crate::material::{Materials, default_material};
-use crate::mesh::Budget;
+use crate::mesh::Loader;
 use crate::source::Resolver;
-use crate::{Instance, Model, mesh, scene};
+use crate::{Bounds, Instance, Model, bounds, corners, scene};
 
 const MAX_INSTANCES: usize = 1 << 20;
 const MAX_NAME: usize = 256;
+/// Largest JSON, not counting the files embedded in it. Parsed, it takes many
+/// times more memory.
+const MAX_JSON: usize = 128 << 20;
+const MAX_FILES: usize = 1 << 16;
 
 pub(crate) fn import(bytes: &[u8], base: Option<&Path>) -> Result<Model, Fail> {
     let (json, bin) = container(bytes)?;
-    let root = Root::from_slice(json).map_err(|e| malformed(format!("bad JSON: {e}")))?;
+    let (json, animated) = prepare(json)?;
+    let root = Root::from_slice(&json).map_err(bad_json)?;
     check_header(&root)?;
 
     let mut model = Model::default();
     let mut buffers = Buffers::new(&root, bin, Resolver::new(base));
     let mut materials = Materials::default();
-    for material in &root.materials {
-        let material = materials.load(&root, &mut buffers, material, &mut model)?;
-        model.materials.push(material);
-    }
+    // Loaded when first used, so that a leftover one cannot spoil the file.
+    let mut loaded_materials: HashMap<usize, usize> = HashMap::new();
 
-    let mut budget = Budget::default();
+    let mut loader = Loader::default();
     // Loaded primitives by (mesh, primitive), with their local bounds.
-    let mut loaded: HashMap<(usize, usize), (usize, Vec3, Vec3)> = HashMap::new();
+    let mut loaded: HashMap<(usize, usize), (usize, Option<Bounds>)> = HashMap::new();
     let mut default = None;
     let (mut morphs, mut colors) = (false, false);
     for placed in scene::flatten(&root)? {
@@ -50,7 +54,7 @@ pub(crate) fn import(bytes: &[u8], base: Option<&Path>) -> Result<Model, Fail> {
                 return Err(unsupported("the scene has too many mesh instances"));
             }
             let key = (mesh_index.value(), i);
-            let (index, lo, hi) = match loaded.get(&key) {
+            let (index, local) = match loaded.get(&key) {
                 Some(&found) => found,
                 None => {
                     morphs |= primitive.targets.is_some();
@@ -58,41 +62,35 @@ pub(crate) fn import(bytes: &[u8], base: Option<&Path>) -> Result<Model, Fail> {
                         .attributes
                         .keys()
                         .any(|k| matches!(k, Checked::Valid(Semantic::Colors(_))));
-                    let built = mesh::build(&mut buffers, primitive, &mut budget)?;
-                    let (lo, hi) = built
-                        .positions
-                        .iter()
-                        .fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), &p| {
-                            (lo.min(p), hi.max(p))
-                        });
+                    let built = loader.build(&mut buffers, primitive)?;
+                    let local = bounds(built.positions.iter().copied());
                     model.primitives.push(built);
-                    let entry = (model.primitives.len() - 1, lo, hi);
+                    let entry = (model.primitives.len() - 1, local);
                     loaded.insert(key, entry);
                     entry
                 }
             };
             // Large but finite values can still overflow once transformed.
-            let overflows = (0..8).any(|corner| {
-                let pick = |bit: usize, axis: usize| {
-                    if corner & bit == 0 {
-                        lo[axis]
-                    } else {
-                        hi[axis]
-                    }
-                };
-                let p = Vec3::new(pick(1, 0), pick(2, 1), pick(4, 2));
-                !placed.world.transform_point3(p).is_finite()
-            });
+            let overflows = local
+                .into_iter()
+                .flat_map(corners)
+                .any(|corner| !placed.world.transform_point3(corner).is_finite());
             if overflows {
                 return Err(malformed("a transformed position overflows"));
             }
             let material = match primitive.material {
-                Some(m) => {
-                    if m.value() >= root.materials.len() {
-                        return Err(malformed(format!("material {m} does not exist")));
+                Some(m) => match loaded_materials.get(&m.value()) {
+                    Some(&found) => found,
+                    None => {
+                        let source = root
+                            .get(m)
+                            .ok_or_else(|| malformed(format!("material {m} does not exist")))?;
+                        let material = materials.load(&root, &mut buffers, source, &mut model)?;
+                        model.materials.push(material);
+                        loaded_materials.insert(m.value(), model.materials.len() - 1);
+                        model.materials.len() - 1
                     }
-                    m.value()
-                }
+                },
                 None => *default.get_or_insert_with(|| {
                     model.materials.push(default_material());
                     model.materials.len() - 1
@@ -109,7 +107,7 @@ pub(crate) fn import(bytes: &[u8], base: Option<&Path>) -> Result<Model, Fail> {
 
     for (present, what) in [
         (!root.skins.is_empty(), "skins"),
-        (!root.animations.is_empty(), "animations"),
+        (animated, "animations"),
         (morphs, "morph targets"),
         (colors, "vertex colors"),
     ] {
@@ -120,10 +118,64 @@ pub(crate) fn import(bytes: &[u8], base: Option<&Path>) -> Result<Model, Fail> {
     if model.instances.is_empty() {
         tracing::warn!("the scene of this model has no meshes, so nothing will be drawn");
     }
+    if materials.second_uv {
+        tracing::warn!("maps that use a second UV map are not supported yet and are ignored");
+    }
     if materials.blend {
         tracing::warn!("alphaMode BLEND is not supported yet; those materials are drawn opaque");
     }
     Ok(model)
+}
+
+fn bad_json(error: impl std::fmt::Display) -> Fail {
+    malformed(format!("bad JSON: {error}"))
+}
+
+/// Limits the document and works around valid files that the gltf crate
+/// refuses: animations of extensions, which are not used anyway, and scenes
+/// without nodes. Also tells whether there are animations.
+fn prepare(json: &[u8]) -> Result<(Cow<'_, [u8]>, bool), Fail> {
+    let mut parts: BTreeMap<String, &RawValue> = serde_json::from_slice(json).map_err(bad_json)?;
+    let mut size = 0;
+    for (name, part) in &parts {
+        // These can carry whole files, but must be few.
+        if name == "buffers" || name == "images" {
+            let files: Vec<&RawValue> = serde_json::from_str(part.get()).map_err(bad_json)?;
+            if files.len() > MAX_FILES {
+                return Err(unsupported(format!("the model has too many {name}")));
+            }
+        } else {
+            size += part.get().len();
+        }
+    }
+    if size > MAX_JSON {
+        return Err(unsupported(
+            "the description of the scene is too large; split the model",
+        ));
+    }
+
+    let animated = parts.remove("animations").is_some();
+    let mut scenes = None;
+    if let Some(part) = parts.get("scenes")
+        && let Ok(mut list) =
+            serde_json::from_str::<Vec<serde_json::Map<String, serde_json::Value>>>(part.get())
+        && list.iter().any(|scene| !scene.contains_key("nodes"))
+    {
+        for scene in &mut list {
+            scene
+                .entry("nodes")
+                .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+        }
+        scenes = Some(serde_json::value::to_raw_value(&list).map_err(bad_json)?);
+    }
+    if let Some(scenes) = &scenes {
+        parts.insert("scenes".into(), scenes);
+    }
+    if !animated && scenes.is_none() {
+        return Ok((Cow::Borrowed(json), false));
+    }
+    let rewritten = serde_json::to_vec(&parts).map_err(bad_json)?;
+    Ok((Cow::Owned(rewritten), animated))
 }
 
 /// Splits a GLB into JSON and binary chunk; a `.gltf` is all JSON.

@@ -15,7 +15,7 @@ pub enum View<'a> {
 /// A 3D scene. Units are meters, `+Y` is up and colors are linear RGB.
 ///
 /// The defaults include sun and sky, so a new scene is never black.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Scene {
     pub camera: Camera,
     pub sun: Sun,
@@ -23,6 +23,22 @@ pub struct Scene {
     pub objects: Vec<Object>,
     /// Loaded meshes, drawn along with `objects`.
     pub meshes: Vec<MeshInstance>,
+    /// Meters at which the horizon color covers about two thirds of a surface.
+    /// Raise it for large scenes; infinity turns the haze off.
+    pub haze_distance: f32,
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        Self {
+            camera: Camera::default(),
+            sun: Sun::default(),
+            sky: Sky::default(),
+            objects: Vec::new(),
+            meshes: Vec::new(),
+            haze_distance: 90.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

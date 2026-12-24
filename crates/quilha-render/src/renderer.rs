@@ -51,6 +51,9 @@ pub struct Renderer {
     /// What the current frame draws, in the order of the instance buffer.
     draws: Vec<Draw>,
     foreign_handle_reported: bool,
+    /// How many instances fit in one buffer of this GPU.
+    max_instances: usize,
+    excess_reported: bool,
 }
 
 /// Positions in the renderer's lists.
@@ -125,6 +128,8 @@ impl Renderer {
             materials: vec![plain],
             draws: Vec::new(),
             foreign_handle_reported: false,
+            max_instances: max_instances(&device.limits()),
+            excess_reported: false,
         };
         if let Some(watch) = &renderer.shader_watch {
             tracing::info!("watching the shaders in {}", watch.folder().display());
@@ -290,12 +295,25 @@ impl Renderer {
                 instances.push(Instance::new(mesh.transform, Vec4::ONE, false));
             }
         }
+        if instances.len() > self.max_instances {
+            if !self.excess_reported {
+                self.excess_reported = true;
+                tracing::error!(
+                    "the scene has {} things to draw, but this GPU takes {} at a time; the rest \
+                     is not drawn. Join meshes that always appear together",
+                    instances.len(),
+                    self.max_instances
+                );
+            }
+            instances.truncate(self.max_instances);
+            self.draws.truncate(self.max_instances);
+        }
         if instances.len() > self.instances.capacity {
             self.instances = InstanceBuffer::new(
                 &gpu.device,
                 &self.layouts.scene,
                 &self.globals,
-                instances.len().next_power_of_two(),
+                instances.len().next_power_of_two().min(self.max_instances),
             );
         }
         gpu.queue
@@ -342,6 +360,44 @@ impl Renderer {
     }
 }
 
+fn max_instances(limits: &wgpu::Limits) -> usize {
+    let bytes = limits
+        .max_buffer_size
+        .min(limits.max_storage_buffer_binding_size);
+    // Instance indices have 32 bits.
+    (bytes / size_of::<Instance>() as u64).min(u64::from(u32::MAX)) as usize
+}
+
+/// Turns normals so that they stay perpendicular under non-uniform scale. The
+/// length of the result is arbitrary.
+///
+/// Uses cofactors instead of the inverse, which a mesh flattened by a scale of
+/// zero does not have.
+fn normal_matrix(transform: Mat4) -> Mat4 {
+    // Keeps very small and very large scales away from the limits of f32.
+    let normalized = |matrix: Mat3| {
+        let largest = matrix.to_cols_array().map(f32::abs);
+        let largest = largest.into_iter().fold(0.0, f32::max);
+        if largest > 0.0 {
+            Mat3::from_cols(
+                matrix.x_axis / largest,
+                matrix.y_axis / largest,
+                matrix.z_axis / largest,
+            )
+        } else {
+            matrix
+        }
+    };
+    let Mat3 {
+        x_axis: x,
+        y_axis: y,
+        z_axis: z,
+    } = normalized(Mat3::from_mat4(transform));
+    let cofactors = Mat3::from_cols(y.cross(z), z.cross(x), x.cross(y));
+    let side = if x.dot(y.cross(z)) < 0.0 { -1.0 } else { 1.0 };
+    Mat4::from_mat3(normalized(cofactors) * side)
+}
+
 /// Mirroring reverses the winding of triangles.
 fn is_mirrored(transform: Mat4) -> bool {
     Mat3::from_mat4(transform).determinant() < 0.0
@@ -381,7 +437,7 @@ impl Globals {
             to_sun: (-scene.sun.direction).normalize_or(Vec3::Y).extend(0.0),
             sun_color: scene.sun.color.extend(0.0),
             zenith: scene.sky.zenith.extend(0.0),
-            horizon: scene.sky.horizon.extend(0.0),
+            horizon: scene.sky.horizon.extend(scene.haze_distance.max(1e-3)),
             ground: scene.sky.ground.extend(0.0),
         }
     }
@@ -401,8 +457,7 @@ impl Instance {
     fn new(transform: Mat4, color: Vec4, grid: bool) -> Self {
         Self {
             model: transform,
-            // Keeps normals perpendicular under non-uniform scale.
-            normal: transform.inverse().transpose(),
+            normal: normal_matrix(transform),
             color,
             options: Vec4::new(f32::from(u8::from(grid)), 0.0, 0.0, 0.0),
         }
@@ -664,6 +719,101 @@ mod tests {
         assert!(matches!(watch.changed(), Some(Err(_))));
         wait_for_next_look();
         assert!(watch.changed().is_none(), "already reported");
+    }
+
+    #[test]
+    fn normals_survive_any_scale() {
+        let turned = |scale: Vec3, normal| {
+            normal_matrix(Mat4::from_scale(scale))
+                .transform_vector3(normal)
+                .normalize()
+        };
+        let slope = Vec3::new(1.0, 1.0, 0.0).normalize();
+        let expected = Vec3::new(1.0, 0.5, 0.0).normalize();
+        for size in [1e-12, 1.0, 1e12] {
+            let normal = turned(Vec3::new(1.0, 2.0, 1.0) * size, slope);
+            assert!(normal.abs_diff_eq(expected, 1e-5), "{size}: {normal}");
+        }
+        assert_eq!(turned(Vec3::new(1.0, 1.0, 0.0), Vec3::Z), Vec3::Z);
+        assert_eq!(turned(Vec3::new(-1.0, 1.0, 1.0), Vec3::X), Vec3::NEG_X);
+    }
+
+    /// In a window nothing catches a GPU error, so the limit must hold before.
+    #[test]
+    fn scenes_beyond_the_instance_limit_are_cut() {
+        let Some(gpu) = open_gpu() else { return };
+        let mut renderer = Renderer::with_shader_folder(&gpu, OffscreenTarget::FORMAT, None);
+        assert!(renderer.max_instances >= 1 << 19);
+        renderer.max_instances = 100;
+        let object = Object {
+            shape: Shape::Cube,
+            transform: Mat4::IDENTITY,
+            material: Default::default(),
+        };
+        let scene = Scene {
+            objects: vec![object; 101],
+            ..Default::default()
+        };
+        draw(&gpu, &mut renderer, View::Scene(&scene));
+        assert_eq!(
+            (renderer.draws.len(), renderer.instances.capacity),
+            (100, 100)
+        );
+    }
+
+    /// The scene shader does not read these maps yet, but M4 will.
+    #[test]
+    fn data_maps_are_bound_to_their_own_slots() {
+        let Some(gpu) = open_gpu() else { return };
+        let folder = ShaderFolder::new("maps");
+        folder.write(
+            "scene.wgsl",
+            edited(
+                "@fragment\nfn fs_main(",
+                "\
+@group(1) @binding(3) var roughness_map: texture_2d<f32>;
+@group(1) @binding(4) var roughness_sampler: sampler;
+@group(1) @binding(5) var normal_map: texture_2d<f32>;
+@group(1) @binding(6) var normal_sampler: sampler;
+@fragment
+fn fs_main(",
+            )
+            .replace(
+                "    let instance = instances[in.instance];",
+                "    if in.uv.x < 9.0 {
+        return vec4f(textureSample(roughness_map, roughness_sampler, in.uv).r,
+            textureSample(normal_map, normal_sampler, in.uv).g, 0.0, 1.0);
+    }
+    let instance = instances[in.instance];",
+            ),
+        );
+        let mut renderer =
+            Renderer::with_shader_folder(&gpu, OffscreenTarget::FORMAT, Some(folder.0.clone()));
+        let mut map = |color| {
+            let data = TextureData {
+                image: &RgbaImage::from_pixel(2, 2, Rgba(color)),
+                color_space: ColorSpace::Linear,
+                sampling: Sampling::default(),
+            };
+            Some(renderer.add_texture(&gpu, data).unwrap())
+        };
+        let data = MaterialData {
+            metallic_roughness_texture: map([255, 0, 0, 255]),
+            normal_texture: map([0, 255, 0, 255]),
+            ..Default::default()
+        };
+        let material = renderer.add_material(&gpu, data).unwrap();
+        let mesh = renderer.add_mesh(&gpu, &MeshData::cube()).unwrap();
+        let scene = Scene {
+            meshes: vec![MeshInstance {
+                mesh,
+                material,
+                transform: Mat4::from_translation(Vec3::new(0.0, 1.7, 3.0)),
+            }],
+            ..Default::default()
+        };
+        let image = draw(&gpu, &mut renderer, View::Scene(&scene));
+        assert_eq!(image.get_pixel(16, 16).0, [255, 255, 0, 255]);
     }
 
     /// No visible slot takes linear textures yet, so this one goes around the

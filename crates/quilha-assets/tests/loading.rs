@@ -383,3 +383,49 @@ fn required_extensions_that_only_change_the_look_are_ignored() {
     assert!(file("KHR_materials_pbrSpecularGlossiness").is_err());
     assert!(file("KHR_texture_transform").is_err());
 }
+
+/// Common when a mesh is split by material.
+#[test]
+fn primitives_keep_only_the_vertices_they_use() {
+    let mut b = Builder::new();
+    let positions: Vec<_> = (0..6).map(|i| [i as f32, (i % 2) as f32, 0.0]).collect();
+    let positions = b.vec3(&positions);
+    let normals = b.vec3(&[[0.0, 0.0, 1.0]; 6]);
+    let mut primitives = Vec::new();
+    for corners in [[0, 1, 2], [5, 3, 4]] {
+        primitives.push(json!({
+            "attributes": {"POSITION": positions, "NORMAL": normals},
+            "indices": b.indices(&corners, U16),
+        }));
+    }
+    let mesh = b.push("meshes", json!({"primitives": primitives}));
+    let node = b.push("nodes", json!({"mesh": mesh}));
+    b.root(node);
+    let model = parse(&b.glb());
+    let second = &model.primitives[1];
+    let x: Vec<_> = second.positions.iter().map(|p| p.x).collect();
+    assert_eq!(x, [3.0, 4.0, 5.0]);
+    assert_eq!(second.indices, [2, 0, 1]);
+    assert_eq!((second.normals.len(), second.uvs.len()), (3, 3));
+}
+
+/// Valid parts that are not used must not spoil the rest of the file.
+#[test]
+fn ignored_parts_do_not_refuse_the_file() {
+    let mut b = textured();
+    b.doc["animations"] = json!([{
+        "channels": [{"sampler": 0, "target": {"path": "pointer", "extensions": {}}}],
+        "samplers": [],
+    }]);
+    b.push("scenes", json!({"name": "empty"}));
+    b.push(
+        "materials",
+        json!({"emissiveTexture": {"index": 99, "texCoord": 1}}),
+    );
+    b.doc["materials"][0]["normalTexture"]["texCoord"] = json!(1);
+    let model = parse(&b.glb());
+    assert_eq!(model.instances.len(), 1);
+    assert_eq!(model.materials.len(), 1);
+    assert_eq!(model.materials[0].normal_texture, None);
+    assert!(model.materials[0].base_color_texture.is_some());
+}

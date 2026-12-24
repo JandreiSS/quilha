@@ -46,18 +46,46 @@ pub struct Model {
 }
 
 impl Model {
-    /// Smallest and largest corner of all instances in world space.
+    /// Corners of a world-space box around all instances. It can be larger than
+    /// needed around rotated ones.
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        let mut points = self.instances.iter().flat_map(|instance| {
-            self.primitives
-                .get(instance.primitive)
+        // Once per primitive: a tiny file can place a huge one many times.
+        let boxes: Vec<_> = self
+            .primitives
+            .iter()
+            .map(|primitive| bounds(primitive.positions.iter().copied()))
+            .collect();
+        bounds(self.instances.iter().flat_map(|instance| {
+            let local = boxes.get(instance.primitive).copied().flatten();
+            local
                 .into_iter()
-                .flat_map(|p| &p.positions)
-                .map(|&p| instance.transform.transform_point3(p))
-        });
-        let first = points.next()?;
-        Some(points.fold((first, first), |(lo, hi), p| (lo.min(p), hi.max(p))))
+                .flat_map(corners)
+                .map(|corner| instance.transform.transform_point3(corner))
+        }))
     }
+}
+
+/// Smallest and largest corner.
+pub(crate) type Bounds = (Vec3, Vec3);
+
+/// Smallest and largest coordinates of `points`.
+pub(crate) fn bounds(points: impl Iterator<Item = Vec3>) -> Option<Bounds> {
+    points
+        .map(|point| (point, point))
+        .reduce(|(lo, hi), (point, _)| (lo.min(point), hi.max(point)))
+}
+
+pub(crate) fn corners((lo, hi): Bounds) -> impl Iterator<Item = Vec3> {
+    (0..8).map(move |corner| {
+        let pick = |bit, axis: usize| {
+            if corner & bit == 0 {
+                lo[axis]
+            } else {
+                hi[axis]
+            }
+        };
+        Vec3::new(pick(1, 0), pick(2, 1), pick(4, 2))
+    })
 }
 
 /// One primitive placed in the world.

@@ -23,6 +23,8 @@ pub(crate) struct Materials {
     images: HashMap<usize, usize>,
     pixels_left: u64,
     pub(crate) blend: bool,
+    /// A map was left out because of its UV map.
+    pub(crate) second_uv: bool,
 }
 
 impl Default for Materials {
@@ -30,8 +32,10 @@ impl Default for Materials {
         Self {
             textures: HashMap::new(),
             images: HashMap::new(),
-            pixels_left: 1 << 28,
+            // 64 textures of 4096x4096, or 4 GiB.
+            pixels_left: 1 << 30,
             blend: false,
+            second_uv: false,
         }
     }
 }
@@ -76,10 +80,15 @@ impl Materials {
         model: &mut Model,
     ) -> Result<Material, Fail> {
         let pbr = &material.pbr_metallic_roughness;
-        let mut slot = |info: Option<(Index<texture::Texture>, u32)>| {
+        // Maps that are not visible yet are not worth refusing the model.
+        let mut slot = |info: Option<(Index<texture::Texture>, u32)>, visible: bool| {
             let Some((index, tex_coord)) = info else {
                 return Ok(None);
             };
+            if tex_coord != 0 && !visible {
+                self.second_uv = true;
+                return Ok(None);
+            }
             if tex_coord != 0 {
                 return Err(unsupported(
                     "a texture uses a second UV map; export with one UV map",
@@ -88,11 +97,12 @@ impl Materials {
             self.texture(root, buffers, index, model).map(Some)
         };
         let info = |i: &texture::Info| (i.index, i.tex_coord);
-        let base_color_texture = slot(pbr.base_color_texture.as_ref().map(info))?;
-        let metallic_roughness_texture = slot(pbr.metallic_roughness_texture.as_ref().map(info))?;
+        let base_color_texture = slot(pbr.base_color_texture.as_ref().map(info), true)?;
+        let metallic_roughness_texture =
+            slot(pbr.metallic_roughness_texture.as_ref().map(info), false)?;
         let normal = material.normal_texture.as_ref();
-        let normal_texture = slot(normal.map(|n| (n.index, n.tex_coord)))?;
-        let emissive_texture = slot(material.emissive_texture.as_ref().map(info))?;
+        let normal_texture = slot(normal.map(|n| (n.index, n.tex_coord)), false)?;
+        let emissive_texture = slot(material.emissive_texture.as_ref().map(info), true)?;
 
         let Checked::Valid(alpha_mode) = material.alpha_mode else {
             return Err(malformed("a material has an unknown alphaMode"));

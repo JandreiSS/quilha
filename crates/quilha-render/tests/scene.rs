@@ -12,7 +12,7 @@ use image::Rgba;
 use quilha_render::{
     Camera, ColorSpace, Filter, Gpu, Material, MaterialData, MaterialHandle, MeshData, MeshHandle,
     MeshInstance, Object, OffscreenTarget, Projection, RenderError, Renderer, RgbaImage, Sampling,
-    Scene, Shape, Sky, Sun, TextureData, TextureHandle, Vertex, View,
+    Scene, Shape, Sky, Sun, TextureData, TextureHandle, Vertex, View, Wrap,
 };
 
 /// Side of the images, in pixels.
@@ -574,4 +574,101 @@ fn orthographic_camera_shows_the_sky_behind_everything() {
     let orthographic = studio.draw(&scene);
     scene.camera.projection = Projection::Perspective;
     assert!(orthographic == studio.draw(&scene));
+}
+
+/// Each axis of a texture has its own rule outside the 0 to 1 range.
+#[test]
+fn textures_wrap_independently_on_each_axis() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    // Values unlike each other after the tone curve, left to right.
+    let image = RgbaImage::from_fn(4, 4, |x, y| {
+        Rgba([40 + x as u8 * 60, 40 + y as u8 * 60, 0, 255])
+    });
+    let mut data = quad();
+    for vertex in &mut data.vertices {
+        vertex.uv = vertex.uv * 4.0 - 1.0;
+    }
+    let mesh = studio.renderer.add_mesh(&studio.gpu, &data).unwrap();
+    // Texel seen at texel `position` of the 16 that cover -1 to 3.
+    let expected = |wrap, position: i32| {
+        let texel = position - 4;
+        match wrap {
+            Wrap::Repeat => texel.rem_euclid(4),
+            Wrap::Clamp => texel.clamp(0, 3),
+            Wrap::Mirror => [0, 1, 2, 3, 3, 2, 1, 0][texel.rem_euclid(8) as usize],
+        }
+    };
+    for (wrap_u, wrap_v) in [
+        (Wrap::Repeat, Wrap::Mirror),
+        (Wrap::Mirror, Wrap::Clamp),
+        (Wrap::Clamp, Wrap::Repeat),
+    ] {
+        let texture = TextureData {
+            image: &image,
+            color_space: ColorSpace::Srgb,
+            sampling: Sampling {
+                wrap_u,
+                wrap_v,
+                filter: Filter::Nearest,
+            },
+        };
+        let texture = studio.renderer.add_texture(&studio.gpu, texture).unwrap();
+        let material = studio.material(MaterialData {
+            base_color_texture: Some(texture),
+            ..Default::default()
+        });
+        let mut scene = evenly_lit(1.0);
+        scene.meshes.push(instance(mesh, material, Mat4::IDENTITY));
+        let picture = studio.draw(&scene);
+        for x in 0..16 {
+            for y in 0..16 {
+                let [r, g, ..] = picture.get_pixel(x * 4 + 2, y * 4 + 2).0;
+                for (found, wrap, position) in [(r, wrap_u, x), (g, wrap_v, y)] {
+                    let texel = 40 + expected(wrap, position as i32) as u8 * 60;
+                    let wanted = shown(srgb_to_linear(texel));
+                    assert!(
+                        found.abs_diff(wanted) <= TOLERANCE,
+                        "{wrap:?} at {position}: {found}, not {wanted}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Haze follows the scale of the scene, so a large model is as clear as a small
+/// one.
+#[test]
+fn haze_distance_scales() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mut picture = |distance: f32, haze_distance| {
+        let mut scene = sunlit(Vec3::Z);
+        scene.haze_distance = haze_distance;
+        scene.sky.horizon = Vec3::new(0.0, 0.0, 1.0);
+        scene.camera.projection = Projection::Perspective;
+        scene.camera.position = Vec3::Z * distance;
+        scene.objects.push(Object {
+            shape: Shape::Cube,
+            transform: Mat4::from_scale(Vec3::splat(distance)),
+            material: Material {
+                color: Vec3::new(1.0, 0.0, 0.0),
+                roughness: 1.0,
+                grid: false,
+            },
+        });
+        studio.draw(&scene).get_pixel(SIZE / 2, SIZE / 2).0
+    };
+    let near = picture(2.0, 90.0);
+    let far = picture(2000.0, 90.0);
+    assert!(
+        near[0] > 150 && far[0] < 10 && far[2] > 150,
+        "{near:?} {far:?}"
+    );
+    for (a, b) in near.into_iter().zip(picture(2000.0, 90_000.0)) {
+        assert!(a.abs_diff(b) <= TOLERANCE);
+    }
 }

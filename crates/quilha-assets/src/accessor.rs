@@ -142,7 +142,7 @@ impl<'a> Buffers<'a> {
         }
         if count > max_count {
             return Err(unsupported(format!(
-                "the model is too large ({count} elements in one accessor); simplify or split it"
+                "the model is too large (accessor {index} has {count} elements); simplify or split it"
             )));
         }
         let elem = component.size() * dimensions.multiplicity();

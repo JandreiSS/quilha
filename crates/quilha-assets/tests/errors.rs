@@ -90,7 +90,10 @@ fn unsupported_features() {
         );
     }
     check(
-        broken(set("/materials/0/normalTexture/texCoord", json!(1))),
+        broken(set(
+            "/materials/0/pbrMetallicRoughness/baseColorTexture/texCoord",
+            json!(1),
+        )),
         "unsupported",
         "one UV map",
     );
@@ -326,24 +329,11 @@ fn bad_containers() {
 }
 
 #[test]
-fn many_primitives_sharing_a_large_accessor_are_bounded() {
-    let mut b = Builder::new();
-    // 6 million zero vertices: within one accessor's limit, not three times.
-    let positions = b.push(
-        "accessors",
-        json!({"componentType": F32, "type": "VEC3", "count": 6_000_000}),
-    );
-    let normals = positions;
-    let indices = b.indices(&[0, 1, 2], U16);
-    let primitive = json!({
-        "attributes": {"POSITION": positions, "NORMAL": normals}, "indices": indices,
-    });
-    let mesh = b.push("meshes", json!({"primitives": vec![primitive; 3]}));
-    let node = b.push("nodes", json!({"mesh": mesh}));
-    b.root(node);
+fn too_many_embedded_files() {
+    let document = json!({"asset": {"version": "2.0"}, "images": vec![json!({}); 70_000]});
     check(
-        parse_gltf(&b.glb(), None).expect_err("budget"),
+        parse_gltf(document.to_string().as_bytes(), None).expect_err("images"),
         "unsupported",
-        "too large",
+        "too many images",
     );
 }

@@ -39,12 +39,12 @@ impl ModelDemo {
         let center = (min + max) * 0.5;
         let radius = ((max - min).length() * 0.5).max(1e-3);
 
-        let default = Camera::default();
+        let default = Scene::default();
         let direction = Vec3::new(-0.75, 0.3, 0.6).normalize();
         let mut camera = Camera {
             position: center + direction,
-            near: (radius * 0.01).min(default.near),
-            ..default
+            near: (radius * 0.01).min(default.camera.near),
+            ..default.camera
         }
         .look_at(center);
         // The shortest distance with every corner of the model in view, as long
@@ -64,10 +64,11 @@ impl ModelDemo {
             })
             .fold(0.0, f32::max);
         camera.position = center + direction * (distance * 1.05).max(radius * 0.5);
+        let floor_side = (radius * 40.0).max(400.0);
         let floor = Object {
             shape: Shape::Plane,
             transform: Mat4::from_scale_rotation_translation(
-                Vec3::new(400.0, 1.0, 400.0),
+                Vec3::new(floor_side, 1.0, floor_side),
                 Default::default(),
                 Vec3::Y * min.y,
             ),
@@ -82,7 +83,9 @@ impl ModelDemo {
             scene: Scene {
                 camera,
                 objects: vec![floor],
-                ..Default::default()
+                // Files in centimeters would otherwise disappear in the haze.
+                haze_distance: (radius * 20.0).max(default.haze_distance),
+                ..default
             },
             fly: FlyCamera {
                 speed: radius * 1.5,

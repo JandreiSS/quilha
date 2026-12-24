@@ -10,6 +10,7 @@ struct Globals {
     to_sun: vec4f,
     sun_color: vec4f,
     zenith: vec4f,
+    // rgb: color, a: haze distance
     horizon: vec4f,
     ground: vec4f,
 }
@@ -121,7 +122,7 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
         + globals.sun_color.rgb * highlight * sun
         + emissive;
 
-    let haze = (1.0 - exp(-pow(distance / 90.0, 2.0))) * globals.camera.w;
+    let haze = (1.0 - exp(-pow(distance / globals.horizon.a, 2.0))) * globals.camera.w;
     return vec4f(tonemap(mix(lit, globals.horizon.rgb, haze)), 1.0);
 }
 
