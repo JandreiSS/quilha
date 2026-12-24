@@ -13,25 +13,29 @@ use crate::{EngineError, upload_model};
 /// Models on the GPU by [`Model::path`], placed relative to their entity.
 pub type Models = HashMap<String, Vec<MeshInstance>>;
 
+/// The [`fingerprint`](quilha_assets::Model::fingerprint) of models by
+/// [`Model::path`].
+pub(crate) type Fingerprints = HashMap<String, u64>;
+
 /// Loads each model of `world` once. Paths are relative to `folder`.
 pub(crate) fn load_models(
     world: &mut World,
     folder: &Path,
     gpu: &Gpu,
     renderer: &mut Renderer,
-) -> Result<Models, EngineError> {
+) -> Result<(Models, Fingerprints), EngineError> {
     let mut query = world.query::<&Model>();
     let paths: BTreeSet<&str> = query.iter(world).map(|model| model.path.as_str()).collect();
-    paths
-        .into_iter()
-        .map(|path| {
-            let file = folder.join(path);
-            let model = load_gltf(&file)?;
-            let parts = upload_model(&model, gpu, renderer)
-                .map_err(|source| EngineError::Model { path: file, source })?;
-            Ok((path.to_owned(), parts))
-        })
-        .collect()
+    let (mut models, mut fingerprints) = (Models::new(), Fingerprints::new());
+    for path in paths {
+        let file = folder.join(path);
+        let model = load_gltf(&file)?;
+        let parts = upload_model(&model, gpu, renderer)
+            .map_err(|source| EngineError::Model { path: file, source })?;
+        models.insert(path.to_owned(), parts);
+        fingerprints.insert(path.to_owned(), model.fingerprint());
+    }
+    Ok((models, fingerprints))
 }
 
 /// Windows finds `Boat.glb` when asked for `boat.glb`, but Linux does not.

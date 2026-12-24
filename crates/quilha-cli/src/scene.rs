@@ -5,7 +5,8 @@ use std::fs;
 use std::path::Path;
 
 use quilha_engine::scene::{
-    Document, SCENE_VERSION, check_light, check_models, light_path, parse_commands, schemas,
+    Document, SCENE_VERSION, check_boxes, check_light, check_models, light_path, parse_commands,
+    schemas,
 };
 use serde::Serialize;
 
@@ -13,6 +14,7 @@ use crate::{CliError, print};
 
 pub fn check(path: &Path) -> Result<(), CliError> {
     let document = Document::open(path)?;
+    check_boxes(&document)?;
     check_models(&document)?;
     match check_light(&document) {
         Ok(status) => {

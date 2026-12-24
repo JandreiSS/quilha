@@ -23,13 +23,14 @@ pub fn bake(document: &Document) -> Result<PathBuf, EngineError> {
         let path = scene_file.to_owned();
         return Err(EngineError::NothingToBake { path });
     }
-    // Before the slow part, which a model that does not load would waste.
-    let key = scene_key(document)?;
+    // Before the slow part.
+    settings.check()?;
 
     let gpu = Gpu::headless()?;
     let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
     let folder = scene_file.parent().unwrap_or(Path::new(""));
-    let models = load_models(&mut world, folder, &gpu, &mut renderer)?;
+    let (models, fingerprints) = load_models(&mut world, folder, &gpu, &mut renderer)?;
+    let key = scene_key(document, fingerprints)?;
     // Without baked light: the bake starts from the sky and the lamps.
     let scene = extract(&mut world, &models);
     tracing::info!("baking the light of {}", scene_file.display());

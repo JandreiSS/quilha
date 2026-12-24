@@ -113,6 +113,10 @@ pub enum Problem {
     /// The file of a `Model` is missing or broken. The text names it.
     #[error("{0}")]
     BadModel(String),
+    /// A `LightVolume` or `ReflectionProbe` that cannot be baked. The text tells
+    /// why.
+    #[error("{0}")]
+    BadBox(String),
     #[error("a camera cannot have roll. Set the third value of Transform.rotation to 0")]
     CameraRoll,
     #[error(

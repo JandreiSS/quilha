@@ -2,6 +2,7 @@
 //! renderer draws.
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use bevy_ecs::component::Component;
 use bevy_ecs::entity::Entity;
@@ -13,8 +14,8 @@ use glam::{Mat4, Vec3};
 use quilha_render as render;
 
 use super::{
-    Camera, EntityRecord, Fog, LightVolume, Material, Model, Models, PointLight, ReflectionProbe,
-    Shape, Sky, SpotLight, Sun, Transform,
+    Camera, Document, EntityRecord, Fog, LightVolume, Material, Model, Models, PointLight, Problem,
+    ReflectionProbe, SceneError, SceneErrors, Shape, Sky, SpotLight, Sun, Transform,
 };
 
 /// The id the entity has in its scene.
@@ -212,23 +213,60 @@ fn key(entity: Entity, number: u64) -> u64 {
 /// The boxes of `world` whose light is to be baked, with the first
 /// `LightVolume` of the hierarchy.
 pub(crate) fn bake_settings(world: &mut World) -> render::BakeSettings {
-    let placed = walk(world);
-    render::BakeSettings {
-        volume: placed.iter().find_map(|&(entity, transform)| {
-            let &LightVolume { spacing } = world.get::<LightVolume>(entity)?;
-            Some(render::LightVolume { transform, spacing })
-        }),
-        probes: placed
+    let mut all = render::BakeSettings::default();
+    for (entity, matrix) in walk(world) {
+        let own = own_boxes(world, entity, matrix);
+        all.volume = all.volume.or(own.volume);
+        all.probes.extend(own.probes);
+    }
+    all
+}
+
+/// The boxes of a single entity.
+fn own_boxes(world: &World, entity: Entity, transform: Mat4) -> render::BakeSettings {
+    let volume = world.get::<LightVolume>(entity);
+    let probe = world.get::<ReflectionProbe>(entity).map(|probe| {
+        // In meters: only the directions of the box count, not its size.
+        let sides = [transform.x_axis, transform.y_axis, transform.z_axis];
+        let offset: Vec3 = sides
             .iter()
-            .filter_map(|&(entity, transform)| {
-                let probe = world.get::<ReflectionProbe>(entity)?;
-                let center = transform.transform_point3(Vec3::ZERO);
-                Some(render::ReflectionProbe {
-                    transform,
-                    position: center + Vec3::from_array(probe.offset),
-                })
-            })
-            .collect(),
+            .zip(probe.offset)
+            .map(|(side, meters)| side.truncate().normalize_or_zero() * meters)
+            .sum();
+        render::ReflectionProbe {
+            transform,
+            position: transform.transform_point3(Vec3::ZERO) + offset,
+        }
+    });
+    render::BakeSettings {
+        volume: volume.map(|&LightVolume { spacing }| render::LightVolume { transform, spacing }),
+        probes: probe.into_iter().collect(),
+    }
+}
+
+/// Finds the boxes that `quilha bake` would refuse. Needs no GPU, but does not
+/// tell whether a probe is inside of something.
+pub fn check_boxes(document: &Document) -> Result<(), SceneErrors> {
+    let mut world = World::new();
+    spawn(&mut world, document.entities());
+    let mut errors = Vec::new();
+    for (entity, matrix) in walk(&mut world) {
+        let own = own_boxes(&world, entity, matrix);
+        if own.volume.is_none() && own.probes.is_empty() {
+            continue;
+        }
+        if let Err(error) = own.check() {
+            errors.push(SceneError {
+                file: document.path().map(Path::to_owned),
+                entity: world.get::<SceneId>(entity).map(|id| id.0.clone()),
+                ..Problem::BadBox(error.to_string()).into()
+            });
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(SceneErrors(errors))
     }
 }
 
@@ -262,7 +300,6 @@ fn place_camera(camera: &mut render::Camera, lens: &Camera, matrix: Mat4) {
 #[cfg(test)]
 pub(super) mod tests {
     use std::collections::HashSet;
-    use std::path::Path;
 
     use quilha_render::{Gpu, OffscreenTarget, RenderError, Renderer};
 
@@ -599,15 +636,23 @@ pub(super) mod tests {
         spawn(
             &mut world,
             &[
-                record("house", None, vec![placed([10.0, 0.0, 0.0], [0.0; 3])]),
+                record(
+                    "house",
+                    None,
+                    vec![placed([10.0, 0.0, 0.0], [0.0, 90.0, 0.0])],
+                ),
                 record(
                     "room",
                     Some("house"),
                     vec![
-                        placed([0.0, 1.0, 0.0], [0.0; 3]),
+                        ComponentData::Transform(Transform {
+                            position: [0.0, 1.0, 0.0],
+                            scale: [6.0, 3.0, 5.0],
+                            ..Default::default()
+                        }),
                         ComponentData::LightVolume(LightVolume { spacing: 0.5 }),
                         ComponentData::ReflectionProbe(ReflectionProbe {
-                            offset: [0.0, 0.0, 2.0],
+                            offset: [1.0, 0.0, 2.0],
                         }),
                     ],
                 ),
@@ -618,8 +663,53 @@ pub(super) mod tests {
         assert_eq!(volume.spacing, 0.5);
         let center = Vec3::new(10.0, 1.0, 0.0);
         assert_eq!(volume.transform.transform_point3(Vec3::ZERO), center);
-        assert_eq!(settings.probes[0].position, center + Vec3::Z * 2.0);
+        // The house turns +Z to +X and +X to -Z.
+        let expected = center + Vec3::new(2.0, 0.0, -1.0);
+        let position = settings.probes[0].position;
+        assert!(position.abs_diff_eq(expected, 1e-5), "{position}");
         assert_eq!(settings.probes[0].transform, volume.transform);
+        settings.check().unwrap();
+    }
+
+    #[test]
+    fn boxes_that_cannot_be_baked_are_reported_by_entity() {
+        let check = |transform: &str, component: &str| {
+            let text = format!(
+                r#"(version: 1, entities: [
+                    (id: "plain", components: [Shape(Cube)]),
+                    (id: "room", components: [Transform({transform}), {component}]),
+                ])"#
+            );
+            check_boxes(&Document::from_ron(&text, Path::new("test.ron")).unwrap())
+        };
+        check("scale: (6.0, 3.0, 5.0)", "LightVolume(), ReflectionProbe()").unwrap();
+        let turned = "rotation: (0.0, 90.0, 0.0), scale: (6.0, 3.0, 1.0)";
+        check(turned, "ReflectionProbe(offset: (2.5, 0.0, 0.0))").unwrap();
+
+        for (transform, component, expected) in [
+            (
+                "scale: (50.0, 50.0, 50.0)",
+                "LightVolume()",
+                "spacing of 2.5",
+            ),
+            (
+                turned,
+                "ReflectionProbe(offset: (0.0, 0.0, 2.5))",
+                "offset smaller",
+            ),
+        ] {
+            let error = check(transform, component).unwrap_err();
+            assert_eq!(error.0[0].entity.as_deref(), Some("room"));
+            let error = error.to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+        // Not even the largest spacing is enough.
+        let error = check("scale: (900.0, 900.0, 900.0)", "LightVolume()").unwrap_err();
+        let error = error.to_string();
+        assert!(
+            error.contains("box smaller") && !error.contains("spacing"),
+            "{error}"
+        );
     }
 
     #[test]

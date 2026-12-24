@@ -230,7 +230,7 @@ impl Default for SpotLight {
 #[serde(default, deny_unknown_fields)]
 pub struct LightVolume {
     /// Meters between probes, at most.
-    #[reflect(@0.25..=10.0_f32)]
+    #[reflect(@0.25..=render::LightVolume::MAX_SPACING)]
     pub spacing: f32,
 }
 
@@ -247,8 +247,9 @@ impl Default for LightVolume {
 #[require(Transform)]
 #[serde(default, deny_unknown_fields)]
 pub struct ReflectionProbe {
-    /// Meters from the center of the box to where the picture is taken, to
-    /// leave furniture.
+    /// Meters from the center of the box to where the picture is taken, along
+    /// the sides of the box, which turn with it. Moves it out of furniture, and
+    /// must leave it inside the box.
     pub offset: [f32; 3],
 }
 

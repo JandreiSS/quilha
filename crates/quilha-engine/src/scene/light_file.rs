@@ -24,6 +24,7 @@ use quilha_assets::{AssetError, load_gltf};
 use quilha_render::{BakedLight, BakedProbe, BakedVolume};
 use thiserror::Error;
 
+use super::models::Fingerprints;
 use super::{
     Camera, ComponentData, ComponentKind, Document, EntityRecord, Fog, LightVolume, Material,
     Model, PointLight, ReflectionProbe, Shape, Sky, SpotLight, Sun, Transform,
@@ -34,7 +35,7 @@ const MAGIC: &[u8; 8] = b"QLHLIGHT";
 const VERSION: u32 = 1;
 const HEADER: usize = 32;
 /// Raise it when the bake changes what it makes of the same scene.
-const BAKE_VERSION: u32 = 1;
+const BAKE_VERSION: u32 = 2;
 /// Above the largest light there can be, about 22 MB.
 const MAX_BYTES: u64 = 32 << 20;
 
@@ -293,12 +294,14 @@ pub(crate) fn bake_command(scene: &Path) -> String {
 
 /// Compares the light file next to the scene with the scene and its models.
 pub fn check_light(document: &Document) -> Result<LightStatus, LightFileError> {
-    find_light(document).map(|(status, _)| status)
+    find_light(document, Fingerprints::new()).map(|(status, _)| status)
 }
 
-/// [`check_light`], along with the file it read.
+/// [`check_light`], along with the file it read. For `loaded`, see
+/// [`scene_key`].
 pub(crate) fn find_light(
     document: &Document,
+    loaded: Fingerprints,
 ) -> Result<(LightStatus, Option<LightFile>), LightFileError> {
     let components = || document.entities().iter().flat_map(|e| &e.components);
     let used = components().any(|data| {
@@ -316,7 +319,7 @@ pub(crate) fn find_light(
     let Some(file) = read_light(&light_path(scene))? else {
         return Ok((LightStatus::Missing, None));
     };
-    let status = if file.key == scene_key(document)? {
+    let status = if file.key == scene_key(document, loaded)? {
         LightStatus::Current
     } else {
         LightStatus::Outdated
@@ -324,11 +327,12 @@ pub(crate) fn find_light(
     Ok((status, Some(file)))
 }
 
-/// [`light_key`] of the document and of the model files it refers to.
-pub(crate) fn scene_key(document: &Document) -> Result<u64, LightFileError> {
+/// [`light_key`] of the document and of the model files it refers to. Reads only
+/// those that are not `loaded`, which takes most of the time.
+pub(crate) fn scene_key(document: &Document, loaded: Fingerprints) -> Result<u64, LightFileError> {
     let folder = document.path().and_then(Path::parent);
     let folder = folder.unwrap_or(Path::new(""));
-    let mut models = HashMap::new();
+    let mut models = loaded;
     for data in document.entities().iter().flat_map(|e| &e.components) {
         if let ComponentData::Model(model) = data
             && !models.contains_key(&model.path)
@@ -658,6 +662,15 @@ mod tests {
             assert!(changed(from, to), "{from} -> {to}");
         }
         assert_ne!(key_of(SCENE, 2), key, "model");
+    }
+
+    #[test]
+    fn the_key_only_reads_models_that_are_not_loaded() {
+        let document = Document::from_ron(SCENE, Path::new("test.ron")).unwrap();
+        let loaded = HashMap::from([("boat.glb".to_owned(), 7)]);
+        // There is no such file.
+        assert!(scene_key(&document, HashMap::new()).is_err());
+        assert_eq!(scene_key(&document, loaded).unwrap(), key_of(SCENE, 7));
     }
 
     #[test]

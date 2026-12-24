@@ -11,7 +11,7 @@ use glam::Vec3;
 use quilha_render::{self as render, Gpu, Renderer, View};
 
 use super::light_file::{bake_command, find_light};
-use super::models::load_models;
+use super::models::{Fingerprints, load_models};
 use super::world::{FallbackCamera, active_camera};
 use super::{Camera, Document, EntityRecord, Model, Models, Transform, extract, spawn};
 use crate::{App, EngineError, FlyCamera, Input};
@@ -80,7 +80,12 @@ impl SceneApp {
 
     /// Sends the baked light of the scene to the GPU. A scene that cannot have
     /// its own is still played, lit by the sky, and the log tells why.
-    fn load_light(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<(), EngineError> {
+    fn load_light(
+        &mut self,
+        gpu: &Gpu,
+        renderer: &mut Renderer,
+        loaded: Fingerprints,
+    ) -> Result<(), EngineError> {
         self.light = None;
         let Some(document) = &self.document else {
             return Ok(());
@@ -88,7 +93,7 @@ impl SceneApp {
         let Some(scene) = document.path() else {
             return Ok(());
         };
-        match find_light(document) {
+        match find_light(document, loaded) {
             Ok((status, file)) => {
                 if let Some(advice) = status.advice(scene) {
                     tracing::warn!("{advice}");
@@ -177,9 +182,10 @@ impl App for SceneApp {
     }
 
     fn load(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<(), EngineError> {
-        self.models = load_models(&mut self.world, &self.folder, gpu, renderer)?;
+        let (models, fingerprints) = load_models(&mut self.world, &self.folder, gpu, renderer)?;
+        self.models = models;
         self.loaded = true;
-        self.load_light(gpu, renderer)?;
+        self.load_light(gpu, renderer, fingerprints)?;
         self.refresh();
         Ok(())
     }
