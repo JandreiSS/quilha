@@ -20,12 +20,13 @@ use crate::pipelines::{
     DEPTH_FORMAT, Faces, HDR_FORMAT, Layouts, MOTION_FORMAT, NORMAL_FORMAT, Pipelines, SAMPLES,
 };
 use crate::profiler::Profiler;
+use crate::reflections;
 use crate::screen::Screen;
 use crate::shaders::{ShaderSources, ShaderWatch};
 use crate::shadows::{
     CASCADES, LOCAL_MAPS, MapArray, ShadowMaps, ShadowView, cascades, local_views,
 };
-use crate::temporal::{STILL_SAMPLES, Step, Temporal, Viewpoint};
+use crate::temporal::{STILL_SAMPLES, Step, Temporal, Viewpoint, WARM_UP};
 use crate::texture::{MipmapGenerator, Texture};
 use crate::uniforms::{Globals, GpuLight, Instance, is_mirrored};
 use crate::{
@@ -47,6 +48,7 @@ const SPHERE: usize = 1;
 const PLANE: usize = 2;
 const WHITE: usize = 0;
 const FLAT_NORMAL: usize = 1;
+const CLEAR: usize = 2;
 const PLAIN_MATERIAL: usize = 0;
 const NO_LIGHT: usize = 0;
 
@@ -186,6 +188,7 @@ impl Renderer {
         let textures = vec![
             texel([255; 4], ColorSpace::Srgb),
             texel([128, 128, 255, 255], ColorSpace::Linear),
+            texel([0; 4], ColorSpace::Linear),
         ];
         let plain = Material::new(
             gpu,
@@ -387,14 +390,18 @@ impl Renderer {
                 Some((self.upload(gpu, scene, &viewpoint), viewpoint))
             }
         };
-        let pictures = if is_still && prepared.is_some() {
-            STILL_SAMPLES
-        } else {
-            1
+        let (warm_up, samples) = match view {
+            View::Scene(scene) if is_still && scene.effects.reflections => (WARM_UP, STILL_SAMPLES),
+            View::Scene(_) if is_still => (0, STILL_SAMPLES),
+            _ => (0, 1),
         };
-        for sample in 0..pictures {
+        let pictures = warm_up + samples;
+        for picture in 0..pictures {
             let step = if is_still {
-                Step::Still { sample }
+                Step::Still {
+                    sample: picture.checked_sub(warm_up).unwrap_or(picture),
+                    has_last: picture > 0,
+                }
             } else {
                 Step::Frame
             };
@@ -405,8 +412,8 @@ impl Renderer {
                     .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
             }
             let order = Order {
-                is_first: sample == 0,
-                is_last: sample + 1 == pictures,
+                is_first: picture == 0,
+                is_last: picture + 1 == pictures,
             };
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             // Out of `self` while the passes borrow it.
@@ -523,6 +530,21 @@ impl Renderer {
                     occlusion::passes(&mut graph, screen, pipelines, size, [depth, normals])
                 });
                 reads.extend(occlusion);
+                let [history, joined] = self.temporal.textures();
+                let history = graph.import_filled("history", history);
+                let joined = graph.import("joined", joined);
+                let reflections = scene.effects.reflections.then(|| {
+                    let pyramid = self.temporal.whole_pyramid();
+                    let inputs = reflections::Inputs {
+                        depth,
+                        normals,
+                        motion,
+                        history,
+                        pyramid: graph.import_filled("last pyramid", pyramid),
+                    };
+                    reflections::passes(&mut graph, screen, pipelines, size, inputs)
+                });
+                reads.extend(reflections);
                 graph.pass(
                     PassSpec {
                         label: "scene",
@@ -531,15 +553,18 @@ impl Renderer {
                         reads,
                     },
                     move |pass, views| {
-                        let occlusion =
-                            occlusion.map_or(&self.textures[WHITE].view, |id| views.get(id));
+                        let found = |id: Option<TextureId>, nothing: usize| {
+                            let view = id.map_or(&self.textures[nothing].view, |id| views.get(id));
+                            wgpu::BindingResource::TextureView(view)
+                        };
+                        let found = [found(occlusion, WHITE), found(reflections, CLEAR)];
                         let found = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                             label: Some("found"),
                             layout: &self.layouts.found,
-                            entries: &[wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: wgpu::BindingResource::TextureView(occlusion),
-                            }],
+                            entries: &[0, 1].map(|index| wgpu::BindGroupEntry {
+                                binding: index as u32,
+                                resource: found[index].clone(),
+                            }),
                         });
                         pass.set_bind_group(0, &self.instances.bind_group, &[]);
                         pass.set_bind_group(2, &found, &[]);
@@ -547,19 +572,20 @@ impl Renderer {
                         self.draw_scene(pass, in_view, mesh, &pipelines.sky);
                     },
                 );
-                let [history, joined] = self.temporal.textures();
-                let history = graph.import_filled("history", history);
-                let joined = graph.import("joined", joined);
                 let inputs = [hdr, history, depth, motion];
                 let temporal = &pipelines.temporal;
                 screen.pass(&mut graph, "temporal", temporal, &inputs, joined);
-                if order.is_last {
-                    let mut spread = None;
-                    if scene.effects.bloom > 0.0 {
-                        let pyramid = self.temporal.pyramid();
-                        let levels = bloom::halve(&mut graph, screen, pipelines, joined, pyramid);
+                let has_bloom = order.is_last && scene.effects.bloom > 0.0;
+                let mut spread = None;
+                // The next picture reflects this one.
+                if has_bloom || scene.effects.reflections {
+                    let pyramid = self.temporal.pyramid();
+                    let levels = bloom::halve(&mut graph, screen, pipelines, joined, pyramid);
+                    if has_bloom {
                         spread = bloom::join(&mut graph, screen, pipelines, &levels, size);
                     }
+                }
+                if order.is_last {
                     // Without bloom, its part is 0 and any picture will do.
                     let inputs = [joined, spread.unwrap_or(joined)];
                     screen.pass(&mut graph, "tonemap", &pipelines.tonemap, &inputs, target);
@@ -1040,6 +1066,7 @@ mod tests {
                 ("screen.wgsl", include_str!("shaders/screen.wgsl")),
                 ("view.wgsl", include_str!("shaders/view.wgsl")),
                 ("occlusion.wgsl", OCCLUSION),
+                ("reflections.wgsl", REFLECTIONS),
                 ("temporal.wgsl", TEMPORAL),
                 ("bloom.wgsl", BLOOM),
                 ("tonemap.wgsl", TONEMAP),
@@ -1071,6 +1098,7 @@ mod tests {
     const SHADOW_MAP: &str = include_str!("shaders/shadow_map.wgsl");
     const PREPASS: &str = include_str!("shaders/prepass.wgsl");
     const OCCLUSION: &str = include_str!("shaders/occlusion.wgsl");
+    const REFLECTIONS: &str = include_str!("shaders/reflections.wgsl");
     const TEMPORAL: &str = include_str!("shaders/temporal.wgsl");
     const BLOOM: &str = include_str!("shaders/bloom.wgsl");
     const SCENE: &str = include_str!("shaders/scene.wgsl");
@@ -1179,6 +1207,13 @@ mod tests {
                 (
                     "occlusion.wgsl",
                     edited(OCCLUSION, "fn fs_blur(", "fn renamed(").into_bytes(),
+                ),
+            ),
+            (
+                "reflections entry",
+                (
+                    "reflections.wgsl",
+                    edited(REFLECTIONS, "fn fs_main(", "fn renamed(").into_bytes(),
                 ),
             ),
             (
@@ -1302,12 +1337,12 @@ mod tests {
             renderer.pool.views()
         };
         let first = textures(32, View::Scene(&scene));
-        // Depth, normals, motion, occlusion before and after its blur, light, and
-        // 4 pictures of bloom.
-        assert_eq!(first.len(), 10);
+        // Depth, normals, motion, occlusion before and after its blur, the same
+        // of reflections, light, and 4 pictures of bloom.
+        assert_eq!(first.len(), 12);
         assert!(textures(32, View::Scene(&scene)) == first);
         for side in 33..40 {
-            assert_eq!(textures(side, View::Scene(&scene)).len(), 10);
+            assert_eq!(textures(side, View::Scene(&scene)).len(), 12);
         }
         assert_eq!(textures(39, View::Triangle).len(), 1);
     }
@@ -1423,6 +1458,8 @@ mod tests {
                 "prepass",
                 "occlusion",
                 "occlusion blur",
+                "reflections",
+                "reflections blur",
                 "scene",
                 "temporal",
                 "bloom down",

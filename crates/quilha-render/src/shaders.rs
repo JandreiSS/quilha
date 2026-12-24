@@ -27,6 +27,7 @@ pub(crate) struct ShaderSources {
     screen: Cow<'static, str>,
     view: Cow<'static, str>,
     occlusion: Cow<'static, str>,
+    reflections: Cow<'static, str>,
     temporal: Cow<'static, str>,
     bloom: Cow<'static, str>,
     tonemap: Cow<'static, str>,
@@ -51,6 +52,7 @@ impl ShaderSources {
         screen: Cow::Borrowed(include_str!("shaders/screen.wgsl")),
         view: Cow::Borrowed(include_str!("shaders/view.wgsl")),
         occlusion: Cow::Borrowed(include_str!("shaders/occlusion.wgsl")),
+        reflections: Cow::Borrowed(include_str!("shaders/reflections.wgsl")),
         temporal: Cow::Borrowed(include_str!("shaders/temporal.wgsl")),
         bloom: Cow::Borrowed(include_str!("shaders/bloom.wgsl")),
         tonemap: Cow::Borrowed(include_str!("shaders/tonemap.wgsl")),
@@ -83,6 +85,7 @@ impl ShaderSources {
             screen: file("screen.wgsl")?,
             view: file("view.wgsl")?,
             occlusion: file("occlusion.wgsl")?,
+            reflections: file("reflections.wgsl")?,
             temporal: file("temporal.wgsl")?,
             bloom: file("bloom.wgsl")?,
             tonemap: file("tonemap.wgsl")?,
@@ -164,6 +167,19 @@ impl ShaderSources {
                 ("screen.wgsl", &self.screen),
                 ("view.wgsl", &self.view),
                 ("occlusion.wgsl", &self.occlusion),
+            ],
+        }
+    }
+
+    /// What smooth surfaces show of the rest of the picture.
+    pub fn reflections(&self) -> ShaderModule<'_> {
+        ShaderModule {
+            label: "reflections",
+            files: vec![
+                ("common.wgsl", &self.common),
+                ("screen.wgsl", &self.screen),
+                ("view.wgsl", &self.view),
+                ("reflections.wgsl", &self.reflections),
             ],
         }
     }

@@ -9,6 +9,8 @@
 
 // What `occlusion.wgsl` found, or a single white texel.
 @group(2) @binding(0) var occlusion: texture_2d<f32>;
+// The same of `reflections.wgsl`, or a single clear texel.
+@group(2) @binding(1) var reflections: texture_2d<f32>;
 
 struct Varyings {
     // Both passes must find exactly the same depth.
@@ -146,6 +148,14 @@ fn open_part(position: vec2f) -> f32 {
     return textureLoad(occlusion, min(vec2u(position), last), 0).r;
 }
 
+// What the rest of the picture shows in the reflection of a pixel, before the
+// exposure. a: how much of it is known
+fn picture_light(position: vec2f) -> vec4f {
+    let last = textureDimensions(reflections) - 1;
+    let found = textureLoad(reflections, min(vec2u(position), last), 0);
+    return vec4f(found.rgb / globals.to_sun.w, found.a);
+}
+
 // Close surfaces also bounce light, the more the brighter they are. This takes
 // them for the same color as this one. From Jimenez et al. 2016.
 fn bounced_part(open: f32, color: vec3f) -> vec3f {
@@ -235,9 +245,12 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     let own_normal = select(-mesh_normal, mesh_normal, front);
     let around = light_around(in.world, own_normal, to_camera, normal, roughness);
     let open = open_part(in.position.xy);
+    // The picture knows by itself what is in the way of its light.
+    let seen = picture_light(in.position.xy);
+    let mirrored = mix(around.mirrored * reflected_part(open, n_v, roughness), seen.rgb, seen.a);
     var lit = paint.emissive
         + response.diffuse * around.normal * bounced_part(open, paint.color)
-        + response.specular * around.mirrored * reflected_part(open, n_v, roughness);
+        + response.specular * mirrored;
 
     let point = Surface(
         normal,

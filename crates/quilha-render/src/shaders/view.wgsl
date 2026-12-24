@@ -43,3 +43,13 @@ fn view_direction(pixel: vec2f) -> vec3f {
 fn pixel_size(ahead: f32) -> f32 {
     return 2.0 * globals.lens.y * view_scale(ahead) * globals.screen.w;
 }
+
+// Opposite of `view_position`: the pixel and the depth of a place in front of
+// the camera.
+fn picture_place(point: vec3f) -> vec3f {
+    let ahead = -point.z;
+    let ndc = point.xy / (globals.lens.xy * view_scale(ahead)) + globals.jitter.xy;
+    let range = globals.depth_range;
+    let depth = (range.x - range.z * ahead) / (range.w * ahead - range.y);
+    return vec3f((ndc * vec2f(0.5, -0.5) + 0.5) * globals.screen.xy, depth);
+}

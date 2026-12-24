@@ -37,6 +37,8 @@ pub(crate) struct Layouts {
     /// See [`crate::screen::Screen::pass`].
     occlusion_pipeline: wgpu::PipelineLayout,
     occlusion_blur_pipeline: wgpu::PipelineLayout,
+    reflections_pipeline: wgpu::PipelineLayout,
+    reflections_blur_pipeline: wgpu::PipelineLayout,
     temporal_pipeline: wgpu::PipelineLayout,
     bloom_down_pipeline: wgpu::PipelineLayout,
     bloom_up_pipeline: wgpu::PipelineLayout,
@@ -157,7 +159,7 @@ impl Layouts {
         let material = create_material_layout(device);
         let found = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("found"),
-            entries: &[fragment(0, texture_binding())],
+            entries: &[0, 1].map(|binding| fragment(binding, texture_binding())),
         });
         let pipeline_layout = |bind_group_layouts: &[Option<&wgpu::BindGroupLayout>]| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -237,6 +239,8 @@ impl Layouts {
             shadow_pipeline: pipeline_layout(&[Some(&shadow), Some(&material)]),
             occlusion_pipeline: screen("occlusion", &[depth, color]),
             occlusion_blur_pipeline: screen("occlusion blur", &[depth, color, color]),
+            reflections_pipeline: screen("reflections", &[depth, color, color, color, color]),
+            reflections_blur_pipeline: screen("reflections blur", &[depth, color, color]),
             temporal_pipeline: screen("temporal", &[color, color, depth, color]),
             bloom_down_pipeline: screen("bloom down", &[color]),
             bloom_up_pipeline: screen("bloom up", &[color, color]),
@@ -317,6 +321,8 @@ pub(crate) struct Pipelines {
     pub sky_prepass: wgpu::RenderPipeline,
     pub occlusion: wgpu::RenderPipeline,
     pub occlusion_blur: wgpu::RenderPipeline,
+    pub reflections: wgpu::RenderPipeline,
+    pub reflections_blur: wgpu::RenderPipeline,
     pub temporal: wgpu::RenderPipeline,
     pub bloom_down: wgpu::RenderPipeline,
     pub bloom_up: wgpu::RenderPipeline,
@@ -351,6 +357,7 @@ impl Pipelines {
         let scene = sources.scene().compile(device);
         let shadow_map = sources.shadow_map().compile(device);
         let occlusion = sources.occlusion().compile(device);
+        let reflections = sources.reflections().compile(device);
         let temporal = sources.temporal().compile(device);
         let bloom = sources.bloom().compile(device);
         let tonemap = sources.tonemap().compile(device);
@@ -465,6 +472,16 @@ impl Pipelines {
                 "occlusion blur",
                 (&layouts.occlusion_blur_pipeline, &occlusion, "fs_blur"),
                 OCCLUSION_FORMAT,
+            ),
+            reflections: screen(
+                "reflections",
+                (&layouts.reflections_pipeline, &reflections, "fs_main"),
+                HDR_FORMAT,
+            ),
+            reflections_blur: screen(
+                "reflections blur",
+                (&layouts.reflections_blur_pipeline, &reflections, "fs_blur"),
+                HDR_FORMAT,
             ),
             temporal: screen(
                 "temporal",

@@ -31,7 +31,8 @@ struct Globals {
     // Directions to clip space.
     previous_sky: mat4x4f,
     // xy: how far this frame is moved in clip space, less than a pixel. The
-    // matrices of the camera include it. z: place in the sequence of noises
+    // matrices of the camera include it. z: place in the sequence of noises,
+    // w: 1 if there is a last picture
     jitter: vec4f,
     // x: exposure / the one of the history, y: pictures in the history,
     // z: 1 while joining the pictures of a still one, w: part of the light

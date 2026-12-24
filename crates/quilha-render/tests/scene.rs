@@ -2198,3 +2198,162 @@ fn things_do_not_darken_what_is_far_behind_them() {
         }
     }
 }
+
+fn with_reflections(scene: &Scene) -> Scene {
+    Scene {
+        effects: Effects {
+            reflections: true,
+            ..Effects::NONE
+        },
+        ..scene.clone()
+    }
+}
+
+/// Gives off this color and reflects nothing.
+fn glowing(emissive: Vec3) -> Material {
+    Material {
+        color: Vec3::ZERO,
+        metallic: 1.0,
+        emissive,
+        ..Default::default()
+    }
+}
+
+/// Bright metal.
+fn mirror(roughness: f32) -> Material {
+    Material {
+        color: Vec3::ONE,
+        metallic: 1.0,
+        roughness,
+        ..Default::default()
+    }
+}
+
+/// A mirror for a floor, with something that glows standing on it. It starts at
+/// `z` = 0 and the camera looks at it from the front.
+fn mirror_floor(projection: Projection, glow: Vec3) -> Scene {
+    let mut scene = evenly_lit(1.0);
+    scene.camera = Camera {
+        position: Vec3::new(0.0, 1.3, 3.0),
+        projection,
+        ..Default::default()
+    }
+    .look_at(Vec3::new(0.0, 0.1, 0.0));
+    let floor = Mat4::from_scale(Vec3::splat(400.0));
+    let thing = block(Vec3::ONE, Vec3::new(0.0, 0.5, -0.5));
+    scene.objects = vec![
+        Object {
+            material: mirror(0.0),
+            ..gray_shape(Shape::Plane, floor)
+        },
+        Object {
+            material: glowing(glow),
+            ..gray_shape(Shape::Cube, thing)
+        },
+    ];
+    scene.haze_distance = f32::INFINITY;
+    scene
+}
+
+#[test]
+fn smooth_floors_reflect_what_stands_on_them() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let orthographic = Projection::Orthographic {
+        height: 3.0,
+        far: 100.0,
+    };
+    for projection in [Projection::Perspective, orthographic] {
+        let mut scene = mirror_floor(projection, Vec3::X);
+        scene.sky = Sky {
+            zenith: Vec3::ZERO,
+            horizon: Vec3::ZERO,
+            ground: Vec3::ZERO,
+        };
+        let picture = studio.draw(&with_reflections(&scene));
+        let thing = scene.objects[1].transform;
+        let (mut found, mut empty) = (0, 0);
+        for (x, y) in (0..SIZE).flat_map(|x| (0..SIZE).map(move |y| (x, y))) {
+            let Some(point) = floor_at(&scene.camera, (x, y)) else {
+                continue;
+            };
+            let to_eye = match projection {
+                Projection::Perspective => scene.camera.position - point,
+                Projection::Orthographic { .. } => -scene.camera.forward(),
+            };
+            // What one or two pixels may cover of the floor.
+            let margin = 0.15;
+            if crosses(point, to_eye, cube_box(thing, margin)) {
+                continue;
+            }
+            let along = Vec3::new(-to_eye.x, to_eye.y, -to_eye.z);
+            if crosses(point, along, cube_box(thing, -margin)) {
+                found += 1;
+                assert_color(&picture, (x, y), [1.0, 0.0, 0.0]);
+            } else if !crosses(point, along, cube_box(thing, margin)) {
+                empty += 1;
+                assert_color(&picture, (x, y), [0.0; 3]);
+            }
+        }
+        assert!(found > 50 && empty > 500, "{projection:?}: {found} {empty}");
+    }
+}
+
+/// Everything is as bright as the sky, so a part of a reflection that is lost,
+/// or counted twice, shows.
+#[test]
+fn reflections_join_what_is_around_without_a_seam() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    for projection in BOTH_PROJECTIONS {
+        for roughness in [0.0, 0.3, 0.6] {
+            let mut scene = mirror_floor(projection, Vec3::ONE);
+            scene.objects[0].material = mirror(roughness);
+            scene.objects.push(Object {
+                material: mirror(roughness),
+                ..gray_shape(
+                    Shape::Sphere,
+                    Mat4::from_translation(Vec3::new(1.2, 0.5, 0.0)),
+                )
+            });
+            let picture = studio.draw_sized(&with_reflections(&scene), 128);
+            for (x, y, pixel) in picture.enumerate_pixels() {
+                assert!(
+                    pixel[0].abs_diff(shown(1.0)) <= 3,
+                    "{projection:?} {roughness}: {x} {y} {pixel:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn what_is_out_of_the_picture_is_not_reflected() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    for projection in BOTH_PROJECTIONS {
+        // Shows what is behind the camera, whose place in the picture has
+        // something else.
+        let mut scene = evenly_lit(1.0);
+        scene.camera.projection = projection;
+        scene.sky = colorful_sky();
+        scene.objects = vec![
+            Object {
+                material: mirror(0.0),
+                ..gray_shape(Shape::Cube, block(Vec3::new(9.0, 9.0, 1.0), Vec3::ZERO))
+            },
+            Object {
+                material: glowing(Vec3::X),
+                ..gray_shape(
+                    Shape::Cube,
+                    block(Vec3::splat(0.2), Vec3::new(0.0, 0.0, 4.0)),
+                )
+            },
+        ];
+        let plain = studio.draw(&scene);
+        assert!(studio.draw(&with_reflections(&scene)) == plain);
+    }
+}

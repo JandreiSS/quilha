@@ -137,7 +137,8 @@ impl Globals {
             view_projection: Mat4::from_translation(jitter) * self.view_projection,
             sky_directions: self.sky_directions * Mat4::from_translation(-jitter),
             // Small numbers keep the noise exact.
-            jitter: jitter.extend(0.0) + Vec4::Z * (moment.count % 64) as f32,
+            jitter: jitter.extend(f32::from(u8::from(moment.has_last)))
+                + Vec4::Z * (moment.count % 64) as f32,
             previous_view_projection: moment.previous.view_projection,
             previous_sky: moment.previous.sky,
             temporal: Vec4::new(

@@ -17,6 +17,7 @@ mod occlusion;
 mod offscreen;
 mod pipelines;
 mod profiler;
+mod reflections;
 mod renderer;
 mod scene;
 mod screen;

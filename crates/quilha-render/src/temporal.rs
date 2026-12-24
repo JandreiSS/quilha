@@ -16,14 +16,18 @@ use crate::{Camera, Projection};
 
 /// Pictures that make a still one.
 pub(crate) const STILL_SAMPLES: u32 = 16;
+/// Drawn before them if there are reflections, which show the last picture:
+/// each one adds a reflection inside of the others.
+pub(crate) const WARM_UP: u32 = 4;
 
 /// How a picture goes on from the ones before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Step {
     /// One of a window, where things move.
     Frame,
-    /// One of the [`STILL_SAMPLES`] of a scene that stands still.
-    Still { sample: u32 },
+    /// One of the [`STILL_SAMPLES`] of a scene that stands still. The first may
+    /// have a `last` picture too, which it leaves out of the average.
+    Still { sample: u32, has_last: bool },
 }
 
 /// How a camera shows the scene, before any jitter.
@@ -72,8 +76,10 @@ impl Viewpoint {
 pub(crate) struct Moment {
     /// How far the picture moves, in clip space.
     pub jitter: Vec2,
-    /// Pictures already in the history.
+    /// Pictures that the new one is joined to.
     pub count: u32,
+    /// Whether there is a last picture, even if the new one is not joined to it.
+    pub has_last: bool,
     pub is_still: bool,
     /// The camera of the history. The current one if there is none.
     pub previous: Viewpoint,
@@ -86,6 +92,7 @@ pub(crate) struct Temporal {
     history: [wgpu::TextureView; 2],
     /// The last result halved many times, for effects that blur it.
     pyramid: Vec<wgpu::TextureView>,
+    whole_pyramid: wgpu::TextureView,
     /// The last frame, if the next one continues it.
     last: Option<Viewpoint>,
     /// Drawn since the last cut.
@@ -130,6 +137,7 @@ impl Temporal {
             size,
             history: [history(), history()],
             pyramid: (0..levels).map(level).collect(),
+            whole_pyramid: pyramid.create_view(&Default::default()),
             last: None,
             frames: 0,
             transforms: HashMap::new(),
@@ -176,11 +184,15 @@ impl Temporal {
             // Alone, it is best drawn from the center of the pixels.
             Step::Frame if self.last.is_none() => (Vec2::ZERO, 0),
             Step::Frame => (jitter(self.frames, self.size), self.frames),
-            Step::Still { sample } => (jitter(sample, self.size), sample),
+            Step::Still { sample, .. } => (jitter(sample, self.size), sample),
         };
         Moment {
             jitter,
             count,
+            has_last: match step {
+                Step::Frame => self.last.is_some(),
+                Step::Still { has_last, .. } => has_last,
+            },
             is_still: step != Step::Frame,
             previous: self.last.unwrap_or(*viewpoint),
         }
@@ -194,6 +206,11 @@ impl Temporal {
     /// Where to halve the joined picture, from half of its size down.
     pub fn pyramid(&self) -> &[wgpu::TextureView] {
         &self.pyramid
+    }
+
+    /// The last one made there, with a mip for each level.
+    pub fn whole_pyramid(&self) -> &wgpu::TextureView {
+        &self.whole_pyramid
     }
 
     /// The picture was drawn.
@@ -210,6 +227,7 @@ impl Temporal {
     pub fn replace_views(&mut self, view: &wgpu::TextureView) {
         self.history = [view.clone(), view.clone()];
         self.pyramid.fill(view.clone());
+        self.whole_pyramid = view.clone();
     }
 }
 

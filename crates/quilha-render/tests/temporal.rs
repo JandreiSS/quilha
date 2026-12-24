@@ -305,3 +305,87 @@ fn a_change_of_exposure_is_immediate() {
     let error = difference(&frame, &studio.still(&exposed(-2.0)));
     assert!(error < 1.0, "{error}");
 }
+
+/// The [`tiles`] on a smooth wall behind them and on another at their side.
+fn mirrored(projection: Projection, roughness: f32) -> Scene {
+    let mut scene = scene(projection, tiles(projection, Vec3::ZERO));
+    scene.effects.reflections = true;
+    let depth = scene.objects[0].transform.w_axis.z;
+    let shine = Material {
+        color: Vec3::splat(0.9),
+        metallic: 1.0,
+        roughness,
+        ..Default::default()
+    };
+    for (size, center) in [
+        (Vec3::new(50.0, 50.0, 1.0), Vec3::Z * (depth - 1.0)),
+        (Vec3::new(1.0, 50.0, 6.0), Vec3::new(-2.0, 0.0, depth + 2.0)),
+    ] {
+        scene.objects.push(Object {
+            shape: Shape::Cube,
+            transform: Mat4::from_translation(center)
+                * Mat4::from_rotation_y(-0.3)
+                * Mat4::from_scale(size),
+            material: shine,
+            ..Default::default()
+        });
+    }
+    scene
+}
+
+#[test]
+fn reflections_stand_still() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    for projection in PROJECTIONS {
+        for roughness in [0.0, 0.4] {
+            let scene = mirrored(projection, roughness);
+            let mut plain = scene.clone();
+            plain.effects.reflections = false;
+            let without = studio.still(&plain);
+            let still = studio.still(&scene);
+            let effect = difference(&without, &still);
+            assert!(effect > 1.0, "{projection:?} {roughness}: {effect}");
+            let before = studio.film(40, |_| scene.clone());
+            let after = studio.frame(&scene);
+            let change = difference(&before, &after);
+            assert!(change < 0.5, "{projection:?} {roughness}: {change}");
+            let error = difference(&after, &still);
+            assert!(error < 2.0, "{projection:?} {roughness}: {error}");
+        }
+    }
+}
+
+/// They come from the last picture, which must not depend on what came before.
+#[test]
+fn still_pictures_with_reflections_are_always_the_same() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let scene = mirrored(Projection::Perspective, 0.3);
+    let expected = studio.still(&scene);
+    assert!(studio.still(&scene) == expected);
+    let mut other = scene.clone();
+    other.camera.position.x = 1.0;
+    studio.film(3, |_| other.clone());
+    assert!(studio.still(&scene) == expected);
+    studio.renderer = Renderer::new(&studio.gpu, OffscreenTarget::FORMAT);
+    assert!(studio.still(&scene) == expected);
+}
+
+#[test]
+fn reflections_follow_a_change_of_exposure() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let exposed = |exposure| {
+        let mut scene = mirrored(Projection::Perspective, 0.0);
+        scene.camera.exposure = exposure;
+        scene
+    };
+    studio.film(20, |_| exposed(0.0));
+    let frame = studio.frame(&exposed(-2.0));
+    let error = difference(&frame, &studio.still(&exposed(-2.0)));
+    assert!(error < 1.0, "{error}");
+}
