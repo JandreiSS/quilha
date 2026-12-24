@@ -1,5 +1,11 @@
 //! What goes from one picture to the next: smooth edges come from joining many
 //! of them, each drawn a fraction of a pixel apart.
+//!
+//! In a window, `prepass.wgsl` tells where each point was in the last picture,
+//! which is where the history is read. For that, the camera and everything with
+//! a key are remembered from one frame to the next.
+
+use std::collections::HashMap;
 
 use glam::{Mat4, Vec2, Vec3};
 
@@ -19,10 +25,14 @@ pub(crate) enum Step {
     Still { sample: u32 },
 }
 
-/// What a camera shows, before any jitter.
+/// How a camera shows the scene, before any jitter.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Viewpoint {
     pub size: (u32, u32),
+    /// What colors are multiplied by.
+    pub exposure: f32,
+    shot: u64,
+    is_perspective: bool,
     pub view_projection: Mat4,
     /// Directions to clip space.
     pub sky: Mat4,
@@ -41,9 +51,18 @@ impl Viewpoint {
         };
         Self {
             size,
+            // Far beyond any use, but inside the limits of f32.
+            exposure: camera.exposure.clamp(-32.0, 32.0).exp2(),
+            shot: camera.shot,
+            is_perspective: camera.projection == Projection::Perspective,
             view_projection: camera.view_projection(aspect),
             sky: sky.view_projection(aspect),
         }
+    }
+
+    /// Whether its picture continues the one of `last`.
+    fn continues(&self, last: &Self) -> bool {
+        (self.size, self.shot, self.is_perspective) == (last.size, last.shot, last.is_perspective)
     }
 }
 
@@ -54,6 +73,9 @@ pub(crate) struct Moment {
     pub jitter: Vec2,
     /// Pictures already in the history.
     pub count: u32,
+    pub is_still: bool,
+    /// The camera of the history. The current one if there is none.
+    pub previous: Viewpoint,
 }
 
 /// The pictures so far, joined in one.
@@ -61,6 +83,13 @@ pub(crate) struct Temporal {
     size: (u32, u32),
     /// The last result and the one being drawn, which change places.
     history: [wgpu::TextureView; 2],
+    /// The last frame, if the next one continues it.
+    last: Option<Viewpoint>,
+    /// Drawn since the last cut.
+    frames: u32,
+    /// By key, where things were in the last frame and are in the current one.
+    transforms: HashMap<u64, Mat4>,
+    next_transforms: HashMap<u64, Mat4>,
 }
 
 impl Temporal {
@@ -87,14 +116,40 @@ impl Temporal {
         Self {
             size,
             history: [texture(), texture()],
+            last: None,
+            frames: 0,
+            transforms: HashMap::new(),
+            next_transforms: HashMap::new(),
         }
     }
 
-    /// Gets ready for pictures of this size.
-    pub fn prepare(&mut self, device: &wgpu::Device, size: (u32, u32)) {
-        if self.size != size {
-            *self = Self::sized(device, size);
+    /// Gets ready for the next frame, or for all the pictures of a still one.
+    pub fn begin(&mut self, device: &wgpu::Device, viewpoint: &Viewpoint, is_still: bool) {
+        if self.size != viewpoint.size {
+            *self = Self::sized(device, viewpoint.size);
         }
+        let continues = self.last.is_some_and(|last| viewpoint.continues(&last));
+        if is_still || !continues {
+            self.cut();
+        }
+        self.next_transforms.clear();
+    }
+
+    /// The next frame starts again, without a history.
+    pub fn cut(&mut self) {
+        self.last = None;
+        self.frames = 0;
+        self.transforms.clear();
+    }
+
+    /// Where the thing with this key was in the last frame. What is new, or has
+    /// no key, was where it is now.
+    pub fn previous_transform(&mut self, key: u64, current: Mat4) -> Mat4 {
+        if key == 0 {
+            return current;
+        }
+        self.next_transforms.insert(key, current);
+        self.transforms.get(&key).copied().unwrap_or(current)
     }
 
     /// Makes the textures again in the next picture.
@@ -102,16 +157,18 @@ impl Temporal {
         self.size = (0, 0);
     }
 
-    pub fn moment(&self, step: Step) -> Moment {
-        match step {
-            Step::Frame => Moment {
-                jitter: Vec2::ZERO,
-                count: 0,
-            },
-            Step::Still { sample } => Moment {
-                jitter: jitter(sample, self.size),
-                count: sample,
-            },
+    pub fn moment(&self, step: Step, viewpoint: &Viewpoint) -> Moment {
+        let (jitter, count) = match step {
+            // Alone, it is best drawn from the center of the pixels.
+            Step::Frame if self.last.is_none() => (Vec2::ZERO, 0),
+            Step::Frame => (jitter(self.frames, self.size), self.frames),
+            Step::Still { sample } => (jitter(sample, self.size), sample),
+        };
+        Moment {
+            jitter,
+            count,
+            is_still: step != Step::Frame,
+            previous: self.last.unwrap_or(*viewpoint),
         }
     }
 
@@ -121,8 +178,13 @@ impl Temporal {
     }
 
     /// The picture was drawn.
-    pub fn advance(&mut self) {
+    pub fn advance(&mut self, step: Step, viewpoint: &Viewpoint) {
         self.history.swap(0, 1);
+        if step == Step::Frame {
+            self.last = Some(*viewpoint);
+            self.frames = self.frames.wrapping_add(1);
+            std::mem::swap(&mut self.transforms, &mut self.next_transforms);
+        }
     }
 
     #[cfg(test)]

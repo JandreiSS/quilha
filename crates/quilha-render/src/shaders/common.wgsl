@@ -33,7 +33,8 @@ struct Globals {
     // xy: how far this frame is moved in clip space, less than a pixel. The
     // matrices of the camera include it.
     jitter: vec4f,
-    // y: how many pictures the history has
+    // x: exposure / the one of the history, y: pictures in the history,
+    // z: 1 while joining the pictures of a still one
     temporal: vec4f,
 }
 

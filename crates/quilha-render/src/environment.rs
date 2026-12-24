@@ -57,6 +57,11 @@ impl Environment {
         }
     }
 
+    /// Reads between texels, up to the edges.
+    pub fn sampler(&self) -> &wgpu::Sampler {
+        &self.sampler
+    }
+
     /// Sky table, BRDF table and their sampler.
     pub fn resources(&self) -> [wgpu::BindingResource<'_>; 3] {
         [

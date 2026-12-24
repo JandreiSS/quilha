@@ -24,7 +24,7 @@ pub(crate) struct Layouts {
     pub material: wgpu::BindGroupLayout,
     /// What a light sees and the instances.
     pub shadow: wgpu::BindGroupLayout,
-    /// The new picture and the history.
+    /// The new picture, the history, what tells where to read it, and how.
     pub temporal: wgpu::BindGroupLayout,
     pub tonemap: wgpu::BindGroupLayout,
     pub globals: wgpu::BindGroupLayout,
@@ -133,6 +133,19 @@ impl Layouts {
             entries: &[
                 fragment(0, texture_binding()),
                 fragment(1, texture_binding()),
+                fragment(
+                    2,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                ),
+                fragment(3, texture_binding()),
+                fragment(
+                    4,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
             ],
         });
         let pipeline_layout = |bind_group_layouts: &[_]| {

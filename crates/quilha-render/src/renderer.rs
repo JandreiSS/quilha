@@ -348,11 +348,18 @@ impl Renderer {
         mut profiler: Option<&mut Profiler>,
     ) -> Result<(), RenderError> {
         self.reload_shaders(gpu);
-        let globals = match view {
-            View::Triangle => None,
-            View::Scene(scene) => Some(self.upload(gpu, scene, size)),
+        let prepared = match view {
+            View::Triangle => {
+                self.temporal.cut();
+                None
+            }
+            View::Scene(scene) => {
+                let viewpoint = Viewpoint::new(&scene.camera, size);
+                self.temporal.begin(&gpu.device, &viewpoint, is_still);
+                Some((self.upload(gpu, scene, &viewpoint), viewpoint))
+            }
         };
-        let pictures = if is_still && globals.is_some() {
+        let pictures = if is_still && prepared.is_some() {
             STILL_SAMPLES
         } else {
             1
@@ -363,8 +370,8 @@ impl Renderer {
             } else {
                 Step::Frame
             };
-            if let Some(globals) = &globals {
-                let globals = globals.at(&self.temporal.moment(step));
+            if let Some((globals, viewpoint)) = &prepared {
+                let globals = globals.at(&self.temporal.moment(step, viewpoint));
                 // Reaches the GPU along with the next submission.
                 gpu.queue
                     .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
@@ -387,7 +394,9 @@ impl Renderer {
             gpu.queue.submit([encoder.finish()]);
             if let View::Scene(scene) = view {
                 self.environment.set_drawn(&scene.sky);
-                self.temporal.advance();
+            }
+            if let Some((_, viewpoint)) = &prepared {
+                self.temporal.advance(step, viewpoint);
             }
         }
         Ok(())
@@ -512,7 +521,7 @@ impl Renderer {
                         self.draw_scene(pass, |faces| pipelines.mesh(faces), &pipelines.sky);
                     },
                 );
-                let joined = self.join_pictures(&mut graph, gpu, hdr);
+                let joined = self.join_pictures(&mut graph, gpu, hdr, depth, motion);
                 if order.is_last {
                     self.tonemap(&mut graph, gpu, joined, target);
                 }
@@ -528,6 +537,8 @@ impl Renderer {
         graph: &mut Graph<'f>,
         gpu: &'f Gpu,
         hdr: TextureId,
+        depth: TextureId,
+        motion: TextureId,
     ) -> TextureId {
         let [history, joined] = self.temporal.textures();
         let history = graph.import_filled("history", history);
@@ -537,7 +548,7 @@ impl Renderer {
                 label: "temporal",
                 colors: vec![ColorOutput::new(joined)],
                 depth: None,
-                reads: vec![hdr, history],
+                reads: vec![hdr, history, depth, motion],
             },
             move |pass, views| {
                 let texture = |binding, id| wgpu::BindGroupEntry {
@@ -547,7 +558,16 @@ impl Renderer {
                 let input = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("temporal"),
                     layout: &self.layouts.temporal,
-                    entries: &[texture(0, hdr), texture(1, history)],
+                    entries: &[
+                        texture(0, hdr),
+                        texture(1, history),
+                        texture(2, depth),
+                        texture(3, motion),
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::Sampler(self.environment.sampler()),
+                        },
+                    ],
                 });
                 pass.set_pipeline(&self.pipelines.temporal);
                 pass.set_bind_group(0, &self.globals_bind_group, &[]);
@@ -590,10 +610,8 @@ impl Renderer {
     }
 
     /// Sends everything about the scene but the globals, which it returns.
-    fn upload(&mut self, gpu: &Gpu, scene: &Scene, size: (u32, u32)) -> Globals {
-        let aspect = size.0 as f32 / size.1 as f32;
-        let viewpoint = Viewpoint::new(&scene.camera, size);
-        self.temporal.prepare(&gpu.device, size);
+    fn upload(&mut self, gpu: &Gpu, scene: &Scene, viewpoint: &Viewpoint) -> Globals {
+        let aspect = viewpoint.size.0 as f32 / viewpoint.size.1 as f32;
         let clusters = clusters::assign(&scene.camera, aspect, &scene.lights);
         if clusters.overflow && !self.excess_lights_reported {
             self.excess_lights_reported = true;
@@ -647,12 +665,16 @@ impl Renderer {
                 transform: object.transform,
                 in_view: false,
             });
-            instances.push(Instance::from_object(object));
+            let previous = self
+                .temporal
+                .previous_transform(object.key, object.transform);
+            instances.push(Instance::from_object(object, previous));
         }
         for mesh in &scene.meshes {
             if let Some(draw) = self.mesh_draw(mesh) {
                 self.draws.push(draw);
-                instances.push(Instance::from_mesh(mesh.transform));
+                let previous = self.temporal.previous_transform(mesh.key, mesh.transform);
+                instances.push(Instance::from_mesh(mesh.transform, previous));
             }
         }
         if instances.len() > self.max_instances {
@@ -689,7 +711,7 @@ impl Renderer {
         }
         let globals = Globals::new(
             scene,
-            &viewpoint,
+            viewpoint,
             &clusters,
             self.cascades.as_ref(),
             &self.local_shadows,

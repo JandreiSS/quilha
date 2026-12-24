@@ -79,8 +79,6 @@ impl Globals {
         local_shadows: &[ShadowView],
     ) -> Self {
         let forward = scene.camera.forward();
-        // Far beyond any use, but inside the limits of f32.
-        let exposure = scene.camera.exposure.clamp(-32.0, 32.0).exp2();
         Self {
             view_projection: viewpoint.view_projection,
             sky_directions: viewpoint.sky.inverse(),
@@ -88,7 +86,7 @@ impl Globals {
                 Projection::Perspective => scene.camera.position.extend(1.0),
                 Projection::Orthographic { .. } => (-scene.camera.forward()).extend(0.0),
             },
-            to_sun: scene.sun.to_sun().extend(exposure),
+            to_sun: scene.sun.to_sun().extend(viewpoint.exposure),
             sun_color: scene
                 .sun
                 .color
@@ -129,7 +127,14 @@ impl Globals {
             view_projection: Mat4::from_translation(jitter) * self.view_projection,
             sky_directions: self.sky_directions * Mat4::from_translation(-jitter),
             jitter: jitter.extend(0.0),
-            temporal: Vec4::new(0.0, moment.count as f32, 0.0, 0.0),
+            previous_view_projection: moment.previous.view_projection,
+            previous_sky: moment.previous.sky,
+            temporal: Vec4::new(
+                self.to_sun.w / moment.previous.exposure,
+                moment.count as f32,
+                f32::from(u8::from(moment.is_still)),
+                0.0,
+            ),
             ..*self
         }
     }
@@ -148,19 +153,20 @@ pub(crate) struct Instance {
 }
 
 impl Instance {
-    /// Leaves everything to the material.
-    pub fn from_mesh(transform: Mat4) -> Self {
+    /// Leaves everything to the material. `previous` is the transform in the
+    /// last frame.
+    pub fn from_mesh(transform: Mat4, previous: Mat4) -> Self {
         Self {
             model: transform,
             normal: normal_matrix(transform),
             color: Vec4::ONE,
             options: Vec4::new(0.0, 1.0, 0.0, 0.0),
             emissive: Vec4::ZERO,
-            previous: transform,
+            previous,
         }
     }
 
-    pub fn from_object(object: &Object) -> Self {
+    pub fn from_object(object: &Object, previous: Mat4) -> Self {
         let material = &object.material;
         let grid = f32::from(u8::from(material.grid));
         let metallic = material.metallic.clamp(0.0, 1.0);
@@ -168,7 +174,7 @@ impl Instance {
             color: material.color.extend(material.roughness.clamp(0.0, 1.0)),
             options: Vec4::new(grid, metallic, 0.0, 0.0),
             emissive: material.emissive.extend(0.0),
-            ..Self::from_mesh(object.transform)
+            ..Self::from_mesh(object.transform, previous)
         }
     }
 }
