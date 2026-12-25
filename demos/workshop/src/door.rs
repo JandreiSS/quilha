@@ -18,8 +18,10 @@ const SPEED: f32 = OPEN / (DURATION - RAMP);
 const ACCELERATION: f32 = SPEED / RAMP;
 /// Meters it may go into something loose, which it then pushes.
 const PUSH: f32 = 0.03;
-/// Degrees it stays away from who walks.
+/// Degrees it stays away from who walks, and meters, for what turning does not
+/// bring closer: the edge of the leaf, and all of it where it stops.
 const MARGIN: f32 = 1.0;
+const GAP: f32 = 0.004;
 /// Steps of not moving after which it gives up. It also does, later, if it only
 /// creeps along with someone who leans on it.
 const PATIENCE: u32 = SECOND / 2;
@@ -185,8 +187,15 @@ impl Door {
         // the door that goes back by as much.
         let way = next - self.angle;
         let ahead = next + MARGIN.min((self.target - next).abs()).copysign(way);
-        [next, ahead]
-            .into_iter()
-            .any(|angle| at(angle, walked).iter().any(|&(e, _)| e == walker))
+        let (sin, cos) = ahead.to_radians().sin_cos();
+        let outward = Vec3::new(sin, 0.0, cos);
+        let onward = Vec3::new(cos, 0.0, -sin) * way.signum();
+        [
+            (next, Vec3::ZERO),
+            (ahead, outward * GAP),
+            (ahead, onward * GAP),
+        ]
+        .into_iter()
+        .any(|(angle, gap)| at(angle, walked - gap).iter().any(|&(e, _)| e == walker))
     }
 }

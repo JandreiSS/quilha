@@ -419,14 +419,14 @@ impl Physics {
             .exclude_sensors()
             .exclude_rigid_body(body)
             .groups(groups(WALKER, Group::ALL));
-        let pose = Pose::from_translation(inward(feet) + Vector::Y * (walker.height / 2.0));
+        let start = Pose::from_translation(inward(feet) + Vector::Y * (walker.height / 2.0));
         let mut hits = Vec::new();
         let desired = inward(desired);
 
         let still;
         let mut queries = self.rapier.query_pipeline_with_filter(filter);
         let reach = desired.length() + walker.step + walker.radius;
-        let around = shape.compute_aabb(&pose).loosened(reach);
+        let around = shape.compute_aabb(&start).loosened(reach);
         let kinematic = |collider: &Collider| {
             let body = collider.parent();
             body.is_some_and(|body| self.rapier.bodies[body].is_kinematic())
@@ -434,29 +434,67 @@ impl Physics {
         let beside = queries
             .intersect_aabb_conservative(around)
             .any(|(_, collider)| kinematic(collider));
-        let mut freed = Vector::ZERO;
-        if beside {
-            // Next to a kinematic body the controller changes the movement to
-            // follow it, and sticks to it, even in the air. As fixed ones, they
-            // only block.
-            still = with_kinematic_fixed(&self.rapier.bodies);
-            queries.bodies = &still;
-            // They go where the game says, also into a walker: it leaves first,
-            // as the controller does it only without a movement.
-            let mut solid = queries;
-            solid.filter.flags |= QueryFilterFlags::EXCLUDE_DYNAMIC;
+        // The controller leaves what it is inside of only without a movement.
+        let leave = |queries: &QueryPipeline, pose: Pose| {
             let free = KinematicCharacterController {
                 snap_to_ground: None,
                 ..controller
             };
-            let out = free.move_shape(FIXED_DT, &solid, &*shape, &pose, Vector::ZERO, |_| {});
-            freed = out.translation;
+            let out = free.move_shape(FIXED_DT, queries, &*shape, &pose, Vector::ZERO, |_| {});
+            Pose::from_translation(out.translation) * pose
+        };
+        let mut pose = start;
+        if beside {
+            // Next to a kinematic body the controller changes the movement to
+            // follow it, and sticks to it, even in the air. As fixed ones, they
+            // only block.
+            //
+            // They go where the game says, also into a walker: it leaves first.
+            // Not from what is fixed: from a large triangle it can be pushed
+            // without touching it.
+            let mut solid = queries;
+            solid.filter.flags |=
+                QueryFilterFlags::EXCLUDE_DYNAMIC | QueryFilterFlags::EXCLUDE_FIXED;
+            pose = leave(&solid, start);
+            still = with_kinematic_fixed(&self.rapier.bodies);
+            queries.bodies = &still;
         }
-        let pose = Pose::from_translation(freed) * pose;
-        let done = controller.move_shape(FIXED_DT, &queries, &*shape, &pose, desired, |hit| {
-            hits.push(hit);
-        });
-        let end = Pose::from_translation(done.translation) * pose;
+        let mut go = |controller: KinematicCharacterController| {
+            hits.clear();
+            let done = controller.move_shape(FIXED_DT, &queries, &*shape, &pose, desired, |hit| {
+                hits.push(hit);
+            });
+            let end = Pose::from_translation(done.translation) * pose;
+            (end, done.grounded)
+        };
+        let (mut end, mut grounded) = go(controller);
+        // Now and then the controller does not see a wall that it touches, and
+        // ends centimeters inside of it.
+        let mut solid = queries;
+        solid.filter.flags |= QueryFilterFlags::EXCLUDE_DYNAMIC;
+        // Each of the two tests is wrong at times: the first less than a
+        // millimeter from something, the second near a large triangle.
+        let inside = |pose: Pose| {
+            solid.intersect_shape(pose, &*shape).any(|(_, other)| {
+                let hit = contact(&pose, &*shape, other.position(), other.shape(), 0.0);
+                hit.is_ok_and(|hit| hit.is_some_and(|hit| hit.dist < 0.0))
+            })
+        };
+        if inside(end) && !inside(pose) {
+            if end.translation.y - pose.translation.y < WALKER_GAP {
+                // It may have taken the wall for a step of no height.
+                (end, grounded) = go(KinematicCharacterController {
+                    autostep: None,
+                    ..controller
+                });
+            }
+            if inside(end) {
+                end = leave(&solid, end);
+            }
+            if inside(end) {
+                end = pose;
+            }
+        }
         let footing = footing(&queries, &*shape, &end, walker);
         let rapier = &mut self.rapier;
         let mut queries = rapier.broad_phase.as_query_pipeline_mut(
@@ -473,8 +511,8 @@ impl Physics {
             &hits,
         );
         Some(Walked {
-            moved: outward(freed + done.translation),
-            grounded: done.grounded && footing != Footing::None,
+            moved: outward(end.translation - start.translation),
+            grounded: grounded && footing != Footing::None,
             leaning: footing == Footing::Leaning,
         })
     }
@@ -1552,6 +1590,62 @@ mod tests {
         // They moved, and no collider was made again for it.
         assert_ne!(bits(&first), bits(&pile()));
         assert_eq!(handles(&first), made);
+    }
+
+    #[test]
+    fn a_walker_does_not_step_into_a_wall_it_slides_along() {
+        let mut stage = Stage::new(
+            r#"(id: "floor", components: [Transform(position: (0.0, -0.5, 0.0)),
+                BoxCollider(size: (40.0, 1.0, 40.0))]),
+            (id: "shelf", components: [Transform(position: (6.55, 0.0, -0.9),
+                rotation: (0.0, -90.0, 0.0)),
+                BoxCollider(size: (1.8, 2.02, 0.45), offset: (0.0, 1.01, 0.0))]),
+            (id: "walker", components: [Transform(position: (0.0, 0.01, 0.0)), Walker()]),"#,
+        );
+        stage.physics.sync(&mut stage.world, &stage.models);
+        let entity = stage.ids["walker"];
+        let walker = stage.world.get::<Walker>(entity).unwrap().clone();
+        // Found in a long game. Only some of the angles around it fail.
+        let mut deepest = 0.0_f32;
+        for turn in -200..200 {
+            let turn = Quat::from_rotation_y(turn as f32 * 1e-4);
+            for z in 0..20 {
+                let feet = Vec3::new(6.014_922, 0.009_917_735, -0.782_258_33 + z as f32 * 1e-4);
+                let way = turn * Vec3::new(0.023_541_225, 0.0, -0.040_588_23);
+                let done = stage.physics.walk(entity, &walker, feet, way, true);
+                deepest = deepest.max(feet.x + done.unwrap().moved.x + 0.3 - 6.325);
+            }
+        }
+        assert!(deepest <= 0.0, "{deepest} inside");
+    }
+
+    #[test]
+    fn a_walker_does_not_walk_into_a_door_it_faces() {
+        let mut stage = Stage::new(
+            r#"(id: "floor", components: [Transform(position: (0.0, -0.5, 0.0)),
+                BoxCollider(size: (40.0, 1.0, 40.0))]),
+            (id: "door", components: [Transform(position: (3.65, 0.0, -1.42),
+                rotation: (0.0, 90.0, 0.0)), Body(Kinematic),
+                BoxCollider(size: (0.045, 2.05, 0.9), offset: (0.0, 1.025, 0.45))]),
+            (id: "walker", components: [Transform(position: (0.0, 0.01, 0.0)), Walker()]),"#,
+        );
+        stage.physics.sync(&mut stage.world, &stage.models);
+        let entity = stage.ids["walker"];
+        let walker = stage.world.get::<Walker>(entity).unwrap().clone();
+        let mut deepest = 0.0_f32;
+        for x in -100..100 {
+            for z in 0..100 {
+                let x = 3.65 + x as f32 * 1e-5;
+                let feet = Vec3::new(x, 0.0093 + z as f32 * 1e-5, -1.0874 + z as f32 * 1e-6);
+                for speed in [0.0468, 0.0484] {
+                    let way = Vec3::new(0.0, 0.0, -speed);
+                    let done = stage.physics.walk(entity, &walker, feet, way, true);
+                    let end = feet + done.unwrap().moved;
+                    deepest = deepest.max(-1.42 + 0.0225 + 0.3 - end.z);
+                }
+            }
+        }
+        assert!(deepest <= 0.0, "{deepest} inside");
     }
 
     #[test]

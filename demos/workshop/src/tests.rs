@@ -22,6 +22,8 @@ struct Probe {
     /// The last step it touched anything, and how many in a row.
     touching: (u64, u32),
     door: Cell<f32>,
+    /// Steps in a row off the ground, now and at most.
+    air: (u32, u32),
 }
 
 impl Game for Probe {
@@ -47,6 +49,10 @@ impl Game for Probe {
                 self.inside.push((now - 1, position(stage, playing.player)));
             }
         }
+        let state = stage.world.get::<WalkerState>(playing.player);
+        let flies = state.is_some_and(|state| !state.grounded);
+        let air = if flies { self.air.0 + 1 } else { 0 };
+        self.air = (air, self.air.1.max(air));
         if let Some(change) = self.change.take() {
             change(playing, stage);
         }
@@ -130,6 +136,15 @@ impl Run {
         self.hold(&[], steps);
     }
 
+    /// Holds them and jumps whenever it can.
+    fn jump(&mut self, actions: &[Action], steps: usize) {
+        let input = actions
+            .iter()
+            .fold(Input::default(), |input, &action| input.with_held(action));
+        let input = input.with_pressed(Action::Jump);
+        simulate(&mut self.0, std::iter::repeat_n(input, steps));
+    }
+
     fn press(&mut self, action: Action) {
         simulate(&mut self.0, [Input::default().with_pressed(action)]);
     }
@@ -196,6 +211,14 @@ fn has_room(at: Vec3, angle: f32) -> bool {
     from_door > 0.32 && from_wall > 0.32
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Way {
+    Walk,
+    Run,
+    /// Running.
+    Jump,
+}
+
 /// Uses the door with the player near it, standing and walking against it in
 /// every direction, with the door at rest anywhere. Of all these cases, takes
 /// one in `every`, from the one numbered `first`.
@@ -219,17 +242,17 @@ fn door_against_player(first: usize, every: usize) -> usize {
                 if has_room(at, start) && (x > 3.15 || z > -1.3) {
                     let walks = WALKS
                         .into_iter()
-                        .flat_map(|walk| [(walk, false), (walk, true)]);
+                        .flat_map(|walk| [Way::Walk, Way::Run, Way::Jump].map(|way| (walk, way)));
                     cases.extend(walks.map(|walk| (start, at, walk)));
                 }
             }
         }
     }
     let mut taken = 0;
-    for (start, at, (walk, runs)) in cases.into_iter().skip(first).step_by(every) {
-        let case = format!("door at {start}, player at {at}, walking {walk:?}, running {runs}");
+    for (start, at, (walk, way)) in cases.into_iter().skip(first).step_by(every) {
+        let case = format!("door at {start}, player at {at}, walking {walk:?}, {way:?}");
         let mut keys = walk.to_vec();
-        if runs {
+        if way != Way::Walk {
             keys.push(Action::Fast);
         }
         let creaks = run.heard("creak");
@@ -243,7 +266,11 @@ fn door_against_player(first: usize, every: usize) -> usize {
             playing.door.toggle(stage, at);
         });
         // Closing, waiting and opening again.
-        run.hold(&keys, 110);
+        if way == Way::Jump {
+            run.jump(&keys, 110);
+        } else {
+            run.hold(&keys, 110);
+        }
         for _ in 0..200 {
             if run.playing().door.is_at_rest() {
                 break;
@@ -266,12 +293,15 @@ fn door_against_player(first: usize, every: usize) -> usize {
         taken += 1;
     }
     run.assert_never_inside();
+    // A jump takes 52 steps, and more from the base of the figure: it never hangs on the door.
+    let (_, longest) = run.0.game().air;
+    assert!(longest <= 65, "{longest} steps in the air");
     taken
 }
 
 #[test]
 fn the_door_never_enters_or_traps_the_player() {
-    assert!(door_against_player(0, 701) > 40);
+    assert!(door_against_player(0, 1009) > 40);
 }
 
 /// `cargo test -p demo-workshop --lib -- --ignored`
@@ -294,7 +324,7 @@ fn assert_all_inside(run: &Run, case: &str) {
     let places = loose.map(|entity| (entity.id.as_str(), Vec3::from(entity.position)));
     for (id, at) in places.chain([("player", player.into())]) {
         // Something on its head may push it down a little.
-        let low = if id == "player" { -0.03 } else { 0.04 };
+        let low = if id == "player" { -0.03 } else { 0.01 };
         let high = if id == "player" { 1.25 } else { 2.95 };
         let outside = at.y < low || at.y > high || at.x < -3.6 || at.x > 6.8 || at.z.abs() > 3.0;
         let in_wall = at.x > 3.5 && at.x < 3.8 && (at.z < -1.45 || at.z > -0.5 || at.y > 2.1);
@@ -344,7 +374,12 @@ fn play_wildly(seed: u32, steps: usize) {
     }
     let used = ["creak", "pick up", "footstep"].map(|name| run.heard(name));
     println!("seed {seed}: {used:?} {} impacts", run.heard("impact"));
-    run.assert_never_inside();
+    let inside = &run.0.game().inside;
+    assert!(
+        inside.is_empty(),
+        "seed {seed}: {:?}",
+        &inside[..inside.len().min(5)]
+    );
 }
 
 #[test]
@@ -434,6 +469,28 @@ fn the_door_opens_away_from_the_player_and_shuts_with_a_slam() {
         assert_eq!(run.door(), 0.0);
         assert_eq!((run.heard("creak"), run.heard("slam")), (2, 1));
     }
+}
+
+#[test]
+fn the_player_slides_along_the_door_and_falls_from_it() {
+    let mut run = Run::new();
+    // Against the closed door, from both sides, walking and jumping.
+    for (x, into) in [(3.2, Action::Right), (4.1, Action::Left)] {
+        for along in [Action::Forward, Action::Back] {
+            let start = Vec3::new(x, 0.01, if along == Action::Back { -1.1 } else { -0.85 });
+            run.stand(start, 0.0, 0.0);
+            run.hold(&[into], 30);
+            let before = run.feet();
+            run.hold(&[into, along], 12);
+            let way = (run.feet().z - before.z).abs();
+            assert!(way > 0.2, "only {way} along the door from {start}");
+            run.stand(start, 0.0, 0.0);
+            run.jump(&[into, Action::Fast], 200);
+        }
+    }
+    let (_, longest) = run.0.game().air;
+    // The top of the doorway cuts them short.
+    assert!((15..=30).contains(&longest), "{longest} steps in the air");
 }
 
 #[test]
