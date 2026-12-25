@@ -15,6 +15,7 @@ mod input;
 mod model;
 mod physics;
 mod profile;
+mod project;
 pub mod scene;
 mod script;
 mod window;

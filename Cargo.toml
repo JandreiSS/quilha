@@ -17,6 +17,7 @@ quilha-engine = { path = "crates/quilha-engine" }
 demo-basic = { path = "demos/basic" }
 demo-model = { path = "demos/model" }
 demo-workshop = { path = "demos/workshop" }
+demo-catalog = { path = "demos/catalog" }
 
 ab_glyph = "0.2.33"
 base64 = "0.22"
@@ -25,6 +26,9 @@ bevy_reflect = { version = "0.20", default-features = false, features = ["std", 
 ron = "0.12"
 serde = { version = "1", features = ["derive"] }
 bytemuck = { version = "1", features = ["derive"] }
+egui = { version = "0.38.1", default-features = false }
+egui-wgpu = { version = "0.38.1", default-features = false }
+egui-winit = { version = "0.38.1", default-features = false, features = ["clipboard"] }
 clap = { version = "4", features = ["derive"] }
 glam = { version = "0.34", features = ["bytemuck"] }
 # Only for its embedded copy of Ubuntu Light, see crates/quilha-render/licenses.
@@ -35,8 +39,11 @@ kira = { version = "0.12.6", default-features = false, features = ["cpal"] }
 percent-encoding = "2"
 pollster = "0.4"
 rapier3d = "0.36.1"
+rmcp = { version = "3.17", default-features = false, features = ["macros", "server", "transport-io"] }
+schemars = "1"
 serde_json = "1"
 thiserror = "2"
+tokio = { version = "1", features = ["rt", "sync"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # egui-wgpu 0.38 requires wgpu 30 and winit 0.30: do not move to 31 / 0.31 yet.

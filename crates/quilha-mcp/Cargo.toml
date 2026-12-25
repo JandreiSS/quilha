@@ -1,0 +1,24 @@
+[package]
+name = "quilha-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+demo-catalog.workspace = true
+quilha-core.workspace = true
+quilha-engine.workspace = true
+base64.workspace = true
+clap.workspace = true
+image.workspace = true
+rmcp.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
