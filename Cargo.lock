@@ -2871,6 +2871,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "demo-basic",
+ "demo-catalog",
  "demo-model",
  "demo-workshop",
  "quilha-core",
