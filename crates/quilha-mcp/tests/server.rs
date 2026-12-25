@@ -325,7 +325,7 @@ fn closing_stdin_ends_the_program_even_in_the_middle_of_something() {
 #[test]
 fn a_room_made_with_the_tools_is_the_reference_byte_by_byte() {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
-    let commands = fs::read_to_string(data.join("room-proof.json")).unwrap();
+    let commands = fs::read_to_string(data.join("proof-room.json")).unwrap();
     let commands: Value = serde_json::from_str(&commands).unwrap();
     let folder = Folder::new("room");
     fs::create_dir(folder.file("assets")).unwrap();
@@ -333,17 +333,17 @@ fn a_room_made_with_the_tools_is_the_reference_byte_by_byte() {
     fs::copy(boat, folder.file("assets/boat.glb")).unwrap();
 
     let mut client = Client::open(&folder.0, "info");
-    client.done("new_scene", json!({"path": "scenes/room-proof.ron"}));
+    client.done("new_scene", json!({"path": "scenes/proof-room.ron"}));
     let files = client.done("list_files", json!({}));
     assert_eq!(files["files"][0]["model_path"], "../assets/boat.glb");
     client.done("apply", json!({"commands": commands}));
     let checked = client.done("check", json!({}));
     assert_eq!(checked["ok"], true, "{checked}");
     let saved = client.done("save_scene", json!({}));
-    assert_eq!(saved["path"], "scenes/room-proof.ron");
+    assert_eq!(saved["path"], "scenes/proof-room.ron");
 
-    let made = fs::read_to_string(folder.file("scenes/room-proof.ron")).unwrap();
-    let reference = data.join("room-proof.ron");
+    let made = fs::read_to_string(folder.file("scenes/proof-room.ron")).unwrap();
+    let reference = data.join("../../../../demos/model/scenes/proof-room.ron");
     if std::env::var("QUILHA_UPDATE_GOLDEN").is_ok() {
         fs::write(&reference, &made).unwrap();
     }

@@ -402,6 +402,21 @@
             ],
         ),
         (
+            id: "light-volume",
+            name: "Light volume",
+            parent: "room",
+            components: [
+                Transform(
+                    position: (0.0, 1.5, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (6.0, 3.0, 5.0),
+                ),
+                LightVolume(
+                    spacing: 1.0,
+                ),
+            ],
+        ),
+        (
             id: "table",
             name: "Table",
             components: [
