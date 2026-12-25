@@ -827,7 +827,7 @@ fn is_light(path: &Path) -> bool {
 
 fn light_note(status: LightStatus) -> Option<String> {
     let cause = match status {
-        LightStatus::NotUsed | LightStatus::Current => return None,
+        LightStatus::NotUsed | LightStatus::Current | LightStatus::Unknown => return None,
         LightStatus::Missing => {
             "The light of this scene is not baked, so its rooms are lit by the sky, through the \
              walls."
