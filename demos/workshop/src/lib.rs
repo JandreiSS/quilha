@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use quilha_engine::ecs::entity::Entity;
 use quilha_engine::glam::{Vec2, Vec3, Vec4};
 use quilha_engine::render::{Overlay, OverlayItem, Place};
-use quilha_engine::scene::{Animation, Document, Transform};
+use quilha_engine::scene::{Animation, BallCollider, Document, Transform};
 use quilha_engine::{
     Action, EngineError, Eye, Game, GameApp, Input, Play, Sound, Stage, Voice, WalkerState,
 };
@@ -62,6 +62,7 @@ struct Playing {
     player: Entity,
     figure: Entity,
     figure_area: Entity,
+    metal: [Entity; 3],
     door: Door,
     carry: Carry,
     menu: Menu,
@@ -80,6 +81,8 @@ struct Sounds {
     creak: Sound,
     slam: Sound,
     impact: Sound,
+    bounce: Sound,
+    clank: Sound,
     pick_up: Sound,
     put_down: Sound,
     click: Sound,
@@ -122,6 +125,8 @@ impl Game for Workshop {
             creak: stage.audio.add("creak", sounds::creak()),
             slam: stage.audio.add("slam", sounds::slam()),
             impact: stage.audio.add("impact", sounds::impact()),
+            bounce: stage.audio.add("bounce", sounds::bounce()),
+            clank: stage.audio.add("clank", sounds::clank()),
             pick_up: stage.audio.add("pick up", sounds::pick_up()),
             put_down: stage.audio.add("put down", sounds::put_down()),
             click: stage.audio.add("click", sounds::click()),
@@ -143,6 +148,11 @@ impl Game for Workshop {
             player: stage.entity("player")?,
             figure: stage.entity("figure")?,
             figure_area: stage.entity("figure-area")?,
+            metal: [
+                stage.entity("can-1")?,
+                stage.entity("can-2")?,
+                stage.entity("toolbox")?,
+            ],
             door: Door::new(stage)?,
             carry: Carry::default(),
             menu: Menu::new(stage.audio.volume()),
@@ -328,8 +338,16 @@ impl Playing {
             self.hits.insert(hit.entity, (now, speed));
             if hit.speed > hardest * 2.0 {
                 let mass = stage.physics.mass(hit.entity).unwrap_or(1.0);
-                let play = sounds::impact_play(hit.point, hit.speed, mass);
-                stage.audio.play(self.sounds.impact, play);
+                // With the kilograms of what each was made for.
+                let (sound, usual) = if stage.world.get::<BallCollider>(hit.entity).is_some() {
+                    (self.sounds.bounce, 1.0)
+                } else if self.metal.contains(&hit.entity) {
+                    (self.sounds.clank, 1.0)
+                } else {
+                    (self.sounds.impact, 12.0)
+                };
+                let play = sounds::impact_play(hit.point, hit.speed, mass / usual);
+                stage.audio.play(sound, play);
             }
         }
     }

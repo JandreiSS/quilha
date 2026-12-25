@@ -2,7 +2,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
+use std::rc::Rc;
 
+use quilha_engine::glam::Quat;
 use quilha_engine::scene::{Command, ComponentKind};
 use quilha_engine::{App, InputScript, Report, simulate};
 
@@ -719,6 +721,73 @@ fn nothing_is_thrown_fast() {
             assert!(linear.distance(way * kept) < 1e-4, "{linear}");
         });
     }
+}
+
+/// How high it comes back after falling 1.5 m, and what is heard.
+fn drop(id: &'static str) -> (f32, [usize; 3]) {
+    let mut run = Run::new();
+    let floor = 0.225;
+    run.put(id, Vec3::new(1.5, 1.5 + floor, 1.0), 0.0);
+    let (mut lowest, mut back) = (f32::MAX, 0.0_f32);
+    for _ in 0..SECOND * 2 {
+        run.wait(1);
+        let height = run.place(id).y;
+        // Not when it only sinks a little more the next time.
+        if height < lowest - 0.02 {
+            (lowest, back) = (height, 0.0);
+        }
+        back = back.max(height - lowest);
+    }
+    (
+        back,
+        ["bounce", "clank", "impact"].map(|name| run.heard(name)),
+    )
+}
+
+#[test]
+fn a_ball_bounces_and_a_crate_does_not() {
+    let (ball, [bounces, _, _]) = drop("ball");
+    assert!((0.6..1.1).contains(&ball), "{ball}");
+    assert!(bounces >= 2, "{bounces}");
+    let (can, [_, clanks, _]) = drop("can-2");
+    assert!(can < ball / 2.0 && clanks >= 1, "{can}, {clanks}");
+    let (crate_, [_, _, knocks]) = drop("crate-4");
+    assert!(crate_ < 0.05 && knocks >= 1, "{crate_}, {knocks}");
+}
+
+#[test]
+fn light_things_fly_farther_and_follow_the_hands_sooner() {
+    let throw = |id: &'static str| {
+        let mut run = Run::new();
+        run.stand_with(id, Vec3::new(1.8, 0.01, 1.0), 0.0, 0.0);
+        let speed = Rc::new(Cell::new(0.0));
+        let kept = Rc::clone(&speed);
+        run.change(move |playing, stage| {
+            let entity = playing.carry.held().unwrap();
+            stage
+                .physics
+                .set_velocity(entity, Vec3::NEG_Z * 20.0, Vec3::ZERO);
+            playing.carry.let_go(stage);
+            kept.set(stage.physics.velocity(entity).unwrap()[0].length());
+        });
+        speed.get()
+    };
+    assert!((throw("ball") - 7.0).abs() < 1e-3);
+    assert!((throw("crate-4") - 3.0).abs() < 1e-3);
+
+    let behind = |id: &'static str| {
+        let mut run = Run::new();
+        let at = Vec3::new(1.8, 0.01, 1.0);
+        run.stand_with(id, at, 0.0, 0.0);
+        run.wait(60);
+        run.stand(at, 30.0, 0.0);
+        run.wait(8);
+        let eye = at + Vec3::Y * 1.65;
+        let way = Quat::from_rotation_y(30_f32.to_radians()) * Vec3::NEG_Z;
+        run.place(id).distance(eye + way * 1.3)
+    };
+    let (ball, crate_) = (behind("ball"), behind("crate-4"));
+    assert!(ball * 1.5 < crate_, "{ball}, {crate_}");
 }
 
 #[test]

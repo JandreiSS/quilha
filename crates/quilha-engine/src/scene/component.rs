@@ -346,6 +346,10 @@ pub struct BoxCollider {
     /// 0 is ice; larger values slide less.
     #[reflect(@0.0..=2.0_f32)]
     pub friction: f32,
+    /// Part of the speed kept after a hit: 0 stays down and 1 comes back as high.
+    /// Of two things that touch, the one that bounces more counts.
+    #[reflect(@0.0..=1.0_f32)]
+    pub bounce: f32,
     /// Kilograms. Only counts in a moving body.
     #[reflect(@0.01..=10000.0_f32)]
     pub mass: f32,
@@ -359,6 +363,7 @@ impl Default for BoxCollider {
             size: [1.0; 3],
             offset: [0.0; 3],
             friction: 0.6,
+            bounce: 0.0,
             mass: 10.0,
             sensor: false,
         }
@@ -378,6 +383,13 @@ pub struct BallCollider {
     /// 0 is ice; larger values slide less.
     #[reflect(@0.0..=2.0_f32)]
     pub friction: f32,
+    /// Part of the speed kept after a hit: 0 stays down and 1 comes back as high.
+    /// Of two things that touch, the one that bounces more counts.
+    #[reflect(@0.0..=1.0_f32)]
+    pub bounce: f32,
+    /// How soon it stops rolling: 0 never does.
+    #[reflect(@0.0..=20.0_f32)]
+    pub rolling: f32,
     /// Kilograms. Only counts in a moving body.
     #[reflect(@0.01..=10000.0_f32)]
     pub mass: f32,
@@ -391,6 +403,7 @@ impl Default for BallCollider {
             size: _,
             offset,
             friction,
+            bounce,
             mass,
             sensor,
         } = BoxCollider::default();
@@ -398,6 +411,8 @@ impl Default for BallCollider {
             radius: 0.5,
             offset,
             friction,
+            bounce,
+            rolling: 0.3,
             mass,
             sensor,
         }
@@ -413,12 +428,17 @@ pub struct MeshCollider {
     /// 0 is ice; larger values slide less.
     #[reflect(@0.0..=2.0_f32)]
     pub friction: f32,
+    /// Part of the speed kept after a hit: 0 stays down and 1 comes back as high.
+    /// Of two things that touch, the one that bounces more counts.
+    #[reflect(@0.0..=1.0_f32)]
+    pub bounce: f32,
 }
 
 impl Default for MeshCollider {
     fn default() -> Self {
         Self {
             friction: BoxCollider::default().friction,
+            bounce: BoxCollider::default().bounce,
         }
     }
 }

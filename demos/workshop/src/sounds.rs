@@ -142,10 +142,53 @@ pub fn impact() -> SoundData {
     one_shot(samples, 0.8)
 }
 
-/// How to play [`impact`] for something of `mass` kg hitting at `speed` m/s:
-/// louder when faster or heavier, lower when heavier.
-pub fn impact_play(at: Vec3, speed: f32, mass: f32) -> Play {
-    let weight = mass.max(0.1) / 12.0;
+/// A rubber ball hitting something: low and short.
+pub fn bounce() -> SoundData {
+    let mut noise = Noise::new(0xba11);
+    let mut samples = silence(0.3);
+    let body = [(96.0, 0.06, 1.0), (171.0, 0.04, 0.6), (318.0, 0.018, 0.3)];
+    strike(&mut samples, 0.0, &body, 1.0);
+    burst(
+        &mut samples,
+        &mut noise,
+        0.0,
+        0.007,
+        Band::Low,
+        1_100.0,
+        0.7,
+        0.8,
+    );
+    one_shot(samples, 0.8)
+}
+
+/// A can hitting something: thin metal that rings for a moment.
+pub fn clank() -> SoundData {
+    let mut noise = Noise::new(0xca27);
+    let mut samples = silence(0.4);
+    let body = [
+        (740.0, 0.05, 0.7),
+        (1_310.0, 0.07, 1.0),
+        (2_170.0, 0.05, 0.6),
+        (3_480.0, 0.03, 0.35),
+    ];
+    strike(&mut samples, 0.0, &body, 1.0);
+    burst(
+        &mut samples,
+        &mut noise,
+        0.0,
+        0.004,
+        Band::Low,
+        5_000.0,
+        0.7,
+        1.0,
+    );
+    one_shot(samples, 0.7)
+}
+
+/// How to play a hit at `speed` m/s of something that weighs `weight` times what
+/// its sound was made for: louder when faster or heavier, lower when heavier.
+pub fn impact_play(at: Vec3, speed: f32, weight: f32) -> Play {
+    let weight = weight.max(0.01);
     Play {
         at: Some(at),
         volume: (speed / 4.0 * weight.sqrt()).clamp(0.0, 1.0),
@@ -392,11 +435,13 @@ mod tests {
 
     type Named = (&'static str, fn() -> SoundData);
 
-    const ONE_SHOTS: [Named; 7] = [
+    const ONE_SHOTS: [Named; 9] = [
         ("footstep", || footstep(0)),
         ("creak", creak),
         ("slam", slam),
         ("impact", impact),
+        ("bounce", bounce),
+        ("clank", clank),
         ("pick_up", pick_up),
         ("put_down", put_down),
         ("click", click),
@@ -456,9 +501,9 @@ mod tests {
 
     #[test]
     fn a_harder_hit_is_louder_and_a_heavier_one_lower() {
-        let soft = impact_play(Vec3::X, 1.0, 12.0);
-        let hard = impact_play(Vec3::X, 3.0, 12.0);
-        let light = impact_play(Vec3::X, 1.0, 1.0);
+        let soft = impact_play(Vec3::X, 1.0, 1.0);
+        let hard = impact_play(Vec3::X, 3.0, 1.0);
+        let light = impact_play(Vec3::X, 1.0, 0.1);
         assert!(hard.volume > soft.volume);
         assert!(soft.volume > light.volume);
         assert!(light.speed > soft.speed);

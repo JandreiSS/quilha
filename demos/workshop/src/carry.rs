@@ -11,7 +11,7 @@ use crate::{DT, SECOND};
 const HEAVIEST: f32 = 15.0;
 /// Meters from the eyes to its center.
 const DISTANCE: f32 = 1.3;
-/// Part of the way to its place, per second.
+/// Part of the way to its place, per second, for what weighs nothing.
 const PULL: f32 = 12.0;
 /// Meters per second, besides those of who carries it.
 const FASTEST: f32 = 6.0;
@@ -25,8 +25,14 @@ const STRENGTH: f32 = 1.5;
 /// it, or it would follow from the other side of a wall.
 const TOO_FAR: f32 = 0.9;
 const SLIP: u32 = SECOND / 3;
-/// Meters per second it keeps when let go.
-const FASTEST_THROW: f32 = 3.0;
+/// Kilograms up to which the weight is not felt.
+const EASY: f32 = 3.0;
+/// Of the pull, for the heaviest things.
+const WEAKEST: f32 = 0.5;
+/// Kilograms times meters per second it keeps when let go, and the most meters
+/// per second: light things fly farther.
+const THROW: f32 = 36.0;
+const FASTEST_THROW: f32 = 7.0;
 
 #[derive(Default)]
 pub struct Carry {
@@ -69,7 +75,8 @@ impl Carry {
             return;
         };
         if let Some([linear, angular]) = stage.physics.velocity(entity) {
-            let linear = linear.clamp_length_max(FASTEST_THROW);
+            let mass = stage.physics.mass(entity).unwrap_or(HEAVIEST);
+            let linear = linear.clamp_length_max((THROW / mass).min(FASTEST_THROW));
             stage.physics.set_velocity(entity, linear, angular);
         }
         stage.physics.set_carried(entity, false);
@@ -98,9 +105,12 @@ impl Carry {
             return true;
         }
 
+        // Heavy things take longer to follow the hands.
+        let mass = stage.physics.mass(entity).unwrap_or(HEAVIEST);
+        let pull = PULL * (EASY / mass).sqrt().clamp(WEAKEST, 1.0);
         let walking = stage.world.get::<WalkerState>(walker);
         let walking = walking.map_or(Vec3::ZERO, |state| state.velocity.with_y(0.0));
-        let wanted = walking + (way * PULL).clamp_length_max(FASTEST);
+        let wanted = walking + (way * pull).clamp_length_max(FASTEST);
         // Held up against gravity too, which acts after this.
         let change = (wanted - linear).clamp_length_max(STRENGTH) + Vec3::Y * GRAVITY * DT;
 
@@ -108,7 +118,7 @@ impl Carry {
         if left.w < 0.0 {
             left = -left;
         }
-        let spin = (left.to_scaled_axis() * PULL).clamp_length_max(FASTEST_TURN);
+        let spin = (left.to_scaled_axis() * pull).clamp_length_max(FASTEST_TURN);
         stage.physics.set_velocity(entity, linear + change, spin);
         false
     }

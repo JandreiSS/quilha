@@ -131,7 +131,7 @@ enum Kind {
 enum Form {
     Box(BoxCollider),
     Ball(BallCollider),
-    Mesh { friction: f32, path: String },
+    Mesh { form: MeshCollider, path: String },
     Walker { height: f32, radius: f32 },
 }
 
@@ -733,6 +733,12 @@ impl Physics {
             return;
         };
         let groups = body.map_or(groups(WORLD, WORLD | WALKER), body_groups);
+        if let Form::Ball(ball) = &form
+            && !ball.sensor
+            && let Some(body) = parent.and_then(|body| self.rapier.bodies.get_mut(body))
+        {
+            body.set_angular_damping(ball.rolling);
+        }
         let handle = match build(&form, place, models) {
             Ok(builder) => {
                 let builder = builder
@@ -1027,7 +1033,7 @@ fn form(world: &World, entity: Entity, kind: Kind) -> Option<Form> {
         Kind::Box => Form::Box(world.get::<BoxCollider>(entity)?.clone()),
         Kind::Ball => Form::Ball(world.get::<BallCollider>(entity)?.clone()),
         Kind::Mesh => Form::Mesh {
-            friction: world.get::<MeshCollider>(entity)?.friction,
+            form: world.get::<MeshCollider>(entity)?.clone(),
             path: model_path(world, entity).to_owned(),
         },
         Kind::Walker => {
@@ -1042,9 +1048,8 @@ fn is_current(form: &Form, world: &World, entity: Entity) -> bool {
     match form {
         Form::Box(form) => world.get::<BoxCollider>(entity) == Some(form),
         Form::Ball(form) => world.get::<BallCollider>(entity) == Some(form),
-        Form::Mesh { friction, path } => {
-            let mesh = world.get::<MeshCollider>(entity);
-            mesh.is_some_and(|mesh| mesh.friction == *friction) && model_path(world, entity) == path
+        Form::Mesh { form, path } => {
+            world.get::<MeshCollider>(entity) == Some(form) && model_path(world, entity) == path
         }
         Form::Walker { height, radius } => world
             .get::<Walker>(entity)
@@ -1069,6 +1074,8 @@ fn build(form: &Form, place: Mat4, models: &ModelFiles) -> Result<ColliderBuilde
             ColliderBuilder::cuboid(size(half.x), size(half.y), size(half.z))
                 .position(at(form.offset))
                 .friction(form.friction)
+                .restitution(form.bounce)
+                .restitution_combine_rule(CoefficientCombineRule::Max)
                 .mass(weight(form.mass, form.sensor))
                 .sensor(form.sensor)
         }
@@ -1077,10 +1084,12 @@ fn build(form: &Form, place: Mat4, models: &ModelFiles) -> Result<ColliderBuilde
             ColliderBuilder::ball(size(form.radius * largest))
                 .position(at(form.offset))
                 .friction(form.friction)
+                .restitution(form.bounce)
+                .restitution_combine_rule(CoefficientCombineRule::Max)
                 .mass(weight(form.mass, form.sensor))
                 .sensor(form.sensor)
         }
-        Form::Mesh { friction, path } => {
+        Form::Mesh { form, path } => {
             let model = models.get(path).ok_or_else(|| {
                 format!("the model {path:?} was not loaded. Put it in the scene from the start")
             })?;
@@ -1089,7 +1098,9 @@ fn build(form: &Form, place: Mat4, models: &ModelFiles) -> Result<ColliderBuilde
                 .map_err(|error| {
                     format!("the triangles of {path:?} cannot be used: {error}. Export it again")
                 })?
-                .friction(*friction)
+                .friction(form.friction)
+                .restitution(form.bounce)
+                .restitution_combine_rule(CoefficientCombineRule::Max)
         }
         Form::Walker { height, radius } => {
             let radius = size(*radius);
@@ -1714,6 +1725,38 @@ mod tests {
             // Not through them.
             let moved = go(0.05, 0.0);
             assert!(moved.x < 0.002, "{x}: {moved}");
+        }
+    }
+
+    #[test]
+    fn what_bounces_comes_back_and_a_rolling_ball_stops() {
+        let ball = |rest: &str| {
+            format!(
+                r#"{FLOOR}(id: "ball", components: [Transform(position: (0.0, 2.5, 0.0)),
+                    Body(Dynamic), BallCollider({rest})]),"#
+            )
+        };
+        for (bounce, back) in [(0.0, 0.0), (0.5, 0.5), (0.8, 1.28)] {
+            let mut stage = Stage::new(&ball(&format!("bounce: {bounce:?}")));
+            // It falls 2 m in 38 steps.
+            stage.step(40);
+            let mut highest = 0.0_f32;
+            for _ in 0..60 {
+                stage.step(1);
+                highest = highest.max(stage.position("ball").y - 0.5);
+            }
+            assert!((highest - back).abs() < 0.15, "{bounce}: {highest}");
+        }
+
+        for (rolling, stops) in [(0.0, false), (2.0, true)] {
+            let mut stage = Stage::new(&ball(&format!("rolling: {rolling:?}")));
+            stage.step(120);
+            let id = stage.ids["ball"];
+            let (way, spin) = (Vec3::X, Vec3::NEG_Z * 2.0);
+            stage.physics.set_velocity(id, way, spin);
+            stage.step(480);
+            let speed = stage.physics.velocity(id).unwrap()[0].length();
+            assert_eq!(speed < 0.05, stops, "{rolling}: {speed}");
         }
     }
 
