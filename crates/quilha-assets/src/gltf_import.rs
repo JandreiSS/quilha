@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use glam::Mat4;
 use gltf::json::Root;
@@ -15,7 +15,7 @@ use crate::error::{Fail, malformed, unsupported};
 use crate::material::{Materials, default_material};
 use crate::mesh::Loader;
 use crate::skin::{Skeleton, has_joints, joint_count, worlds};
-use crate::source::Resolver;
+use crate::source::{Resolver, external_file};
 use crate::{Bounds, Instance, Model, animation, bounds, corners, scene};
 
 const MAX_INSTANCES: usize = 1 << 20;
@@ -178,6 +178,22 @@ pub(crate) fn import(bytes: &[u8], base: Option<&Path>) -> Result<Model, Fail> {
         tracing::warn!("alphaMode BLEND is not supported yet; those materials are drawn opaque");
     }
     Ok(model)
+}
+
+/// The files of the buffers and images, used or not, read as [`import`] does.
+pub(crate) fn external_files(bytes: &[u8], base: &Path) -> Result<Vec<PathBuf>, Fail> {
+    let (json, _) = container(bytes)?;
+    let (json, _) = prepare(json)?;
+    let root = Root::from_slice(&json).map_err(bad_json)?;
+    let buffers = root
+        .buffers
+        .iter()
+        .filter_map(|buffer| buffer.uri.as_deref());
+    let images = root.images.iter().filter_map(|image| image.uri.as_deref());
+    buffers
+        .chain(images)
+        .filter_map(|uri| external_file(base, uri).transpose())
+        .collect()
 }
 
 fn bad_json(error: impl std::fmt::Display) -> Fail {

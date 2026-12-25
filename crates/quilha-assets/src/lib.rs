@@ -15,7 +15,7 @@ mod scene;
 mod skin;
 mod source;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub use animation::{Channel, Clip, Values};
 pub use error::AssetError;
@@ -35,6 +35,20 @@ pub fn load_gltf(path: &Path) -> Result<Model, AssetError> {
     })?;
     let base = path.parent().unwrap_or(Path::new(""));
     gltf_import::import(&bytes, Some(base)).map_err(|fail| fail.in_file(name))
+}
+
+/// The files that loading `model` can open besides itself, without opening any:
+/// each is the folder of `model` joined with a relative path, which may still
+/// climb out of it with `..`. A file that does not exist is listed too.
+pub fn referenced_files(model: &Path) -> Result<Vec<PathBuf>, AssetError> {
+    let name = model.display().to_string();
+    let bytes = source::read_file(model, source::MAX_BYTES).map_err(|cause| AssetError::Read {
+        file: name.clone(),
+        path: name.clone(),
+        cause,
+    })?;
+    let base = model.parent().unwrap_or(Path::new(""));
+    gltf_import::external_files(&bytes, base).map_err(|fail| fail.in_file(name))
 }
 
 /// Parses a glTF already in memory. `base` is the folder of its external files.
