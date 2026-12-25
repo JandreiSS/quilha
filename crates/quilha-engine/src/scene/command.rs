@@ -31,12 +31,27 @@ pub enum Command {
         entity: String,
         name: String,
     },
+    /// Copies an entity and everything below it, right after the original.
+    Duplicate {
+        entity: String,
+        /// Of the copy. Made from its name when omitted, as are the ids of
+        /// what is below it. A taken id is an error.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        /// Of the copy. The original name when omitted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     /// Moves an entity, keeping its local transform. Without `parent` it
     /// becomes a root.
     Reparent {
         entity: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent: Option<String>,
+        /// Changes the local transform so that it stays where it is in the
+        /// world.
+        #[serde(default)]
+        keep_place: bool,
     },
     /// Adds or replaces a whole component: omitted fields take their defaults,
     /// not the previous values.
@@ -58,6 +73,10 @@ pub enum Command {
     Save {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<PathBuf>,
+        /// Replaces a file that this document did not load, or that changed
+        /// since.
+        #[serde(default)]
+        overwrite: bool,
     },
     Undo,
     Redo,
@@ -69,6 +88,7 @@ impl Command {
             Self::Create { .. } => "Create",
             Self::Delete { .. } => "Delete",
             Self::Rename { .. } => "Rename",
+            Self::Duplicate { .. } => "Duplicate",
             Self::Reparent { .. } => "Reparent",
             Self::SetComponent { .. } => "SetComponent",
             Self::RemoveComponent { .. } => "RemoveComponent",
@@ -138,6 +158,7 @@ fn wrong_form(name: &str, rest: &str) -> Option<&'static str> {
         "Create" => r#"Create(name: "Lamp")"#,
         "Delete" => r#"Delete(entity: "lamp")"#,
         "Rename" => r#"Rename(entity: "lamp", name: "Lamp")"#,
+        "Duplicate" => r#"Duplicate(entity: "lamp")"#,
         "Reparent" => r#"Reparent(entity: "bulb", parent: "lamp")"#,
         "SetComponent" => r#"SetComponent(entity: "lamp", component: Shape(Cube))"#,
         "RemoveComponent" => r#"RemoveComponent(entity: "lamp", component: Shape)"#,
@@ -183,9 +204,15 @@ mod tests {
                 entity: entity(),
                 name: "B".to_owned(),
             },
+            Command::Duplicate {
+                entity: entity(),
+                id: Some("copy".to_owned()),
+                name: Some("Copy".to_owned()),
+            },
             Command::Reparent {
                 entity: entity(),
                 parent: None,
+                keep_place: true,
             },
             Command::SetComponent {
                 entity: entity(),
@@ -199,7 +226,10 @@ mod tests {
                 path: "a.ron".into(),
                 discard_changes: true,
             },
-            Command::Save { path: None },
+            Command::Save {
+                path: None,
+                overwrite: true,
+            },
             Command::Undo,
             Command::Redo,
         ];
@@ -213,7 +243,7 @@ mod tests {
 
     #[test]
     fn omitted_fields_are_optional() {
-        let text = "\u{feff}[\r\n    // A lamp.\r\n    Create(name: \"Lamp\"),\r\n    Load(path: \"a.ron\"),\r\n    Save(),\r\n]";
+        let text = "\u{feff}[\r\n    // A lamp.\r\n    Create(name: \"Lamp\"),\r\n    Load(path: \"a.ron\"),\r\n    Save(),\r\n    Duplicate(entity: \"a\"),\r\n    Reparent(entity: \"a\"),\r\n]";
         let commands = parse(text).unwrap();
         assert_eq!(
             commands[0],
@@ -224,7 +254,25 @@ mod tests {
                 components: Vec::new(),
             }
         );
-        assert_eq!(commands[2], Command::Save { path: None });
+        assert_eq!(
+            commands[2..],
+            [
+                Command::Save {
+                    path: None,
+                    overwrite: false,
+                },
+                Command::Duplicate {
+                    entity: "a".to_owned(),
+                    id: None,
+                    name: None,
+                },
+                Command::Reparent {
+                    entity: "a".to_owned(),
+                    parent: None,
+                    keep_place: false,
+                },
+            ]
+        );
     }
 
     #[test]
@@ -285,6 +333,7 @@ mod tests {
         // The suggested forms are themselves accepted.
         for name in ["Create", "Delete", "Rename", "Reparent", "SetComponent"]
             .into_iter()
+            .chain(["Duplicate"])
             .chain(["RemoveComponent", "Load", "Save", "Undo", "Redo"])
         {
             let form = wrong_form(name, if name.ends_with("do") { "()" } else { "" });

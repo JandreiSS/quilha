@@ -2,10 +2,12 @@
 
 use std::ops::RangeInclusive;
 
-use bevy_reflect::{NamedField, PartialReflect, ReflectRef, TypeInfo};
+use bevy_reflect::enums::{DynamicEnum, DynamicVariant};
+use bevy_reflect::{NamedField, PartialReflect, ReflectMut, ReflectRef, TypeInfo};
 use serde::Serialize;
 
-use super::{ComponentData, ComponentKind};
+use super::component::Rgb;
+use super::{ComponentData, ComponentKind, Problem};
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct ComponentSchema {
@@ -28,6 +30,9 @@ pub struct FieldSchema {
     /// Inclusive, for each element of a `vec3`.
     pub min: Option<f32>,
     pub max: Option<f32>,
+    /// Whether a `vec3` is a color in linear RGB.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub color: bool,
     pub default: FieldValue,
 }
 
@@ -72,6 +77,91 @@ impl FieldValue {
     }
 }
 
+impl ComponentData {
+    /// The value of a field. `None` if there is no such field.
+    pub fn field(&self, name: &str) -> Option<FieldValue> {
+        match self.as_reflect().reflect_ref() {
+            ReflectRef::Struct(values) => values.field(name).and_then(FieldValue::read),
+            _ => None,
+        }
+    }
+
+    /// Does not check limits: `Document` does.
+    pub fn set_field(&mut self, name: &str, value: FieldValue) -> Result<(), Problem> {
+        let kind = self.kind();
+        let TypeInfo::Struct(info) = kind.type_info() else {
+            return Err(Problem::NoFields { kind });
+        };
+        let unknown = || Problem::UnknownField {
+            owner: kind.name().to_owned(),
+            field: name.to_owned(),
+            known: info.field_names(),
+        };
+        let expected = self.field(name).ok_or_else(unknown)?.type_name();
+        let ReflectMut::Struct(fields) = self.as_reflect_mut().reflect_mut() else {
+            return Err(Problem::NoFields { kind });
+        };
+        let field = fields.field_mut(name).ok_or_else(unknown)?;
+        let written = match value {
+            FieldValue::Number(value) => write(field, value),
+            FieldValue::Bool(value) => write(field, value),
+            FieldValue::Vec3(value) => write(field, value),
+            FieldValue::Text(value) => write(field, value),
+        };
+        if written {
+            Ok(())
+        } else {
+            Err(Problem::WrongType {
+                kind,
+                field: name.to_owned(),
+                expected,
+            })
+        }
+    }
+
+    /// The chosen variant of a component that is a choice.
+    pub fn variant(&self) -> Option<&'static str> {
+        let (TypeInfo::Enum(info), ReflectRef::Enum(value)) =
+            (self.kind().type_info(), self.as_reflect().reflect_ref())
+        else {
+            return None;
+        };
+        info.variant_names()
+            .iter()
+            .copied()
+            .find(|&name| name == value.variant_name())
+    }
+
+    pub fn set_variant(&mut self, name: &str) -> Result<(), Problem> {
+        let kind = self.kind();
+        let TypeInfo::Enum(info) = kind.type_info() else {
+            return Err(Problem::NoVariants { kind });
+        };
+        let unknown = || Problem::UnknownValue {
+            owner: kind.name().to_owned(),
+            name: name.to_owned(),
+            known: info.variant_names(),
+        };
+        if !info.variant_names().contains(&name) {
+            return Err(unknown());
+        }
+        self.as_reflect_mut()
+            .try_apply(&DynamicEnum::new(name, DynamicVariant::Unit))
+            .map_err(|_| unknown())
+    }
+}
+
+/// Whether `field` holds a `T`, and so was written.
+fn write<T: 'static>(field: &mut dyn PartialReflect, value: T) -> bool {
+    match field.try_downcast_mut::<T>() {
+        Some(slot) => {
+            *slot = value;
+            true
+        }
+        None => false,
+    }
+}
+
 /// The limits declared on a field, the only place they are written.
 pub(crate) fn field_limits(field: &NamedField) -> Option<&RangeInclusive<f32>> {
     field.get_attribute::<RangeInclusive<f32>>()
@@ -101,7 +191,8 @@ pub fn schemas() -> Vec<ComponentSchema> {
         .collect()
 }
 
-fn schema(kind: ComponentKind) -> ComponentSchema {
+/// The schema of one component.
+pub fn schema(kind: ComponentKind) -> ComponentSchema {
     let data = kind.default_data();
     let fields = field_values(&data)
         .into_iter()
@@ -113,6 +204,7 @@ fn schema(kind: ComponentKind) -> ComponentSchema {
                 description: description(field.docs()),
                 min: limits.map(|range| *range.start()),
                 max: limits.map(|range| *range.end()),
+                color: field.get_attribute::<Rgb>().is_some(),
                 default,
             }
         })
@@ -203,6 +295,87 @@ mod tests {
                 assert!(!variant.description.is_empty(), "{kind}::{}", variant.name);
             }
         }
+    }
+
+    #[test]
+    fn every_field_and_variant_can_be_set_back() {
+        for &kind in ComponentKind::ALL {
+            let mut data = kind.default_data();
+            let schema = schema(kind);
+            for field in &schema.fields {
+                let value = data.field(field.name).unwrap();
+                assert_eq!(value, field.default);
+                data.set_field(field.name, value.clone()).unwrap();
+                assert_eq!(data.field(field.name), Some(value), "{kind}.{}", field.name);
+                // What is written is what is read.
+                let other = match &field.default {
+                    FieldValue::Number(value) => FieldValue::Number(value + 1.0),
+                    FieldValue::Bool(value) => FieldValue::Bool(!value),
+                    FieldValue::Vec3(value) => FieldValue::Vec3(value.map(|v| v + 1.0)),
+                    FieldValue::Text(value) => FieldValue::Text(format!("{value}x")),
+                };
+                data.set_field(field.name, other.clone()).unwrap();
+                assert_eq!(data.field(field.name), Some(other), "{kind}.{}", field.name);
+            }
+            for variant in schema.variants.iter().rev() {
+                data.set_variant(variant.name).unwrap();
+                assert_eq!(data.variant(), Some(variant.name), "{kind}");
+            }
+            assert_eq!(data.variant().is_some(), !schema.variants.is_empty());
+        }
+    }
+
+    #[test]
+    fn wrong_edits_say_what_is_wrong_and_change_nothing() {
+        let mut material = ComponentKind::Material.default_data();
+        let before = material.clone();
+        let number = || FieldValue::Number(1.0);
+        let error = material.set_field("rougness", number()).unwrap_err();
+        assert!(error.to_string().contains("Did you mean \"roughness\"?"));
+        let error = material.set_field("color", number()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Material.color is a vec3. Give a value of that type"
+        );
+        assert!(material.set_variant("Cube").is_err());
+        assert_eq!(material, before);
+        assert_eq!(material.field("nothing"), None);
+
+        let mut shape = ComponentKind::Shape.default_data();
+        assert!(shape.set_field("color", number()).is_err());
+        let error = shape.set_variant("Cubo").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            r#"unknown Shape "Cubo". Did you mean "Cube"?"#
+        );
+        assert_eq!(shape.variant(), Some("Cube"));
+    }
+
+    #[test]
+    fn colors_are_marked() {
+        let colors: Vec<String> = schemas()
+            .iter()
+            .flat_map(|c| {
+                let marked = c.fields.iter().filter(|f| f.color);
+                marked.map(|f| format!("{}.{}", c.name, f.name))
+            })
+            .collect();
+        assert_eq!(
+            colors,
+            [
+                "Sun.color",
+                "Sky.zenith",
+                "Sky.horizon",
+                "Sky.ground",
+                "Fog.color",
+                "PointLight.color",
+                "SpotLight.color",
+                "Material.color",
+                "Material.emissive",
+            ]
+        );
+        let json = serde_json::to_string(&component("Transform")).unwrap();
+        assert!(!json.contains("\"color\""), "{json}");
     }
 
     #[test]

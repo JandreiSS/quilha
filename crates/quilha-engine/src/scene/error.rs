@@ -192,6 +192,32 @@ pub enum Problem {
     NotRon,
     #[error("a file name cannot contain ':'. Choose a name without it")]
     ColonInName,
+    #[error(
+        "the file already exists and this document did not load it. Add overwrite: true to Save to replace it, or save to another path"
+    )]
+    FileExists,
+    #[error(
+        "the file changed on disk since it was loaded or saved. Load it again to take those changes, or add overwrite: true to Save to replace them"
+    )]
+    ChangedOnDisk,
+    #[error(
+        "the file is larger than {max} MiB, the most a scene may have. Check that it is a scene file"
+    )]
+    TooLarge { max: u64 },
+    #[error(
+        "keep_place cannot keep it where it is under that parent: an uneven scale above a rotation would skew it, and Transform has no skew. Make the scale of the parents uniform, or Reparent without keep_place"
+    )]
+    CannotKeepPlace,
+    #[error("{kind} is a choice, not a set of fields. Set its variant instead")]
+    NoFields { kind: ComponentKind },
+    #[error("{kind} has fields, not variants. Set one of its fields instead")]
+    NoVariants { kind: ComponentKind },
+    #[error("{kind}.{field} is a {expected}. Give a value of that type")]
+    WrongType {
+        kind: ComponentKind,
+        field: String,
+        expected: &'static str,
+    },
     #[error("Save is not the last command of the list. Move it to the end")]
     SaveNotLast,
     /// `action` is a verb, such as "read" or "write".

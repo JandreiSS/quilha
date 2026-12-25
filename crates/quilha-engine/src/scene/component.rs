@@ -10,6 +10,10 @@ use glam::{EulerRot, Mat4, Quat, Vec3};
 use quilha_render as render;
 use serde::{Deserialize, Serialize};
 
+/// Marks a field whose three numbers are a color, for the schema.
+#[derive(Reflect)]
+pub(crate) struct Rgb;
+
 /// Where the entity is, relative to its parent.
 #[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -88,7 +92,7 @@ pub struct Sun {
     /// possible to normalize it: not zero, tiny or huge.
     pub direction: [f32; 3],
     /// Light intensity in linear RGB.
-    #[reflect(@0.0..=1000.0_f32)]
+    #[reflect(@0.0..=1000.0_f32, @Rgb)]
     pub color: [f32; 3],
     /// Meters from the camera that have shadows; 0 turns them off.
     #[reflect(@0.0..=10000.0_f32)]
@@ -111,13 +115,13 @@ impl Default for Sun {
 #[serde(default, deny_unknown_fields)]
 pub struct Sky {
     /// Color straight up, in linear RGB.
-    #[reflect(@0.0..=1000.0_f32)]
+    #[reflect(@0.0..=1000.0_f32, @Rgb)]
     pub zenith: [f32; 3],
     /// Color at the horizon, in linear RGB.
-    #[reflect(@0.0..=1000.0_f32)]
+    #[reflect(@0.0..=1000.0_f32, @Rgb)]
     pub horizon: [f32; 3],
     /// Color straight down, in linear RGB.
-    #[reflect(@0.0..=1000.0_f32)]
+    #[reflect(@0.0..=1000.0_f32, @Rgb)]
     pub ground: [f32; 3],
 }
 
@@ -138,7 +142,7 @@ impl Default for Sky {
 #[serde(default, deny_unknown_fields)]
 pub struct Fog {
     /// Color of the air, in linear RGB.
-    #[reflect(@0.0..=1.0_f32)]
+    #[reflect(@0.0..=1.0_f32, @Rgb)]
     pub color: [f32; 3],
     /// Part of the light lost per meter.
     #[reflect(@0.0..=1.0_f32)]
@@ -166,7 +170,7 @@ impl Default for Fog {
 #[serde(default, deny_unknown_fields)]
 pub struct PointLight {
     /// Irradiance at one meter in linear RGB, in the same unit as `Sun.color`.
-    #[reflect(@0.0..=100000.0_f32)]
+    #[reflect(@0.0..=100000.0_f32, @Rgb)]
     pub color: [f32; 3],
     /// Meters at which the light has faded to nothing. `Transform.scale` does
     /// not change it.
@@ -193,7 +197,7 @@ impl Default for PointLight {
 #[serde(default, deny_unknown_fields)]
 pub struct SpotLight {
     /// Irradiance at one meter in linear RGB, in the same unit as `Sun.color`.
-    #[reflect(@0.0..=100000.0_f32)]
+    #[reflect(@0.0..=100000.0_f32, @Rgb)]
     pub color: [f32; 3],
     /// Meters at which the light has faded to nothing. `Transform.scale` does
     /// not change it.
@@ -288,7 +292,7 @@ pub struct Model {
 #[serde(default, deny_unknown_fields)]
 pub struct Material {
     /// Base color in linear RGB.
-    #[reflect(@0.0..=1.0_f32)]
+    #[reflect(@0.0..=1.0_f32, @Rgb)]
     pub color: [f32; 3],
     /// 0 is a mirror-like highlight, 1 is fully matte.
     #[reflect(@0.0..=1.0_f32)]
@@ -299,7 +303,7 @@ pub struct Material {
     /// Light the surface gives off by itself, in linear RGB. It only lights what
     /// is around through baked light, inside a `LightVolume`: elsewhere, add a
     /// `PointLight` for that.
-    #[reflect(@0.0..=1000.0_f32)]
+    #[reflect(@0.0..=1000.0_f32, @Rgb)]
     pub emissive: [f32; 3],
     /// Draws a one-meter grid in world space, useful as a ruler on floors.
     pub grid: bool,
@@ -585,7 +589,7 @@ macro_rules! components {
         impl ComponentKind {
             pub const ALL: &[Self] = &[$(Self::$name,)+];
 
-            pub(crate) fn name(self) -> &'static str {
+            pub fn name(self) -> &'static str {
                 match self {
                     $(Self::$name => stringify!($name),)+
                 }
@@ -597,7 +601,7 @@ macro_rules! components {
                 }
             }
 
-            pub(crate) fn default_data(self) -> ComponentData {
+            pub fn default_data(self) -> ComponentData {
                 match self {
                     $(Self::$name => ComponentData::$name($name::default()),)+
                 }
@@ -615,6 +619,18 @@ macro_rules! components {
                 match self {
                     $(Self::$name(component) => component,)+
                 }
+            }
+
+            pub(crate) fn as_reflect_mut(&mut self) -> &mut dyn PartialReflect {
+                match self {
+                    $(Self::$name(component) => component,)+
+                }
+            }
+
+            /// Removes every component of a scene from `entity`.
+            #[cfg_attr(not(test), expect(dead_code, reason = "used by the edit preview"))]
+            pub(crate) fn remove_all(entity: &mut EntityWorldMut) {
+                $(entity.remove::<$name>();)+
             }
 
             pub(crate) fn insert_into(self, entity: &mut EntityWorldMut) {
@@ -727,6 +743,17 @@ mod tests {
             assert_eq!(options.to_string(&back).unwrap(), text);
             assert_eq!(back, data);
         }
+    }
+
+    #[test]
+    fn remove_all_leaves_no_component_of_a_scene() {
+        let mut world = bevy_ecs::world::World::new();
+        let mut entity = world.spawn_empty();
+        for kind in ComponentKind::ALL {
+            kind.default_data().insert_into(&mut entity);
+        }
+        ComponentData::remove_all(&mut entity);
+        assert_eq!(entity.archetype().component_count(), 0);
     }
 
     #[test]
