@@ -1,0 +1,2207 @@
+//! What is being edited, and everything that can be done to it.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::mem;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use quilha_engine::glam::{Mat4, Vec2, Vec3};
+use quilha_engine::render::{self, Camera, Gpu, OffscreenTarget, RenderError, Renderer};
+use quilha_engine::scene::{
+    self, Command, ComponentData, ComponentKind, DiskState, Document, LightStatus, Model, Preview,
+    Problem, SceneErrors, Shape, Transform, light_path,
+};
+use quilha_engine::{EngineError, Input, Project};
+
+use crate::gizmo::{Gizmo, Snap, Tool, Turns};
+use crate::pt;
+use crate::view::View;
+
+/// Older ones are dropped.
+const MAX_NOTICES: usize = 30;
+/// As much as a scene may have, and one more byte.
+const MAX_BYTES: u64 = (16 << 20) + 1;
+/// Farther than this, a point on the floor is not where one meant to click.
+const FLOOR_REACH: f32 = 60.0;
+/// Where a new thing goes when the floor is not in sight.
+const IN_FRONT: f32 = 4.0;
+
+/// Something a person does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    /// Any but `Load` and `Save`, which are `Open` and `Save` here.
+    Command(Command),
+    /// Paths start at the folder of the project. `.ron` may be left out.
+    New {
+        path: String,
+        discard: bool,
+    },
+    Open {
+        path: String,
+        discard: bool,
+    },
+    Save {
+        /// Agrees to lose what the file has now, as shown by
+        /// [`Editor::conflict`]. If it changed again, that is shown again.
+        overwrite: bool,
+    },
+    SaveAs {
+        path: String,
+        /// Agrees to lose the file, as shown by [`Question::Replace`].
+        overwrite: bool,
+    },
+    /// Takes what the file has now. What can be undone is forgotten.
+    Reload {
+        discard: bool,
+    },
+    /// Settles [`Editor::conflict`]: the next `Save` replaces what the file had
+    /// when it was shown.
+    KeepMine,
+    Close {
+        discard: bool,
+    },
+    Select(Option<String>),
+    /// Adds a model of the project, named after its file.
+    PlaceModel {
+        /// From the folder of the project.
+        model: String,
+        at: Vec3,
+    },
+    /// Shown, but not in the document yet. Any other edit commits it first.
+    Draft {
+        entity: String,
+        component: ComponentData,
+    },
+    /// The draft becomes one `SetComponent`: one step to undo.
+    Commit,
+    /// Forgets the draft, or answers no to the question.
+    Cancel,
+    Answer(Answer),
+    /// Hides a notice, by [`Notice::id`].
+    Dismiss(u64),
+    /// Reads again the models that failed.
+    RetryModels,
+    /// Saves first if needed.
+    Bake,
+    Play,
+    StopPlay,
+}
+
+/// What must be decided before going on, because something would be lost.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Question {
+    /// `then` drops the changes that are not in the file.
+    Unsaved { then: Box<Edit> },
+    /// There is already a file at `path`.
+    Replace { path: PathBuf, seen: Version },
+    /// The file has comments, which saving does not keep.
+    Comments { seen: Version },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// Goes on and loses what the question tells.
+    Yes,
+    /// Saves and then goes on. Only for [`Question::Unsaved`]; else, as `Yes`.
+    Save,
+    No,
+}
+
+/// What a file had when a person was told about it. Agreeing to lose it does not
+/// count for what someone writes later.
+#[derive(Clone, PartialEq)]
+pub struct Version(Vec<u8>);
+
+impl std::fmt::Debug for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Version({} bytes)", self.0.len())
+    }
+}
+
+/// What only the window can do. It tells the end of the first two with
+/// [`Editor::bake_ended`] and [`Editor::play_ended`].
+#[derive(Clone)]
+pub enum Request {
+    /// The document as saved.
+    Bake(Document),
+    /// The document as it is now, saved or not.
+    Play(Document),
+    StopPlay,
+    Close,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Info,
+    Warning,
+    Error,
+}
+
+/// Something to tell, in Portuguese.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notice {
+    pub id: u64,
+    pub level: Level,
+    pub text: String,
+    /// What it is about, if it is a part of the scene.
+    pub entity: Option<String>,
+    /// The component, and the field if it is only about one.
+    pub field: Option<(ComponentKind, Option<&'static str>)>,
+}
+
+/// A component being changed, before it is in the document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Draft {
+    pub entity: String,
+    pub component: ComponentData,
+    /// Why it would be refused. The picture keeps the last one without problems.
+    pub problems: Option<SceneErrors>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Colliders {
+    None,
+    /// Of what is selected, and of what is below it.
+    #[default]
+    Selection,
+    All,
+}
+
+/// How the interface works. It is not part of the scene.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Options {
+    pub tool: Tool,
+    pub snapping: bool,
+    pub snap: Snap,
+    pub colliders: Colliders,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            tool: Tool::Move,
+            snapping: true,
+            snap: Snap::default(),
+            colliders: Colliders::Selection,
+        }
+    }
+}
+
+/// Lines in the world around the colliders of an entity.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outline {
+    pub entity: String,
+    pub lines: Vec<[Vec3; 2]>,
+}
+
+/// What can be created from the menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Template {
+    Empty,
+    Cube,
+    Sphere,
+    Plane,
+    PointLight,
+    SpotLight,
+    Camera,
+    Sun,
+    Sky,
+}
+
+impl Template {
+    pub const ALL: [Self; 9] = [
+        Self::Empty,
+        Self::Cube,
+        Self::Sphere,
+        Self::Plane,
+        Self::PointLight,
+        Self::SpotLight,
+        Self::Camera,
+        Self::Sun,
+        Self::Sky,
+    ];
+
+    /// For `Command::Create`, with `at` on the floor: shapes rest on it, and
+    /// lamps and cameras are above.
+    pub fn components(self, at: Vec3) -> Vec<ComponentData> {
+        let (height, data) = match self {
+            Self::Empty => (0.0, None),
+            Self::Cube => (0.5, Some(ComponentData::Shape(Shape::Cube))),
+            Self::Sphere => (0.5, Some(ComponentData::Shape(Shape::Sphere))),
+            Self::Plane => (0.0, Some(ComponentData::Shape(Shape::Plane))),
+            Self::PointLight => (2.0, Some(ComponentKind::PointLight.default_data())),
+            Self::SpotLight => (2.0, Some(ComponentKind::SpotLight.default_data())),
+            Self::Camera => (1.5, Some(ComponentKind::Camera.default_data())),
+            // They have no place.
+            Self::Sun => return vec![ComponentKind::Sun.default_data()],
+            Self::Sky => return vec![ComponentKind::Sky.default_data()],
+        };
+        let mut components = vec![placed(at + Vec3::Y * height)];
+        components.extend(data);
+        components
+    }
+}
+
+/// A scene being edited, and how it is seen.
+pub struct Editor {
+    project: Project,
+    document: Document,
+    preview: Preview,
+    selection: Option<String>,
+    draft: Option<Draft>,
+    notices: Vec<Notice>,
+    next_notice: u64,
+    question: Option<Question>,
+    /// What goes on once the scene is saved.
+    after_save: Option<Edit>,
+    requests: Vec<Request>,
+    baking: bool,
+    playing: bool,
+
+    /// What someone else wrote over our changes, not settled yet.
+    conflict: Option<Version>,
+    /// What our changes may replace.
+    kept: Option<Version>,
+    /// What someone else wrote and could not be read, and the notices of it.
+    rejected: Option<(Version, Range<u64>)>,
+    /// The comments of this version may be lost.
+    dropped_comments: Option<Version>,
+    /// The file was deleted.
+    missing: bool,
+
+    /// Grows when the picture of the scene may have changed.
+    revision: u64,
+    /// By entity, until something changes.
+    outlines: HashMap<String, Vec<[Vec3; 2]>>,
+    /// The renderer has things of another scene.
+    fresh: bool,
+    /// The renderer has something.
+    used: bool,
+    loading: bool,
+    light_stale: bool,
+    light_stamp: Option<(u64, SystemTime)>,
+
+    pub view: View,
+    pub options: Options,
+}
+
+impl Editor {
+    /// Starts with an empty scene that has no file.
+    pub fn new(project: Project) -> Self {
+        let document = Document::new();
+        let mut preview = Preview::new(&document);
+        let view = first_view(&document, &mut preview);
+        Self {
+            project,
+            document,
+            preview,
+            selection: None,
+            draft: None,
+            notices: Vec::new(),
+            next_notice: 0,
+            question: None,
+            after_save: None,
+            requests: Vec::new(),
+            baking: false,
+            playing: false,
+            conflict: None,
+            kept: None,
+            rejected: None,
+            dropped_comments: None,
+            missing: false,
+            revision: 0,
+            outlines: HashMap::new(),
+            fresh: false,
+            used: false,
+            loading: false,
+            light_stale: true,
+            light_stamp: None,
+            view,
+            options: Options::default(),
+        }
+    }
+
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+
+    pub fn document(&self) -> &Document {
+        &self.document
+    }
+
+    pub fn preview(&self) -> &Preview {
+        &self.preview
+    }
+
+    /// Always the id of an entity of the document.
+    pub fn selection(&self) -> Option<&str> {
+        self.selection.as_deref()
+    }
+
+    pub fn draft(&self) -> Option<&Draft> {
+        self.draft.as_ref()
+    }
+
+    /// From the oldest to the newest.
+    pub fn notices(&self) -> &[Notice] {
+        &self.notices
+    }
+
+    pub fn question(&self) -> Option<&Question> {
+        self.question.as_ref()
+    }
+
+    /// Whether someone else changed the file and there are changes here too. To
+    /// settle it: `Reload`, `KeepMine` or `SaveAs`.
+    pub fn conflict(&self) -> bool {
+        self.conflict.is_some()
+    }
+
+    pub fn is_baking(&self) -> bool {
+        self.baking
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.playing
+    }
+
+    /// Another number means that the scene has to be drawn again. It does not
+    /// follow [`Self::view`].
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Whether leaving the scene now would lose something: what is not in the
+    /// file, or what the file does not have anymore.
+    pub fn has_unsaved(&self) -> bool {
+        self.document.is_modified()
+            || self.draft.is_some()
+            || self.missing
+            || self.kept.is_some()
+            || self.rejected.is_some()
+    }
+
+    /// A component as shown: from the draft, or else from the document.
+    pub fn component(&self, entity: &str, kind: ComponentKind) -> Option<&ComponentData> {
+        let draft = self.draft.as_ref();
+        draft
+            .filter(|draft| draft.entity == entity && draft.component.kind() == kind)
+            .map(|draft| &draft.component)
+            .or_else(|| self.document.entity(entity)?.component(kind))
+    }
+
+    /// What the window has to do, once each.
+    pub fn take_requests(&mut self) -> Vec<Request> {
+        mem::take(&mut self.requests)
+    }
+
+    /// The end of a [`Request::Bake`]. The error is shown as it is.
+    pub fn bake_ended(&mut self, result: Result<(), String>) {
+        self.baking = false;
+        match result {
+            Ok(()) => {
+                self.light_stale = true;
+                self.tell(Level::Info, pt::text::BAKED);
+            }
+            Err(error) => self.tell(Level::Error, error),
+        }
+    }
+
+    /// The end of a [`Request::Play`]. The error is shown as it is.
+    pub fn play_ended(&mut self, result: Result<(), String>) {
+        self.playing = false;
+        if let Err(error) = result {
+            self.tell(Level::Error, error);
+        }
+    }
+
+    /// Does one thing. What goes wrong becomes a notice, and changes nothing.
+    pub fn perform(&mut self, edit: Edit) {
+        // These may come along with what opened a question, as when a field loses
+        // the focus, and leave it open.
+        match edit {
+            Edit::Draft { entity, component } => return self.show_draft(entity, component),
+            Edit::Commit => {
+                self.commit();
+                return;
+            }
+            Edit::Cancel if self.draft.is_some() => return self.cancel(),
+            Edit::Dismiss(id) => return self.notices.retain(|notice| notice.id != id),
+            _ => {}
+        }
+        let question = self.question.take();
+        if let Edit::Answer(answer) = edit {
+            return self.answer(question, answer);
+        }
+        self.after_save = None;
+        let discards = matches!(
+            edit,
+            Edit::New { discard: true, .. }
+                | Edit::Open { discard: true, .. }
+                | Edit::Reload { discard: true }
+                | Edit::Close { discard: true }
+        );
+        if discards {
+            self.cancel();
+        } else if !self.commit() && !matches!(edit, Edit::Select(_)) {
+            // One has to see why what was typed was refused.
+            return;
+        }
+        match edit {
+            Edit::Command(command) => self.command(command),
+            Edit::New { path, discard } => self.create(path, discard),
+            Edit::Open { path, discard } => self.open(path, discard),
+            Edit::Save { overwrite } => {
+                if overwrite && self.conflict.is_some() {
+                    self.kept = self.conflict.take();
+                }
+                let done = self.save();
+                self.go_on(done);
+            }
+            Edit::SaveAs { path, overwrite } => {
+                let agreed = match question {
+                    Some(Question::Replace { path, seen }) if overwrite => Some((path, seen)),
+                    _ => None,
+                };
+                self.save_as(&path, agreed);
+            }
+            Edit::Reload { discard } => self.reload(discard),
+            Edit::KeepMine => {
+                if self.conflict.is_some() {
+                    self.kept = self.conflict.take();
+                }
+            }
+            Edit::Close { discard } => {
+                if discard || !self.ask_unsaved(Edit::Close { discard: true }) {
+                    self.requests.push(Request::Close);
+                }
+            }
+            Edit::Select(entity) => {
+                self.selection = entity.filter(|id| self.document.entity(id).is_some());
+            }
+            Edit::PlaceModel { model, at } => self.place_model(&model, at),
+            Edit::RetryModels => {
+                self.preview.retry_models();
+                self.loading = true;
+            }
+            Edit::Bake => self.bake(),
+            Edit::Play => self.play(),
+            Edit::StopPlay => {
+                if self.playing {
+                    self.requests.push(Request::StopPlay);
+                }
+            }
+            // Done above.
+            Edit::Draft { .. }
+            | Edit::Commit
+            | Edit::Cancel
+            | Edit::Answer(_)
+            | Edit::Dismiss(_) => {}
+        }
+    }
+
+    fn answer(&mut self, question: Option<Question>, answer: Answer) {
+        let Some(question) = question.filter(|_| answer != Answer::No) else {
+            self.after_save = None;
+            return;
+        };
+        let done = match question {
+            Question::Unsaved { then } if answer == Answer::Save => {
+                self.after_save = Some(*then);
+                self.save()
+            }
+            Question::Unsaved { then } => return self.perform(*then),
+            Question::Replace { path, seen } => {
+                let agreed = Some((path.clone(), seen));
+                self.write_to(path, agreed)
+            }
+            Question::Comments { seen } => {
+                self.dropped_comments = Some(seen);
+                self.save()
+            }
+        };
+        self.go_on(done);
+    }
+
+    /// After trying to save: does what waited for it, unless there is another
+    /// question.
+    fn go_on(&mut self, saved: bool) {
+        if self.question.is_some() {
+            return;
+        }
+        if let Some(edit) = self.after_save.take()
+            && saved
+        {
+            self.perform(edit);
+        }
+    }
+
+    // The draft.
+
+    fn show_draft(&mut self, entity: String, component: ComponentData) {
+        let another = self.draft.as_ref().is_some_and(|draft| {
+            draft.entity != entity || draft.component.kind() != component.kind()
+        });
+        if another {
+            self.commit();
+        }
+        if self.document.entity(&entity).is_none() {
+            let error = Problem::UnknownEntity {
+                id: entity,
+                suggestion: None,
+            };
+            return self.refuse(&error.into());
+        }
+        let problems = self.document.check_component(&entity, &component).err();
+        if problems.is_none() {
+            self.preview.show(&entity, component.clone());
+            self.redraw(&entity);
+        }
+        self.draft = Some(Draft {
+            entity,
+            component,
+            problems,
+        });
+    }
+
+    /// Whether nothing was refused.
+    fn commit(&mut self) -> bool {
+        let Some(Draft {
+            entity, component, ..
+        }) = self.draft.take()
+        else {
+            return true;
+        };
+        // A handle that was taken and not pulled.
+        let nothing = component == ComponentKind::Transform.default_data()
+            && self
+                .document
+                .entity(&entity)
+                .is_some_and(|record| record.component(ComponentKind::Transform).is_none());
+        let done = nothing
+            || self
+                .apply(Command::SetComponent {
+                    entity: entity.clone(),
+                    component,
+                })
+                .is_some();
+        self.preview.restore(&entity);
+        self.redraw(&entity);
+        done
+    }
+
+    fn cancel(&mut self) {
+        if let Some(draft) = self.draft.take() {
+            self.preview.restore(&draft.entity);
+            self.redraw(&draft.entity);
+        }
+    }
+
+    /// An entity, and so what is below it, is somewhere else in the picture.
+    fn redraw(&mut self, entity: &str) {
+        for id in self.below(entity) {
+            self.outlines.remove(&id);
+        }
+        self.revision += 1;
+    }
+
+    /// The ids of an entity and of everything below it.
+    fn below(&self, entity: &str) -> Vec<String> {
+        // The document has parents before their children.
+        let mut found = HashSet::from([entity]);
+        let mut ids = vec![entity.to_owned()];
+        for record in self.document.entities() {
+            if let Some(parent) = &record.parent
+                && found.contains(parent.as_str())
+            {
+                found.insert(&record.id);
+                ids.push(record.id.clone());
+            }
+        }
+        ids
+    }
+
+    // The document.
+
+    fn command(&mut self, command: Command) {
+        if matches!(command, Command::Load { .. } | Command::Save { .. }) {
+            return self.tell(Level::Error, pt::text::NOT_A_COMMAND);
+        }
+        let makes = matches!(command, Command::Create { .. } | Command::Duplicate { .. });
+        let deletes = matches!(command, Command::Delete { .. });
+        // From the selection up.
+        let mut above = Vec::new();
+        let mut next = self.selection.as_deref();
+        while let Some(id) = next {
+            above.push(id.to_owned());
+            next = self
+                .document
+                .entity(id)
+                .and_then(|record| record.parent.as_deref());
+        }
+        let Some(changed) = self.apply(command) else {
+            return;
+        };
+        if makes {
+            // What was asked for comes before what is below it.
+            self.selection = changed.into_iter().next();
+        } else if deletes {
+            let mut above = above.into_iter();
+            self.selection = above.find(|id| self.document.entity(id).is_some());
+        }
+    }
+
+    /// The ids that changed, or `None` if it was refused.
+    fn apply(&mut self, command: Command) -> Option<Vec<String>> {
+        match self.document.apply(command) {
+            Ok(outcome) => {
+                let changed = outcome.changed;
+                // What was wrong with them may not be so anymore.
+                self.notices.retain(|notice| {
+                    let entity = notice.entity.as_ref();
+                    entity.is_none_or(|entity| !changed.contains(entity))
+                });
+                self.follow_document();
+                Some(changed)
+            }
+            Err(errors) => {
+                self.refuse(&errors);
+                None
+            }
+        }
+    }
+
+    fn follow_document(&mut self) {
+        self.preview.sync(&self.document);
+        self.outlines.clear();
+        self.revision += 1;
+        let document = &self.document;
+        self.selection.take_if(|id| document.entity(id).is_none());
+    }
+
+    fn place_model(&mut self, model: &str, at: Vec3) {
+        let Some(scene) = self.document.path() else {
+            return self.tell(Level::Error, pt::text::MODEL_NEEDS_FILE);
+        };
+        let path = match self.project.model_path(scene, model) {
+            Ok(path) => path,
+            Err(error) => return self.tell(Level::Error, pt::project_error(&error)),
+        };
+        let name = Path::new(model).file_stem().unwrap_or_default();
+        self.command(Command::Create {
+            id: None,
+            name: name.to_string_lossy().into_owned(),
+            parent: None,
+            components: vec![placed(at), ComponentData::Model(Model { path })],
+        });
+    }
+
+    // Files.
+
+    /// Whether it has to be asked first, because something would be lost.
+    fn ask_unsaved(&mut self, then: Edit) -> bool {
+        let unsaved = self.has_unsaved();
+        if unsaved {
+            let then = Box::new(then);
+            self.question = Some(Question::Unsaved { then });
+        }
+        unsaved
+    }
+
+    fn create(&mut self, path: String, discard: bool) {
+        let path = with_extension(path);
+        let file = match self.project.writable(&path, "ron") {
+            Ok(file) => file,
+            Err(error) => return self.tell(Level::Error, pt::project_error(&error)),
+        };
+        if file.exists() {
+            return self.tell(Level::Error, pt::already_there(&path));
+        }
+        let then = Edit::New {
+            path,
+            discard: true,
+        };
+        if discard || !self.ask_unsaved(then) {
+            self.replace_document(Document::new_at(file));
+        }
+    }
+
+    fn open(&mut self, path: String, discard: bool) {
+        let file = match self.project.existing(&path) {
+            Ok(file) => file,
+            Err(error) => return self.tell(Level::Error, pt::project_error(&error)),
+        };
+        let then = Edit::Open {
+            path,
+            discard: true,
+        };
+        if !discard && self.ask_unsaved(then) {
+            return;
+        }
+        match Document::open(file) {
+            Ok(document) => {
+                let outside = self.project.check_references(&document);
+                self.replace_document(document);
+                if let Err(errors) = outside {
+                    self.tell_errors(Level::Warning, &errors);
+                }
+            }
+            Err(errors) => self.refuse(&errors),
+        }
+    }
+
+    fn replace_document(&mut self, document: Document) {
+        self.document = document;
+        self.preview = Preview::new(&self.document);
+        self.view.camera = first_view(&self.document, &mut self.preview).camera;
+        self.selection = None;
+        self.draft = None;
+        self.notices.clear();
+        self.settle();
+        self.outlines.clear();
+        self.revision += 1;
+        self.fresh = self.used;
+        self.light_stale = true;
+    }
+
+    /// The file and the document agree again.
+    fn settle(&mut self) {
+        if let Some((_, told)) = self.rejected.take() {
+            self.notices.retain(|notice| !told.contains(&notice.id));
+        }
+        self.conflict = None;
+        self.kept = None;
+        self.dropped_comments = None;
+        self.missing = false;
+    }
+
+    fn reload(&mut self, discard: bool) {
+        if self.document.disk_state() == DiskState::NoFile {
+            return self.tell(Level::Error, pt::text::NOTHING_TO_RELOAD);
+        }
+        if discard || !self.ask_unsaved(Edit::Reload { discard: true }) {
+            self.take_from_disk();
+        }
+    }
+
+    /// Whether the file could be read. If not, the scene stays as it is.
+    fn take_from_disk(&mut self) -> bool {
+        let Some(path) = self.document.path().map(Path::to_owned) else {
+            return false;
+        };
+        let load = Command::Load {
+            path,
+            discard_changes: true,
+        };
+        if self.apply(load).is_none() {
+            return false;
+        }
+        self.settle();
+        self.tell(Level::Info, pt::text::RELOADED);
+        true
+    }
+
+    /// Whether the scene is in its file. If not, there is a notice, a question or
+    /// a conflict about it.
+    fn save(&mut self) -> bool {
+        let Some(path) = self.document.path().map(Path::to_owned) else {
+            self.tell(Level::Error, pt::text::NO_PATH);
+            return false;
+        };
+        let state = self.document.disk_state();
+        match state {
+            DiskState::NoFile => return self.write_to(path, None),
+            DiskState::Missing => return self.write(None, false),
+            DiskState::Same if !self.document.is_modified() => {
+                self.settle();
+                self.tell(Level::Info, pt::text::NOTHING_TO_SAVE);
+                return true;
+            }
+            DiskState::Same | DiskState::Changed => {}
+        }
+        let found = match Version::read(&path) {
+            Ok(found) => found,
+            Err(error) => {
+                self.tell(Level::Error, pt::unreadable(&path, &error));
+                return false;
+            }
+        };
+        let changed = state == DiskState::Changed;
+        if changed && self.kept.as_ref() != Some(&found) {
+            self.kept = None;
+            self.conflict = Some(found);
+            self.tell(Level::Warning, pt::text::CONFLICT);
+            return false;
+        }
+        if found.has_comments() && self.dropped_comments.as_ref() != Some(&found) {
+            self.question = Some(Question::Comments { seen: found });
+            return false;
+        }
+        self.write(None, changed)
+    }
+
+    fn save_as(&mut self, path: &str, agreed: Option<(PathBuf, Version)>) {
+        let path = with_extension(path.to_owned());
+        let file = match self.project.writable(&path, "ron") {
+            Ok(file) => file,
+            Err(error) => return self.tell(Level::Error, pt::project_error(&error)),
+        };
+        let own = self.document.path().is_some_and(|own| {
+            // Two names may lead to one file.
+            let real = |path| fs::canonicalize(path).ok();
+            own == file || real(own).is_some_and(|own| real(&file) == Some(own))
+        });
+        if own && self.document.disk_state() != DiskState::NoFile {
+            self.save();
+        } else {
+            self.write_to(file, agreed);
+        }
+    }
+
+    /// Saves to a file that the document did not come from.
+    fn write_to(&mut self, path: PathBuf, agreed: Option<(PathBuf, Version)>) -> bool {
+        match Version::read(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => self.write(Some(path), false),
+            Err(error) => {
+                self.tell(Level::Error, pt::unreadable(&path, &error));
+                false
+            }
+            Ok(seen) => {
+                let shown = (path, seen);
+                if agreed.as_ref() == Some(&shown) {
+                    return self.write(Some(shown.0), true);
+                }
+                let (path, seen) = shown;
+                self.question = Some(Question::Replace { path, seen });
+                false
+            }
+        }
+    }
+
+    fn write(&mut self, path: Option<PathBuf>, overwrite: bool) -> bool {
+        let before = self.document.path().map(Path::to_owned);
+        let target = path.as_ref().or(before.as_ref());
+        if let Some(folder) = target.and_then(|path| path.parent())
+            && let Err(error) = fs::create_dir_all(folder)
+        {
+            let text = pt::cannot_create_folder(folder, &error);
+            self.tell(Level::Error, text);
+            return false;
+        }
+        if self.apply(Command::Save { path, overwrite }).is_none() {
+            return false;
+        }
+        self.settle();
+        let after = self.document.path().map(Path::to_owned);
+        if let Some(path) = &after {
+            self.tell(Level::Info, pt::saved(path));
+        }
+        if after != before {
+            self.light_stale = true;
+            self.warn_about_models();
+        }
+        true
+    }
+
+    /// In another folder, the paths of models mean something else.
+    fn warn_about_models(&mut self) {
+        let folder = self.document.path().and_then(Path::parent);
+        let folder = folder.unwrap_or(Path::new("")).to_owned();
+        let mut users: BTreeMap<String, usize> = BTreeMap::new();
+        for record in self.document.entities() {
+            if let Some(ComponentData::Model(model)) = record.component(ComponentKind::Model)
+                && !folder.join(&model.path).is_file()
+            {
+                *users.entry(model.path.clone()).or_default() += 1;
+            }
+        }
+        for (path, users) in users {
+            self.tell(Level::Warning, pt::model_left_behind(&path, users));
+        }
+    }
+
+    /// Looks at the disk, for about once per second: takes what someone else
+    /// wrote, or reports a conflict if there are changes here. Waits while
+    /// something is being changed or asked.
+    pub fn poll_disk(&mut self) {
+        if self.draft.is_some() || self.question.is_some() {
+            return;
+        }
+        if light_stamp(&self.document) != self.light_stamp {
+            self.light_stale = true;
+        }
+        match self.document.disk_state() {
+            DiskState::NoFile => return,
+            DiskState::Same => return self.settle(),
+            DiskState::Missing => {
+                if !self.missing {
+                    self.settle();
+                    self.missing = true;
+                    self.tell(Level::Warning, pt::text::MISSING);
+                }
+                return;
+            }
+            DiskState::Changed => {}
+        }
+        // Someone may be writing it right now: then the next time will do.
+        let Some(Ok(found)) = self.document.path().map(Version::read) else {
+            return;
+        };
+        if self.kept.as_ref() == Some(&found) {
+            return;
+        }
+        if self.document.is_modified() {
+            self.kept = None;
+            self.conflict = Some(found);
+            return;
+        }
+        if self
+            .rejected
+            .as_ref()
+            .is_some_and(|(seen, _)| *seen == found)
+        {
+            return;
+        }
+        let first = self.next_notice;
+        if !self.take_from_disk() {
+            self.settle();
+            self.rejected = Some((found, first..self.next_notice));
+        }
+    }
+
+    // Light and play.
+
+    fn bake(&mut self) {
+        if self.baking {
+            return self.tell(Level::Info, pt::text::ALREADY_BAKING);
+        }
+        if self.light_status() == LightStatus::NotUsed {
+            return self.tell(Level::Error, pt::text::NOTHING_TO_BAKE);
+        }
+        if self.has_unsaved() || self.document.disk_state() == DiskState::NoFile {
+            self.after_save = Some(Edit::Bake);
+            let done = self.save();
+            return self.go_on(done);
+        }
+        self.baking = true;
+        self.requests.push(Request::Bake(self.document.clone()));
+    }
+
+    fn play(&mut self) {
+        if self.playing {
+            return;
+        }
+        let has_walker = |record: &scene::EntityRecord| {
+            let walker = record.component(ComponentKind::Walker);
+            walker.is_some()
+        };
+        if !self.document.entities().iter().any(has_walker) {
+            self.tell(Level::Info, pt::text::NO_WALKER);
+        }
+        self.playing = true;
+        self.requests.push(Request::Play(self.document.clone()));
+    }
+
+    /// Whether the baked light is of the scene as it is in the document.
+    pub fn light_status(&self) -> LightStatus {
+        self.preview.light_status(&self.document)
+    }
+
+    // The picture.
+
+    /// Brings to the renderer what the scene needs: call it before every picture.
+    /// Returns whether there is still something on its way. After another scene
+    /// is opened, `renderer` is replaced, since it never lets go of what it has.
+    ///
+    /// It has to draw in [`OffscreenTarget::FORMAT`]. Only what stops the editor
+    /// is an error.
+    pub fn load(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<bool, EngineError> {
+        if mem::take(&mut self.fresh) {
+            *renderer = Renderer::new(gpu, OffscreenTarget::FORMAT);
+        }
+        self.used = true;
+        if mem::take(&mut self.light_stale) {
+            self.light_stamp = light_stamp(&self.document);
+            self.revision += 1;
+            match self.preview.reload_light(gpu, renderer) {
+                Err(
+                    error @ (EngineError::Light(_)
+                    | EngineError::Render(RenderError::InvalidLight(_))),
+                ) => self.tell(Level::Warning, pt::bad_light(&error)),
+                result => result?,
+            }
+        }
+        let loading = self.preview.load(gpu, renderer)?;
+        if loading || self.loading {
+            // A `MeshCollider` has no lines until its model comes.
+            self.outlines.clear();
+            self.revision += 1;
+        }
+        self.loading = loading;
+        Ok(loading)
+    }
+
+    /// What to draw, through the camera of the editor.
+    pub fn scene(&mut self) -> render::Scene {
+        self.preview.scene(Some(self.view.camera))
+    }
+
+    /// Moves the camera of the editor.
+    pub fn fly(&mut self, input: &Input, dt: f32) {
+        self.view.fly(input, dt);
+    }
+
+    /// Shows the selection, or the whole scene without one.
+    pub fn frame(&mut self, aspect: f32) {
+        let ids = match &self.selection {
+            Some(entity) => self.below(entity),
+            None => all_ids(&self.document),
+        };
+        if let Some((low, high)) = around(&self.preview, &ids) {
+            self.view.frame(low, high, aspect);
+        }
+    }
+
+    /// The entity under a point of the picture.
+    pub fn pick(&self, at: Vec2, viewport: Vec2) -> Option<String> {
+        let found = self.preview.pick(self.view.ray(at, viewport));
+        found.map(|(entity, _)| entity)
+    }
+
+    /// Where to label what has a place and nothing to see there: lamps, cameras,
+    /// boxes of light and characters.
+    pub fn markers(&self) -> Vec<(&str, Vec3)> {
+        let unseen = [
+            ComponentKind::Camera,
+            ComponentKind::PointLight,
+            ComponentKind::SpotLight,
+            ComponentKind::LightVolume,
+            ComponentKind::ReflectionProbe,
+            ComponentKind::Walker,
+        ];
+        let seen = [ComponentKind::Shape, ComponentKind::Model];
+        let records = self.document.entities().iter();
+        records
+            .filter(|record| {
+                let has = |kinds: &[ComponentKind]| {
+                    kinds.iter().any(|&kind| record.component(kind).is_some())
+                };
+                has(&unseen) && !has(&seen)
+            })
+            .filter_map(|record| {
+                let matrix = self.preview.matrix(&record.id)?;
+                Some((record.id.as_str(), matrix.w_axis.truncate()))
+            })
+            .collect()
+    }
+
+    /// Where a new thing goes: on the floor, at `y` 0, under a point of the
+    /// picture or under its middle; if the floor is not there, in front of the
+    /// camera.
+    pub fn place_at(&self, at: Option<Vec2>, viewport: Vec2, snap: Option<Snap>) -> Vec3 {
+        let ray = self.view.ray(at.unwrap_or(viewport * 0.5), viewport);
+        let distance = -ray.origin.y / ray.direction.y;
+        let point = if distance > 0.0 && distance < FLOOR_REACH {
+            let point = ray.origin + ray.direction * distance;
+            Vec3::new(point.x, 0.0, point.z)
+        } else {
+            ray.origin + ray.direction * IN_FRONT
+        };
+        snap.map_or(point, |snap| snap.place(point))
+    }
+
+    /// The steps in use now. `inverted` while Ctrl is held.
+    pub fn snap(&self, inverted: bool) -> Option<Snap> {
+        (self.options.snapping != inverted).then_some(self.options.snap)
+    }
+
+    /// The handles of the selection. What they give goes in an [`Edit::Draft`]
+    /// of its `Transform`, which it gets if it has none.
+    pub fn gizmo(&self, viewport: Vec2) -> Option<Gizmo> {
+        let record = self.document.entity(self.selection.as_deref()?)?;
+        let transform = match self.component(&record.id, ComponentKind::Transform) {
+            Some(ComponentData::Transform(transform)) => transform.clone(),
+            _ => Transform::default(),
+        };
+        let parent = record.parent.as_deref();
+        let parent = parent.and_then(|parent| self.preview.matrix(parent));
+        Gizmo::new(
+            self.options.tool,
+            &transform,
+            parent.unwrap_or(Mat4::IDENTITY),
+            Turns::of(record),
+            &self.view,
+            viewport,
+        )
+    }
+
+    /// The colliders that [`Options::colliders`] asks for. They take long to work
+    /// out, so they are kept until something changes.
+    pub fn outlines(&mut self) -> Vec<Outline> {
+        let ids = match (self.options.colliders, &self.selection) {
+            (Colliders::All, _) => all_ids(&self.document),
+            (Colliders::Selection, Some(entity)) => self.below(entity),
+            _ => return Vec::new(),
+        };
+        ids.into_iter()
+            .filter_map(|entity| {
+                let known = self.outlines.entry(entity.clone());
+                let lines = known.or_insert_with(|| self.preview.collider_lines(&entity));
+                (!lines.is_empty()).then(|| Outline {
+                    entity,
+                    lines: lines.clone(),
+                })
+            })
+            .collect()
+    }
+
+    // Notices.
+
+    fn tell(&mut self, level: Level, text: impl Into<String>) {
+        self.add_notice(level, text.into(), None, None);
+    }
+
+    fn refuse(&mut self, errors: &SceneErrors) {
+        self.tell_errors(Level::Error, errors);
+    }
+
+    fn tell_errors(&mut self, level: Level, errors: &SceneErrors) {
+        for error in &errors.0 {
+            let field = pt::field_of(&error.problem);
+            self.add_notice(level, pt::error(error), error.entity.clone(), field);
+        }
+    }
+
+    fn add_notice(
+        &mut self,
+        level: Level,
+        text: String,
+        entity: Option<String>,
+        field: Option<(ComponentKind, Option<&'static str>)>,
+    ) {
+        // Told again, it is only moved to the end.
+        self.notices.retain(|notice| notice.text != text);
+        self.notices.push(Notice {
+            id: self.next_notice,
+            level,
+            text,
+            entity,
+            field,
+        });
+        self.next_notice += 1;
+        if self.notices.len() > MAX_NOTICES {
+            self.notices.remove(0);
+        }
+    }
+}
+
+impl Version {
+    fn read(path: &Path) -> io::Result<Self> {
+        let mut bytes = Vec::new();
+        File::open(path)?.take(MAX_BYTES).read_to_end(&mut bytes)?;
+        Ok(Self(bytes))
+    }
+
+    /// Whether there is a RON comment, which is not one inside of a text.
+    fn has_comments(&self) -> bool {
+        let mut rest = self.0.as_slice();
+        while let Some(&byte) = rest.first() {
+            if rest.starts_with(b"//") || rest.starts_with(b"/*") {
+                return true;
+            }
+            let hashes = rest[1..].iter().take_while(|&&b| b == b'#').count();
+            let skip = if byte == b'r' && rest.get(1 + hashes) == Some(&b'"') {
+                // r#"..."#, which ends with as many of them.
+                let mut end = vec![b'"'];
+                end.resize(1 + hashes, b'#');
+                let text = &rest[2 + hashes..];
+                let length = text.windows(end.len()).position(|part| part == end);
+                length.map_or(rest.len(), |length| 2 + hashes + length + end.len())
+            } else if byte == b'"' {
+                let mut at = 1;
+                while at < rest.len() && rest[at] != b'"' {
+                    at += if rest[at] == b'\\' { 2 } else { 1 };
+                }
+                at + 1
+            } else {
+                1
+            };
+            rest = &rest[skip.min(rest.len())..];
+        }
+        false
+    }
+}
+
+/// Size and time of the light file, which tell when someone bakes it again.
+fn light_stamp(document: &Document) -> Option<(u64, SystemTime)> {
+    let found = fs::metadata(light_path(document.path()?)).ok()?;
+    Some((found.len(), found.modified().ok()?))
+}
+
+fn with_extension(path: String) -> String {
+    if Path::new(&path).extension().is_none() && !path.is_empty() {
+        path + ".ron"
+    } else {
+        path
+    }
+}
+
+/// To 1e-4, as a person would write it.
+fn placed(at: Vec3) -> ComponentData {
+    let round = |v: f32| ((f64::from(v) * 1e4).round() / 1e4) as f32 + 0.0;
+    ComponentData::Transform(Transform {
+        position: at.to_array().map(round),
+        ..Transform::default()
+    })
+}
+
+fn all_ids(document: &Document) -> Vec<String> {
+    let records = document.entities().iter();
+    records.map(|record| record.id.clone()).collect()
+}
+
+/// Through the camera of the scene or, without one, from where all of it can be
+/// seen.
+fn first_view(document: &Document, preview: &mut Preview) -> View {
+    let mut records = document.entities().iter();
+    let mut view = View::default();
+    if records.any(|record| record.component(ComponentKind::Camera).is_some()) {
+        view.camera = preview.scene(None).camera;
+        return view;
+    }
+    view.camera = Camera {
+        position: Vec3::new(4.0, 3.0, 6.0),
+        ..Camera::default()
+    }
+    .look_at(Vec3::ZERO);
+    if let Some((low, high)) = around(preview, &all_ids(document)) {
+        view.frame(low, high, 1.0);
+    }
+    view
+}
+
+/// The box around entities, in the world. What cannot be seen, or was not loaded
+/// yet, only counts if there is nothing else.
+fn around(preview: &Preview, ids: &[String]) -> Option<(Vec3, Vec3)> {
+    let join = |(low, high): (Vec3, Vec3), (l, h): (Vec3, Vec3)| (low.min(l), high.max(h));
+    let seen = ids.iter().filter_map(|id| {
+        let (low, high) = preview.bounds(id)?;
+        let matrix = preview.matrix(id)?;
+        (0..8)
+            .map(|corner| {
+                let pick = |axis: usize| [low, high][corner >> axis & 1][axis];
+                let point = matrix.transform_point3(Vec3::new(pick(0), pick(1), pick(2)));
+                (point, point)
+            })
+            .reduce(join)
+    });
+    let places = ids.iter().filter_map(|id| {
+        let place = preview.matrix(id)?.w_axis.truncate();
+        Some((place - 0.5, place + 0.5))
+    });
+    seen.reduce(join).or_else(|| places.reduce(join))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use quilha_engine::scene::Material;
+
+    use super::*;
+    use crate::gizmo::Handle;
+
+    const VIEW: Vec2 = Vec2::new(1280.0, 720.0);
+
+    /// A project in a folder that is removed at the end.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let name = format!("quilha-editor-{name}-{}", std::process::id());
+            let folder = std::env::temp_dir().join(name);
+            let _ = fs::remove_dir_all(&folder);
+            fs::create_dir_all(&folder).unwrap();
+            Self(folder)
+        }
+
+        fn editor(&self) -> Editor {
+            Editor::new(Project::open(&self.0).unwrap())
+        }
+
+        /// An editor with a scene of these entities, in canonical form.
+        fn with(&self, entities: &str) -> Editor {
+            self.write("a.ron", entities);
+            let text = Document::open(self.0.join("a.ron")).unwrap().to_ron();
+            fs::write(self.0.join("a.ron"), text.unwrap()).unwrap();
+            let mut editor = self.editor();
+            editor.perform(open("a.ron"));
+            assert_eq!(told(&editor), "");
+            editor
+        }
+
+        fn write(&self, file: &str, entities: &str) {
+            let text = format!("(version: 1, entities: [{entities}])");
+            fs::write(self.0.join(file), text).unwrap();
+        }
+
+        fn read(&self, file: &str) -> String {
+            fs::read_to_string(self.0.join(file)).unwrap()
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const BOX: &str = r#"(id: "box", name: "Box", components: [Transform(), Shape(Cube)]),"#;
+    const TWO: &str = r#"(id: "box", name: "Box", components: [Transform(), Shape(Cube)]),
+        (id: "other", name: "Other", components: [Transform(), Shape(Sphere)]),"#;
+
+    fn open(path: &str) -> Edit {
+        Edit::Open {
+            path: path.to_owned(),
+            discard: false,
+        }
+    }
+
+    fn save_as(path: &str) -> Edit {
+        Edit::SaveAs {
+            path: path.to_owned(),
+            overwrite: false,
+        }
+    }
+
+    const SAVE: Edit = Edit::Save { overwrite: false };
+
+    fn select(entity: &str) -> Edit {
+        Edit::Select(Some(entity.to_owned()))
+    }
+
+    fn at(x: f32) -> ComponentData {
+        placed(Vec3::new(x, 0.0, 0.0))
+    }
+
+    fn draft(entity: &str, component: ComponentData) -> Edit {
+        Edit::Draft {
+            entity: entity.to_owned(),
+            component,
+        }
+    }
+
+    fn set(entity: &str, component: ComponentData) -> Edit {
+        Edit::Command(Command::SetComponent {
+            entity: entity.to_owned(),
+            component,
+        })
+    }
+
+    fn told(editor: &Editor) -> String {
+        let texts: Vec<_> = editor.notices().iter().map(|n| n.text.as_str()).collect();
+        texts.join("\n")
+    }
+
+    /// Where the document has an entity.
+    fn x(editor: &Editor, entity: &str) -> f32 {
+        match editor.document.entity(entity).unwrap().components[0] {
+            ComponentData::Transform(ref transform) => transform.position[0],
+            _ => panic!("no transform"),
+        }
+    }
+
+    fn shown_x(editor: &Editor, entity: &str) -> f32 {
+        editor.preview.matrix(entity).unwrap().w_axis.x
+    }
+
+    #[test]
+    fn a_drag_is_one_step_to_undo() {
+        let folder = Folder::new("drag");
+        let mut editor = folder.with(BOX);
+        for step in 1..=20 {
+            editor.perform(draft("box", at(step as f32)));
+            assert_eq!(shown_x(&editor, "box"), step as f32);
+            assert_eq!(x(&editor, "box"), 0.0);
+            assert!(!editor.document.can_undo());
+        }
+        assert!(editor.has_unsaved(), "closing now would lose it");
+        editor.perform(Edit::Commit);
+        assert_eq!((x(&editor, "box"), shown_x(&editor, "box")), (20.0, 20.0));
+        editor.perform(Edit::Command(Command::Undo));
+        assert_eq!((x(&editor, "box"), shown_x(&editor, "box")), (0.0, 0.0));
+        assert!(!editor.document.can_undo());
+    }
+
+    #[test]
+    fn a_cancelled_drag_leaves_no_trace() {
+        let folder = Folder::new("cancel");
+        let mut editor = folder.with(BOX);
+        let before = editor.document.to_ron().unwrap();
+        editor.perform(draft("box", at(3.0)));
+        // One that the entity does not have.
+        editor.perform(Edit::Cancel);
+        editor.perform(draft("box", ComponentKind::Material.default_data()));
+        editor.perform(Edit::Cancel);
+        assert_eq!(shown_x(&editor, "box"), 0.0);
+        assert_eq!(editor.document.to_ron().unwrap(), before);
+        assert!(!editor.document.can_undo() && !editor.has_unsaved());
+        assert_eq!(told(&editor), "");
+    }
+
+    #[test]
+    fn a_refused_value_goes_back_and_tells_why_next_to_the_field() {
+        let folder = Folder::new("refused");
+        let mut editor = folder.with(BOX);
+        let rough = |roughness| {
+            ComponentData::Material(Material {
+                roughness,
+                ..Material::default()
+            })
+        };
+        editor.perform(draft("box", rough(7.0)));
+        assert!(editor.draft().unwrap().problems.is_some());
+        // Neither saving nor closing goes past it.
+        editor.perform(SAVE);
+        assert!(editor.draft().is_none());
+        let notice = editor.notices().last().unwrap().clone();
+        assert_eq!(notice.level, Level::Error);
+        assert_eq!(notice.entity.as_deref(), Some("box"));
+        let place = (ComponentKind::Material, Some("roughness"));
+        assert_eq!(notice.field, Some(place));
+        assert!(!editor.has_unsaved());
+        // It goes away once the entity is right.
+        editor.perform(set("box", rough(0.5)));
+        assert_eq!(told(&editor), "");
+    }
+
+    #[test]
+    fn other_edits_take_the_draft_along() {
+        let folder = Folder::new("along");
+        let mut editor = folder.with(TWO);
+        editor.perform(draft("box", at(1.0)));
+        editor.perform(draft("other", at(2.0)));
+        assert_eq!(x(&editor, "box"), 1.0);
+        editor.perform(SAVE);
+        assert_eq!(x(&editor, "other"), 2.0);
+        assert!(!editor.has_unsaved());
+        assert!(folder.read("a.ron").contains("position: (2.0, 0.0, 0.0)"));
+        editor.perform(draft("other", at(3.0)));
+        editor.perform(Edit::Command(Command::Undo));
+        assert_eq!(x(&editor, "other"), 2.0);
+    }
+
+    #[test]
+    fn nothing_unsaved_is_lost_without_asking() {
+        let folder = Folder::new("ask");
+        folder.write("b.ron", TWO);
+        let new = Edit::New {
+            path: "c.ron".to_owned(),
+            discard: false,
+        };
+        let close = Edit::Close { discard: false };
+        for edit in [
+            open("b.ron"),
+            new,
+            Edit::Reload { discard: false },
+            close.clone(),
+        ] {
+            for as_draft in [false, true] {
+                let mut editor = folder.with(BOX);
+                let change = if as_draft { draft } else { set };
+                editor.perform(change("box", at(5.0)));
+                editor.perform(edit.clone());
+                let question = editor.question().cloned();
+                assert!(
+                    matches!(question, Some(Question::Unsaved { .. })),
+                    "{edit:?}"
+                );
+                // A field that loses the focus because of it.
+                editor.perform(Edit::Commit);
+                assert_eq!(editor.question(), question.as_ref());
+                assert_eq!(x(&editor, "box"), 5.0);
+                assert!(editor.take_requests().is_empty());
+
+                editor.perform(Edit::Answer(Answer::No));
+                assert!(editor.question().is_none());
+                assert_eq!(x(&editor, "box"), 5.0);
+
+                editor.perform(edit.clone());
+                editor.perform(Edit::Answer(Answer::Yes));
+                assert!(editor.question().is_none());
+                assert!(folder.read("a.ron").contains("position: (0.0, 0.0, 0.0)"));
+                let closed = matches!(editor.take_requests()[..], [Request::Close]);
+                assert_eq!(closed, edit == close);
+                assert!(closed || !editor.has_unsaved());
+            }
+        }
+
+        // Saving first.
+        let mut editor = folder.with(BOX);
+        editor.perform(set("box", at(5.0)));
+        editor.perform(open("b.ron"));
+        editor.perform(Edit::Answer(Answer::Save));
+        assert!(folder.read("a.ron").contains("position: (5.0, 0.0, 0.0)"));
+        assert!(editor.document.path().unwrap().ends_with("b.ron"));
+        // Without changes there is nothing to ask.
+        editor.perform(close);
+        assert!(matches!(editor.take_requests()[..], [Request::Close]));
+    }
+
+    #[test]
+    fn a_scene_that_does_not_open_leaves_the_current_one() {
+        let folder = Folder::new("broken");
+        fs::write(folder.0.join("b.ron"), "(version: 1, entities: [").unwrap();
+        let mut editor = folder.with(BOX);
+        for path in ["b.ron", "none.ron", "../a.ron"] {
+            editor.perform(open(path));
+            assert_eq!(editor.notices().last().unwrap().level, Level::Error);
+            assert!(editor.document.entity("box").is_some());
+        }
+        editor.perform(Edit::New {
+            path: "a".to_owned(),
+            discard: false,
+        });
+        assert!(told(&editor).contains("já existe"));
+        assert!(editor.document.entity("box").is_some());
+    }
+
+    #[test]
+    fn a_new_scene_only_gets_a_file_when_saved() {
+        let folder = Folder::new("new");
+        let mut editor = folder.editor();
+        editor.perform(SAVE);
+        assert!(told(&editor).contains("Salvar como"));
+        editor.perform(Edit::New {
+            path: "rooms/new".to_owned(),
+            discard: false,
+        });
+        assert!(!folder.0.join("rooms").exists());
+        editor.perform(SAVE);
+        assert!(folder.read("rooms/new.ron").contains("version: 1"));
+
+        // Someone took the name before it was saved.
+        editor.perform(Edit::New {
+            path: "taken.ron".to_owned(),
+            discard: false,
+        });
+        folder.write("taken.ron", BOX);
+        let theirs = folder.read("taken.ron");
+        editor.perform(SAVE);
+        assert!(matches!(editor.question(), Some(Question::Replace { .. })));
+        assert_eq!(folder.read("taken.ron"), theirs);
+    }
+
+    #[test]
+    fn saving_over_another_file_asks_about_what_it_has_now() {
+        let folder = Folder::new("replace");
+        folder.write("b.ron", TWO);
+        let mut editor = folder.with(BOX);
+        editor.perform(save_as("b.ron"));
+        assert!(matches!(editor.question(), Some(Question::Replace { .. })));
+        editor.perform(Edit::Cancel);
+        assert!(editor.question().is_none());
+
+        editor.perform(save_as("b"));
+        folder.write("b.ron", "");
+        let theirs = folder.read("b.ron");
+        editor.perform(Edit::Answer(Answer::Yes));
+        assert!(
+            matches!(editor.question(), Some(Question::Replace { .. })),
+            "it is not what was shown"
+        );
+        assert_eq!(folder.read("b.ron"), theirs);
+        editor.perform(Edit::Answer(Answer::Yes));
+        assert!(editor.question().is_none());
+        assert_eq!(folder.read("b.ron"), editor.document.to_ron().unwrap());
+        assert!(editor.document.path().unwrap().ends_with("b.ron"));
+
+        // Its own file is just a save, and `overwrite` alone agrees to nothing.
+        editor.perform(set("box", at(1.0)));
+        editor.perform(save_as("b.ron"));
+        assert!(editor.question().is_none() && !editor.has_unsaved());
+        editor.perform(Edit::SaveAs {
+            path: "a.ron".to_owned(),
+            overwrite: true,
+        });
+        assert!(matches!(editor.question(), Some(Question::Replace { .. })));
+    }
+
+    /// Here and on the disk, each with its change.
+    fn conflict(folder: &Folder) -> Editor {
+        let mut editor = folder.with(BOX);
+        editor.perform(set("box", at(5.0)));
+        folder.write("a.ron", TWO);
+        editor
+    }
+
+    #[test]
+    fn a_conflict_can_be_settled_in_three_ways() {
+        let folder = Folder::new("conflict");
+        let theirs = format!("(version: 1, entities: [{TWO}])");
+
+        // Found by looking or by saving, and nothing is written meanwhile.
+        for by_saving in [false, true] {
+            let mut editor = conflict(&folder);
+            if by_saving {
+                editor.perform(SAVE);
+            } else {
+                editor.poll_disk();
+            }
+            assert!(editor.conflict());
+            editor.perform(SAVE);
+            assert_eq!(folder.read("a.ron"), theirs);
+            assert_eq!(x(&editor, "box"), 5.0);
+        }
+
+        // Theirs.
+        let mut editor = conflict(&folder);
+        editor.poll_disk();
+        editor.perform(Edit::Reload { discard: true });
+        assert!(!editor.conflict() && !editor.has_unsaved());
+        assert!(editor.document.entity("other").is_some());
+
+        // Ours.
+        let mut editor = conflict(&folder);
+        editor.poll_disk();
+        editor.perform(Edit::KeepMine);
+        editor.poll_disk();
+        assert!(!editor.conflict(), "asked again about the same");
+        // Even as it was before, it is not what the file has.
+        editor.perform(Edit::Command(Command::Undo));
+        editor.poll_disk();
+        assert!(editor.has_unsaved() && editor.document.entity("other").is_none());
+        assert_eq!(folder.read("a.ron"), theirs);
+        editor.perform(SAVE);
+        assert_eq!(folder.read("a.ron"), editor.document.to_ron().unwrap());
+        assert!(!editor.has_unsaved());
+
+        // Both.
+        let mut editor = conflict(&folder);
+        editor.poll_disk();
+        editor.perform(save_as("mine.ron"));
+        assert!(!editor.conflict());
+        assert_eq!(folder.read("a.ron"), theirs);
+        assert!(folder.read("mine.ron").contains("(5.0, 0.0, 0.0)"));
+    }
+
+    #[test]
+    fn keeping_mine_only_counts_for_what_was_shown() {
+        let folder = Folder::new("kept");
+        for looks in [true, false] {
+            let mut editor = conflict(&folder);
+            editor.poll_disk();
+            editor.perform(Edit::KeepMine);
+            folder.write("a.ron", "");
+            let newest = folder.read("a.ron");
+            if looks {
+                editor.poll_disk();
+                assert!(editor.conflict());
+            }
+            editor.perform(SAVE);
+            assert!(editor.conflict());
+            assert_eq!(folder.read("a.ron"), newest);
+            // The same with the flag: the conflict that is shown is the new one.
+            editor.perform(Edit::Save { overwrite: true });
+            assert!(!editor.has_unsaved());
+        }
+        // The flag does not replace what nobody was told about.
+        let mut editor = conflict(&folder);
+        let theirs = folder.read("a.ron");
+        editor.perform(Edit::Save { overwrite: true });
+        assert!(editor.conflict());
+        assert_eq!(folder.read("a.ron"), theirs);
+    }
+
+    #[test]
+    fn a_change_on_disk_is_taken_and_the_selection_stays() {
+        let folder = Folder::new("reload");
+        let mut editor = folder.with(TWO);
+        editor.perform(select("box"));
+        let camera = editor.view.camera.position;
+        folder.write("a.ron", BOX);
+        editor.poll_disk();
+        assert!(editor.document.entity("other").is_none());
+        assert_eq!(editor.selection(), Some("box"));
+        assert_eq!(editor.view.camera.position, camera);
+        editor.poll_disk();
+        assert_eq!(editor.notices().len(), 1);
+
+        folder.write("a.ron", "");
+        editor.poll_disk();
+        assert_eq!(editor.selection(), None);
+    }
+
+    #[test]
+    fn nothing_is_reloaded_in_the_middle_of_a_change() {
+        let folder = Folder::new("middle");
+        let mut editor = folder.with(BOX);
+        editor.perform(draft("box", at(4.0)));
+        folder.write("a.ron", TWO);
+        editor.poll_disk();
+        assert!(editor.document.entity("other").is_none());
+        assert_eq!(shown_x(&editor, "box"), 4.0);
+        // Once it is a change, it is a conflict; without it, theirs is taken.
+        editor.perform(Edit::Commit);
+        editor.poll_disk();
+        assert!(editor.conflict());
+        assert_eq!(x(&editor, "box"), 4.0);
+        editor.perform(Edit::Command(Command::Undo));
+        editor.poll_disk();
+        assert!(!editor.conflict());
+        assert!(editor.document.entity("other").is_some());
+    }
+
+    #[test]
+    fn a_broken_file_is_told_once_and_the_scene_stays() {
+        let folder = Folder::new("half");
+        let mut editor = folder.with(BOX);
+        fs::write(folder.0.join("a.ron"), "(version: 1,").unwrap();
+        editor.poll_disk();
+        assert_eq!(editor.notices().len(), 1);
+        let id = editor.notices()[0].id;
+        editor.perform(Edit::Dismiss(id));
+        editor.poll_disk();
+        assert!(editor.notices().is_empty());
+        assert!(editor.document.entity("box").is_some());
+        // This is the only good copy now.
+        editor.perform(Edit::Close { discard: false });
+        assert!(editor.question().is_some());
+        editor.perform(Edit::Answer(Answer::No));
+        folder.write("a.ron", TWO);
+        editor.poll_disk();
+        assert!(editor.document.entity("other").is_some());
+        assert!(!editor.has_unsaved());
+    }
+
+    #[test]
+    fn a_deleted_file_can_be_saved_again() {
+        let folder = Folder::new("deleted");
+        let mut editor = folder.with(BOX);
+        fs::remove_file(folder.0.join("a.ron")).unwrap();
+        editor.poll_disk();
+        editor.poll_disk();
+        assert_eq!(told(&editor), pt::text::MISSING);
+        assert!(editor.has_unsaved());
+        editor.perform(SAVE);
+        assert!(!editor.has_unsaved());
+        assert!(folder.read("a.ron").contains("box"));
+    }
+
+    #[test]
+    fn comments_are_not_lost_without_asking() {
+        let folder = Folder::new("comments");
+        let text = format!("// By hand.\n(version: 1, entities: [{BOX}])");
+        fs::write(folder.0.join("a.ron"), &text).unwrap();
+        let mut editor = folder.editor();
+        editor.perform(open("a.ron"));
+        editor.perform(SAVE);
+        assert_eq!(folder.read("a.ron"), text, "there was nothing to save");
+        editor.perform(set("box", at(1.0)));
+        editor.perform(SAVE);
+        assert!(matches!(editor.question(), Some(Question::Comments { .. })));
+        assert_eq!(folder.read("a.ron"), text);
+        editor.perform(Edit::Answer(Answer::No));
+        editor.perform(Edit::Close { discard: false });
+        editor.perform(Edit::Answer(Answer::Save));
+        assert!(matches!(editor.question(), Some(Question::Comments { .. })));
+        editor.perform(Edit::Answer(Answer::Yes));
+        assert!(matches!(editor.take_requests()[..], [Request::Close]));
+        // Only the first time.
+        editor.perform(set("box", at(2.0)));
+        editor.perform(SAVE);
+        assert!(editor.question().is_none() && !editor.has_unsaved());
+    }
+
+    #[test]
+    fn comments_are_told_from_texts() {
+        for (text, expected) in [
+            ("(a: 1)", false),
+            ("(a: 1) // b", true),
+            ("(/* b */ a: 1)", true),
+            (r#"(a: "http://b")"#, false),
+            (r#"(a: "b\"//c")"#, false),
+            (r#"(a: "b\\") // c"#, true),
+            (r##"(a: r#"b"//c"#)"##, false),
+            (r##"(a: r#"b"#) // c"##, true),
+            (r#"(a: r"b\") // c"#, true),
+            (r#"(a: "never ends //"#, false),
+            ("", false),
+            ("r", false),
+        ] {
+            let version = Version(text.as_bytes().to_vec());
+            assert_eq!(version.has_comments(), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_selection_follows_what_is_done() {
+        let folder = Folder::new("selection");
+        let mut editor = folder.with(
+            r#"(id: "table", components: [Transform()]),
+            (id: "cup", name: "Cup", parent: "table", components: [Shape(Cube)]),
+            (id: "spoon", name: "Spoon", parent: "cup"),"#,
+        );
+        let command = |editor: &mut Editor, command| editor.perform(Edit::Command(command));
+        editor.perform(select("nobody"));
+        assert_eq!(editor.selection(), None);
+        editor.perform(select("cup"));
+        let duplicate = Command::Duplicate {
+            entity: "cup".to_owned(),
+            id: None,
+            name: None,
+        };
+        command(&mut editor, duplicate);
+        assert_eq!(editor.selection(), Some("cup-2"));
+        command(&mut editor, Command::Undo);
+        assert_eq!(editor.selection(), None);
+
+        let create = Command::Create {
+            id: None,
+            name: "Lâmpada".to_owned(),
+            parent: Some("table".to_owned()),
+            components: Template::PointLight.components(Vec3::ZERO),
+        };
+        command(&mut editor, create);
+        assert_eq!(editor.selection(), Some("lampada"));
+        assert_eq!(editor.markers(), [("lampada", Vec3::new(0.0, 2.0, 0.0))]);
+        editor.perform(select("spoon"));
+        command(&mut editor, Command::Undo);
+        assert_eq!(editor.selection(), Some("spoon"), "it is still there");
+
+        let delete = |entity: &str| Command::Delete {
+            entity: entity.to_owned(),
+        };
+        command(&mut editor, delete("cup"));
+        assert_eq!(editor.selection(), Some("table"), "what was above");
+        command(&mut editor, delete("table"));
+        assert_eq!(editor.selection(), None);
+    }
+
+    #[test]
+    fn templates_make_valid_entities() {
+        let folder = Folder::new("templates");
+        let mut editor = folder.editor();
+        for template in Template::ALL {
+            editor.perform(Edit::Command(Command::Create {
+                id: None,
+                name: pt::template(template).to_owned(),
+                parent: None,
+                components: template.components(Vec3::ZERO),
+            }));
+        }
+        assert_eq!(told(&editor), "");
+        assert_eq!(editor.document.entities().len(), Template::ALL.len());
+        editor.perform(Edit::Command(Command::Save {
+            path: Some(folder.0.join("a.ron")),
+            overwrite: true,
+        }));
+        assert!(!folder.0.join("a.ron").exists(), "past the questions");
+    }
+
+    #[test]
+    fn a_model_is_placed_by_the_path_from_the_scene() {
+        let folder = Folder::new("place");
+        fs::create_dir_all(folder.0.join("assets")).unwrap();
+        fs::write(folder.0.join("assets/Barco Azul.glb"), "").unwrap();
+        let place = |at| Edit::PlaceModel {
+            model: "assets/Barco Azul.glb".to_owned(),
+            at,
+        };
+        let mut editor = folder.editor();
+        editor.perform(place(Vec3::ZERO));
+        assert!(told(&editor).contains("Salvar como"));
+        assert!(editor.document.entities().is_empty());
+
+        // A new scene already knows where it will be.
+        editor.perform(Edit::New {
+            path: "scenes/a.ron".to_owned(),
+            discard: false,
+        });
+        editor.perform(place(Vec3::new(1.25, 0.0, -0.123_456)));
+        assert_eq!(told(&editor), "");
+        assert_eq!(editor.selection(), Some("barco-azul"));
+        let record = editor.document.entity("barco-azul").unwrap();
+        assert_eq!(record.name, "Barco Azul");
+        let path = "../assets/Barco Azul.glb".to_owned();
+        assert_eq!(
+            record.components,
+            [
+                placed(Vec3::new(1.25, 0.0, -0.1235)),
+                ComponentData::Model(Model { path })
+            ]
+        );
+
+        // In another folder the path means another file.
+        editor.perform(SAVE);
+        editor.perform(save_as("a.ron"));
+        assert_eq!(editor.notices().last().unwrap().level, Level::Warning);
+        assert!(told(&editor).contains("1 entidade"));
+    }
+
+    #[test]
+    fn new_things_go_on_the_floor_or_in_front() {
+        let folder = Folder::new("floor");
+        let mut editor = folder.editor();
+        editor.view.camera = Camera {
+            position: Vec3::new(1.1, 3.0, 4.0),
+            ..Camera::default()
+        }
+        .look_at(Vec3::new(1.1, 0.0, 1.1));
+        let place = |editor: &Editor, at, snap| editor.place_at(at, VIEW, snap);
+        let middle = place(&editor, None, None);
+        assert!(middle.abs_diff_eq(Vec3::new(1.1, 0.0, 1.1), 1e-4));
+        assert_eq!(place(&editor, Some(VIEW * 0.5), None), middle);
+        let snapped = place(&editor, None, editor.snap(false));
+        assert_eq!(snapped, Vec3::new(1.0, 0.0, 1.0));
+        assert_eq!(editor.snap(true), None);
+        // Up there is no floor.
+        editor.view.camera.pitch = 0.5;
+        let front = place(&editor, None, None) - editor.view.camera.position;
+        assert!(front.abs_diff_eq(editor.view.camera.forward() * 4.0, 1e-4));
+    }
+
+    #[test]
+    fn the_handles_work_below_a_turned_parent_and_give_a_transform() {
+        let folder = Folder::new("handles");
+        let mut editor = folder.with(
+            r#"(id: "table", components: [Transform(
+                position: (1.0, 0.0, 0.0), rotation: (0.0, 90.0, 0.0), scale: (2.0, 2.0, 2.0),
+            )]),
+            (id: "cup", parent: "table"),"#,
+        );
+        editor.view.camera = Camera {
+            position: Vec3::new(3.0, 3.0, 6.0),
+            ..Camera::default()
+        }
+        .look_at(Vec3::X);
+        assert!(editor.gizmo(VIEW).is_none());
+        editor.perform(select("cup"));
+        let gizmo = editor.gizmo(VIEW).unwrap();
+        let ray = |point: Vec3| {
+            let at = editor.view.project(point, VIEW).unwrap();
+            editor.view.ray(at, VIEW)
+        };
+        // Z of the parent is X of the world.
+        let mut drag = gizmo.grab(Handle::Axis(2), ray(Vec3::X)).unwrap();
+        let still = drag.update(ray(Vec3::X), editor.snap(false)).unwrap();
+        let moved = drag.update(ray(Vec3::X * 2.0), editor.snap(false)).unwrap();
+        assert_eq!(moved.position, [0.0, 0.0, 0.5]);
+
+        editor.perform(draft("cup", ComponentData::Transform(still)));
+        editor.perform(Edit::Commit);
+        assert!(!editor.document.can_undo(), "it was not moved");
+        editor.perform(draft("cup", ComponentData::Transform(moved)));
+        assert!((shown_x(&editor, "cup") - 2.0).abs() < 1e-5);
+        // The handles go along with what is shown.
+        assert!(editor.gizmo(VIEW).unwrap().handles()[3].1[0][0].x > 1.9);
+        editor.perform(Edit::Commit);
+        let record = editor.document.entity("cup").unwrap();
+        assert!(record.component(ComponentKind::Transform).is_some());
+    }
+
+    #[test]
+    fn collider_lines_are_kept_until_something_changes() {
+        let folder = Folder::new("outlines");
+        let mut editor = folder.with(
+            r#"(id: "table", components: [Transform(), BoxCollider()]),
+            (id: "cup", parent: "table", components: [Transform(), BallCollider()]),
+            (id: "wall", components: [Transform(), BoxCollider()]),"#,
+        );
+        assert!(editor.outlines().is_empty());
+        editor.perform(select("table"));
+        let ids = |outlines: Vec<Outline>| -> Vec<String> {
+            outlines.into_iter().map(|outline| outline.entity).collect()
+        };
+        assert_eq!(ids(editor.outlines()), ["table", "cup"]);
+        editor.options.colliders = Colliders::All;
+        let before = editor.outlines();
+        assert_eq!(before.len(), 3);
+
+        // Marked, to tell what is worked out again.
+        let mark = [[Vec3::ZERO; 2]];
+        for lines in editor.outlines.values_mut() {
+            *lines = mark.to_vec();
+        }
+        assert!(
+            editor
+                .outlines()
+                .iter()
+                .all(|outline| outline.lines == mark)
+        );
+        editor.perform(draft("table", at(1.0)));
+        let during = editor.outlines();
+        assert_eq!(during[2].lines, mark);
+        for (new, old) in during.iter().zip(&before).take(2) {
+            let moved = new.lines[0][0] - old.lines[0][0];
+            assert!(moved.abs_diff_eq(Vec3::X, 1e-5), "{}", new.entity);
+        }
+        editor.perform(Edit::Cancel);
+        assert_eq!(editor.outlines()[..2], before[..2]);
+        editor.perform(set("table", at(2.0)));
+        assert_eq!(editor.outlines()[2], before[2]);
+        editor.options.colliders = Colliders::None;
+        assert!(editor.outlines().is_empty());
+    }
+
+    #[test]
+    fn the_camera_starts_where_there_is_something_to_see() {
+        let folder = Folder::new("camera");
+        let editor = folder.with(
+            r#"(id: "camera", components: [
+                Transform(position: (1.0, 2.0, 3.0), rotation: (0.0, 90.0, 0.0)), Camera(fov_y: 40.0),
+            ]),"#,
+        );
+        let camera = editor.view.camera;
+        assert!(camera.position.abs_diff_eq(Vec3::new(1.0, 2.0, 3.0), 1e-5));
+        assert!(camera.forward().abs_diff_eq(Vec3::NEG_X, 1e-5));
+        assert!((camera.fov_y.to_degrees() - 40.0).abs() < 1e-3);
+
+        let far = r#"(id: "far", components: [
+            Transform(position: (100.0, 0.0, 50.0)), Shape(Cube)]),
+            (id: "lamp", components: [Transform(position: (100.0, 9.0, 50.0)), PointLight()]),"#;
+        let mut editor = folder.with(far);
+        let inside = |editor: &Editor, point: Vec3| {
+            let at = editor.view.project(point, VIEW).unwrap() / VIEW;
+            at.min_element() > 0.0 && at.max_element() < 1.0
+        };
+        assert!(inside(&editor, Vec3::new(100.0, 0.0, 50.0)));
+        assert_eq!(editor.pick(VIEW * 0.5, VIEW).as_deref(), Some("far"));
+        editor.perform(select("lamp"));
+        editor.frame(VIEW.x / VIEW.y);
+        assert!(inside(&editor, Vec3::new(100.0, 9.0, 50.0)));
+        assert!(
+            editor
+                .view
+                .camera
+                .position
+                .distance(Vec3::new(100.0, 9.0, 50.0))
+                < 5.0
+        );
+    }
+
+    #[test]
+    fn baking_saves_first_and_happens_once() {
+        let folder = Folder::new("bake");
+        let mut editor = folder.with(BOX);
+        editor.perform(Edit::Bake);
+        assert!(told(&editor).contains("LightVolume"));
+        assert!(editor.take_requests().is_empty());
+
+        let mut editor = folder.with(r#"(id: "room", components: [Transform(), LightVolume()]),"#);
+        editor.perform(set("room", at(1.0)));
+        editor.perform(Edit::Bake);
+        assert!(editor.is_baking() && !editor.has_unsaved());
+        let requests = editor.take_requests();
+        assert!(matches!(&requests[..], [Request::Bake(document)] if !document.is_modified()));
+        editor.perform(Edit::Bake);
+        assert!(editor.take_requests().is_empty());
+        editor.light_stale = false;
+        editor.bake_ended(Ok(()));
+        assert!(!editor.is_baking() && editor.light_stale);
+
+        // It does not go past a conflict.
+        editor.perform(set("room", at(2.0)));
+        folder.write("a.ron", BOX);
+        editor.perform(Edit::Bake);
+        assert!(editor.conflict() && !editor.is_baking());
+        assert!(editor.take_requests().is_empty());
+        editor.perform(Edit::KeepMine);
+        editor.perform(SAVE);
+        assert!(!editor.is_baking(), "it was given up");
+    }
+
+    #[test]
+    fn playing_takes_what_is_not_saved() {
+        let folder = Folder::new("play");
+        let mut editor = folder.with(BOX);
+        editor.perform(Edit::StopPlay);
+        editor.perform(draft("box", at(7.0)));
+        editor.perform(Edit::Play);
+        editor.perform(Edit::Play);
+        let requests = editor.take_requests();
+        let [Request::Play(document)] = &requests[..] else {
+            panic!("{}", requests.len());
+        };
+        assert!(document.is_modified() && editor.is_playing());
+        assert!(told(&editor).contains("Walker"));
+        editor.perform(Edit::StopPlay);
+        assert!(matches!(editor.take_requests()[..], [Request::StopPlay]));
+        editor.play_ended(Err("caiu".to_owned()));
+        assert!(!editor.is_playing());
+        assert!(told(&editor).ends_with("caiu"));
+    }
+
+    fn gpu() -> Option<Gpu> {
+        match Gpu::headless() {
+            Ok(gpu) => Some(gpu),
+            Err(RenderError::NoAdapter { .. }) if std::env::var("QUILHA_REQUIRE_GPU").is_err() => {
+                eprintln!("SKIPPED: no GPU available");
+                None
+            }
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    fn finish(editor: &mut Editor, gpu: &Gpu, renderer: &mut Renderer) {
+        let start = Instant::now();
+        while editor.load(gpu, renderer).unwrap() {
+            assert!(start.elapsed() < Duration::from_secs(120), "never ends");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn models_and_light_come_with_the_editor_open() {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let folder = Folder::new("load");
+        let boat = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../demos/model/assets/boat.glb");
+        fs::copy(boat, folder.0.join("boat.glb")).unwrap();
+        fs::write(folder.0.join("a.light"), "not a light").unwrap();
+        let mut editor = folder.with(BOX);
+        let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+        finish(&mut editor, &gpu, &mut renderer);
+        assert!(told(&editor).contains("Refazer luz"), "{}", told(&editor));
+        let still = editor.revision();
+        finish(&mut editor, &gpu, &mut renderer);
+        assert_eq!(editor.revision(), still, "nothing changed");
+
+        let place = Edit::PlaceModel {
+            model: "boat.glb".to_owned(),
+            at: Vec3::new(50.0, 0.0, 0.0),
+        };
+        editor.perform(place);
+        finish(&mut editor, &gpu, &mut renderer);
+        assert!(editor.revision() > still);
+        assert!(editor.preview().model_errors().is_empty());
+        editor.frame(VIEW.x / VIEW.y);
+        assert_eq!(editor.pick(VIEW * 0.5, VIEW).as_deref(), Some("boat"));
+
+        // Someone else bakes, or removes the light.
+        editor.poll_disk();
+        assert!(!editor.light_stale);
+        fs::remove_file(folder.0.join("a.light")).unwrap();
+        editor.poll_disk();
+        assert!(editor.light_stale);
+
+        // Another scene, with the same model, in a new renderer.
+        editor.perform(save_as("b.ron"));
+        editor.perform(open("b.ron"));
+        assert!(editor.fresh);
+        finish(&mut editor, &gpu, &mut renderer);
+        assert!(!editor.fresh);
+        let target = OffscreenTarget::new(&gpu, 64, 36).unwrap();
+        editor.perform(select("boat"));
+        editor.frame(64.0 / 36.0);
+        let scene = editor.scene();
+        let view = render::View::Scene(&scene);
+        let picture = target.capture(&gpu, &mut renderer, view).unwrap();
+        let first = picture.get_pixel(0, 0);
+        assert!(picture.pixels().any(|pixel| pixel != first));
+    }
+}

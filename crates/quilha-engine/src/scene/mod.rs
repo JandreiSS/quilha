@@ -19,6 +19,8 @@ pub use component::*;
 pub use entity::*;
 pub use error::*;
 pub use light_file::*;
+pub use pick::Ray;
+pub use preview::Preview;
 pub use schema::*;
 // Some of these have nothing public to re-export at times.
 #[allow(unused_imports)]

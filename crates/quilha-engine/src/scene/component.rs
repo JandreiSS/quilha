@@ -628,7 +628,6 @@ macro_rules! components {
             }
 
             /// Removes every component of a scene from `entity`.
-            #[cfg_attr(not(test), expect(dead_code, reason = "used by the edit preview"))]
             pub(crate) fn remove_all(entity: &mut EntityWorldMut) {
                 $(entity.remove::<$name>();)+
             }

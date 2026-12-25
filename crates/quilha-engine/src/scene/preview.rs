@@ -1,1 +1,908 @@
 //! A document as it is being edited, on the screen.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::thread;
+
+use bevy_ecs::entity::Entity;
+use bevy_ecs::name::Name;
+use bevy_ecs::world::World;
+use glam::{Mat4, Vec3};
+use quilha_assets::load_gltf;
+use quilha_render::{self as render, Gpu, RenderError, Renderer};
+
+use super::light_file::{compare_light, read_light, static_entities, uses_light};
+use super::models::{Fingerprints, ModelFiles, send};
+use super::pick::{Hull, Ray, hit_model, hit_shape, shape_bounds};
+use super::{
+    ComponentData, Document, EntityRecord, LightStatus, Model, Models, Shape, Transform, extract,
+    light_path, spawn,
+};
+use crate::EngineError;
+use crate::physics::{matrix_above, outline};
+
+/// Follows a [`Document`] without playing it: nothing falls or walks, and clips
+/// are at their start. Never changes the document.
+///
+/// Call [`sync`](Self::sync) and [`load`](Self::load) before drawing each
+/// [`scene`](Self::scene), and [`reload_light`](Self::reload_light) at the
+/// beginning and after a bake.
+pub struct Preview {
+    world: World,
+    ids: HashMap<String, Entity>,
+    /// The document as last seen.
+    records: Vec<EntityRecord>,
+    path: Option<PathBuf>,
+    /// Times the world was made again, which gives its entities to others.
+    rebuilds: u64,
+    /// Entities that [`Self::show`] made different from their records.
+    shown: HashSet<String>,
+
+    models: Models,
+    /// Without their images.
+    files: ModelFiles,
+    hulls: HashMap<String, Hull>,
+    fingerprints: Fingerprints,
+    errors: BTreeMap<String, String>,
+    reading: Option<Reading>,
+
+    /// The key of the light file, and what is in it.
+    light: Option<(u64, render::LightHandle)>,
+    /// Without a box, a scene does not use the light file it may have.
+    uses_light: bool,
+}
+
+/// A model on its way from the disk, in another thread.
+struct Reading {
+    path: String,
+    file: PathBuf,
+    result: Receiver<Result<Read, String>>,
+}
+
+struct Read {
+    model: quilha_assets::Model,
+    fingerprint: u64,
+    hull: Hull,
+}
+
+impl Preview {
+    /// Needs no GPU. Models appear with [`Self::load`].
+    pub fn new(document: &Document) -> Self {
+        let mut world = World::new();
+        let ids = spawn(&mut world, document.entities());
+        Self {
+            world,
+            ids,
+            records: document.entities().to_vec(),
+            path: document.path().map(Path::to_owned),
+            rebuilds: 0,
+            shown: HashSet::new(),
+            models: Models::new(),
+            files: ModelFiles::new(),
+            hulls: HashMap::new(),
+            fingerprints: Fingerprints::new(),
+            errors: BTreeMap::new(),
+            reading: None,
+            light: None,
+            uses_light: uses_light(&static_entities(document)),
+        }
+    }
+
+    /// Follows the document. Only what changed is touched, so it can be called in
+    /// every frame.
+    ///
+    /// What is [shown](Self::show) stays until its entity changes in the document,
+    /// or until entities are added, removed or moved to another parent. A document
+    /// that is now at another path has another light: call
+    /// [`Self::reload_light`].
+    pub fn sync(&mut self, document: &Document) {
+        if self.path.as_deref() != document.path() {
+            self.change_path(document.path());
+        }
+        let entities = document.entities();
+        let same_tree = entities.len() == self.records.len()
+            && entities
+                .iter()
+                .zip(&self.records)
+                .all(|(new, old)| new.id == old.id && new.parent == old.parent);
+        let mut changed = !same_tree;
+        if same_tree {
+            for (index, new) in entities.iter().enumerate() {
+                let old = &self.records[index];
+                if new == old {
+                    continue;
+                }
+                changed = true;
+                if new.name != old.name
+                    && let Some(&entity) = self.ids.get(&new.id)
+                {
+                    let name = Name::new(new.name.clone());
+                    self.world.entity_mut(entity).insert(name);
+                }
+                self.records[index] = new.clone();
+                self.shown.remove(&new.id);
+                self.write(index);
+            }
+        } else {
+            self.world = World::new();
+            self.ids = spawn(&mut self.world, entities);
+            self.records = entities.to_vec();
+            self.shown.clear();
+            self.rebuilds += 1;
+        }
+        if changed {
+            self.uses_light = uses_light(&static_entities(document));
+        }
+    }
+
+    fn change_path(&mut self, path: Option<&Path>) {
+        // The paths of models start at the folder of the scene.
+        if self.path.as_deref().and_then(Path::parent) != path.and_then(Path::parent) {
+            self.models.clear();
+            self.files.clear();
+            self.hulls.clear();
+            self.fingerprints.clear();
+            self.errors.clear();
+            self.reading = None;
+        }
+        self.path = path.map(Path::to_owned);
+        self.light = None;
+    }
+
+    /// Gives an entity the components of its record. It is still the same entity,
+    /// in the same place among the others.
+    fn write(&mut self, index: usize) {
+        let record = &self.records[index];
+        let Some(&entity) = self.ids.get(&record.id) else {
+            return;
+        };
+        let mut entity = self.world.entity_mut(entity);
+        ComponentData::remove_all(&mut entity);
+        for data in &record.components {
+            data.clone().insert_into(&mut entity);
+        }
+        // Else the world would remember every removal.
+        self.world.clear_trackers();
+    }
+
+    /// Shows a component that is not in the document yet, as during a drag. Does
+    /// nothing if there is no such entity.
+    pub fn show(&mut self, entity: &str, component: ComponentData) {
+        let Some(&found) = self.ids.get(entity) else {
+            return;
+        };
+        component.insert_into(&mut self.world.entity_mut(found));
+        if !self.shown.contains(entity) {
+            self.shown.insert(entity.to_owned());
+        }
+    }
+
+    /// Undoes every [`Self::show`] of an entity.
+    pub fn restore(&mut self, entity: &str) {
+        if self.shown.remove(entity)
+            && let Some(index) = self.records.iter().position(|record| record.id == entity)
+        {
+            self.write(index);
+        }
+    }
+
+    /// Brings the models that are missing: reads one at a time in another thread
+    /// and sends at most one to the GPU per call. Returns whether there is still
+    /// something on its way.
+    ///
+    /// A model that fails is not drawn, and [`Self::model_errors`] tells why. Only
+    /// a lost GPU is an error.
+    pub fn load(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<bool, EngineError> {
+        if let Some(reading) = &self.reading {
+            let result = match reading.result.try_recv() {
+                Err(TryRecvError::Empty) => return Ok(true),
+                Ok(result) => result,
+                Err(TryRecvError::Disconnected) => Err(format!(
+                    "{}: reading it stopped halfway. Try again, and if it repeats, export the \
+                     model again",
+                    reading.file.display()
+                )),
+            };
+            if let Some(Reading { path, file, .. }) = self.reading.take() {
+                match result {
+                    Ok(read) => self.receive(path, &file, read, gpu, renderer)?,
+                    Err(error) => {
+                        self.errors.insert(path, error);
+                    }
+                }
+            }
+        }
+
+        let mut query = self.world.query::<&Model>();
+        let wanted: BTreeSet<&str> = query.iter(&self.world).map(|m| m.path.as_str()).collect();
+        // What nothing uses anymore is not wrong.
+        self.errors.retain(|path, _| wanted.contains(path.as_str()));
+        let missing = wanted
+            .into_iter()
+            .find(|&path| !self.models.contains_key(path) && !self.errors.contains_key(path));
+        let Some(path) = missing.map(str::to_owned) else {
+            return Ok(false);
+        };
+        let folder = self.path.as_deref().and_then(Path::parent);
+        let file = folder.unwrap_or(Path::new("")).join(&path);
+        match read(file.clone()) {
+            Ok(result) => self.reading = Some(Reading { path, file, result }),
+            Err(error) => {
+                let error = format!(
+                    "{}: could not start a thread to read it ({error}). Close other programs and \
+                     try again",
+                    file.display()
+                );
+                self.errors.insert(path, error);
+            }
+        }
+        Ok(true)
+    }
+
+    fn receive(
+        &mut self,
+        path: String,
+        file: &Path,
+        read: Read,
+        gpu: &Gpu,
+        renderer: &mut Renderer,
+    ) -> Result<(), EngineError> {
+        let Read {
+            mut model,
+            fingerprint,
+            hull,
+        } = read;
+        match send(&mut model, file, gpu, renderer) {
+            Ok(sent) => {
+                self.models.insert(path.clone(), sent);
+                self.files.insert(path.clone(), model);
+                self.hulls.insert(path.clone(), hull);
+                self.fingerprints.insert(path, fingerprint);
+            }
+            Err(
+                error @ EngineError::Model {
+                    source: RenderError::DeviceLost(_),
+                    ..
+                },
+            ) => return Err(error),
+            Err(error) => {
+                self.errors.insert(path, error.to_string());
+            }
+        }
+        Ok(())
+    }
+
+    /// Why each model that failed is not drawn, by [`Model::path`].
+    pub fn model_errors(&self) -> &BTreeMap<String, String> {
+        &self.errors
+    }
+
+    /// Lets [`Self::load`] try again the models that failed.
+    pub fn retry_models(&mut self) {
+        self.errors.clear();
+    }
+
+    /// Reads the light file next to the scene again. If it cannot be used, the sky
+    /// lights the scene.
+    pub fn reload_light(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<(), EngineError> {
+        self.light = None;
+        let Some(scene) = &self.path else {
+            return Ok(());
+        };
+        if let Some(file) = read_light(&light_path(scene))? {
+            self.light = Some((file.key, renderer.add_light(gpu, &file.light)?));
+        }
+        Ok(())
+    }
+
+    /// How the light file read by [`Self::reload_light`] stands. While a model it
+    /// depends on is missing, it is [`LightStatus::Unknown`]. Reads no file.
+    pub fn light_status(&self, document: &Document) -> LightStatus {
+        let baked = self.light.map(|(key, _)| key);
+        compare_light(document, baked, &self.fingerprints)
+    }
+
+    /// The clips of the model of an entity. Empty until it is loaded.
+    pub fn clip_names(&self, entity: &str) -> Vec<String> {
+        let model = self.get::<Model>(entity);
+        let file = model.and_then(|model| self.files.get(&model.path));
+        file.map_or_else(Vec::new, |file| {
+            file.clips.iter().map(|clip| clip.name.clone()).collect()
+        })
+    }
+
+    /// What to draw now, through the camera of the scene or through `camera`,
+    /// which takes the exposure and the bloom of the one of the scene.
+    pub fn scene(&mut self, camera: Option<render::Camera>) -> render::Scene {
+        let mut scene = extract(&mut self.world, &self.models, 1.0);
+        if let Some(camera) = camera {
+            scene.camera = render::Camera {
+                exposure: scene.camera.exposure,
+                ..camera
+            };
+        }
+        // Things may have the keys that others had in the last picture.
+        scene.camera.shot ^= self.rebuilds.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let light = self.light.filter(|_| self.uses_light);
+        scene.light = light.map(|(_, handle)| handle);
+        scene
+    }
+
+    /// From the entity to the world.
+    pub fn matrix(&self, entity: &str) -> Option<Mat4> {
+        self.ids.get(entity).map(|&entity| self.place(entity))
+    }
+
+    fn place(&self, entity: Entity) -> Mat4 {
+        let above = matrix_above(&self.world, entity);
+        let local = self.world.get::<Transform>(entity);
+        local.map_or(above, |local| above * local.matrix())
+    }
+
+    /// Smallest and largest corner, before [`Self::matrix`], of the shape and of
+    /// the model of an entity. `None` if it has neither, or its model is not
+    /// loaded.
+    pub fn bounds(&self, entity: &str) -> Option<(Vec3, Vec3)> {
+        let shape = self.get::<Shape>(entity).copied().map(shape_bounds);
+        let hull = self
+            .get::<Model>(entity)
+            .and_then(|model| self.hulls.get(&model.path));
+        let model = hull.and_then(|hull| hull.bounds);
+        shape
+            .into_iter()
+            .chain(model)
+            .reduce(|(low, high), (l, h)| (low.min(l), high.max(h)))
+    }
+
+    /// The id of the first entity that a ray hits, and how many meters away. At
+    /// the same distance, the last one in the document.
+    pub fn pick(&self, ray: Ray) -> Option<(String, f32)> {
+        let mut nearest: Option<(&str, f64)> = None;
+        for record in &self.records {
+            let Some(&entity) = self.ids.get(&record.id) else {
+                continue;
+            };
+            let shape = self.world.get::<Shape>(entity).copied();
+            let model = self.world.get::<Model>(entity).and_then(|model| {
+                let hull = self.hulls.get(&model.path)?;
+                Some((self.files.get(&model.path)?, hull))
+            });
+            if shape.is_none() && model.is_none() {
+                continue;
+            }
+            let matrix = self.place(entity);
+            let shape = shape.and_then(|shape| hit_shape(&ray, matrix, shape));
+            let model = model.and_then(|(model, hull)| hit_model(&ray, matrix, model, hull));
+            for distance in shape.into_iter().chain(model) {
+                if nearest.is_none_or(|(_, nearest)| distance <= nearest) {
+                    nearest = Some((&record.id, distance));
+                }
+            }
+        }
+        nearest.map(|(id, distance)| (id.to_owned(), distance as f32))
+    }
+
+    /// Lines in the world around what physics makes of an entity. A
+    /// `MeshCollider` needs its model loaded, and one with more than 4000 edges
+    /// only shows its box.
+    pub fn collider_lines(&self, entity: &str) -> Vec<[Vec3; 2]> {
+        self.ids.get(entity).map_or_else(Vec::new, |&entity| {
+            outline(&self.world, entity, self.place(entity), &self.files)
+        })
+    }
+
+    fn get<C: bevy_ecs::component::Component>(&self, entity: &str) -> Option<&C> {
+        self.world.get::<C>(*self.ids.get(entity)?)
+    }
+}
+
+/// Reads a model in another thread, along with all that takes long to work out.
+fn read(file: PathBuf) -> std::io::Result<Receiver<Result<Read, String>>> {
+    let (sender, receiver) = channel();
+    let work = move || {
+        let read = load_gltf(&file).map(|model| Read {
+            fingerprint: model.fingerprint(),
+            hull: Hull::of(&model),
+            model,
+        });
+        // Nobody waits for it once the preview is gone.
+        let _ = sender.send(read.map_err(|error| error.to_string()));
+    };
+    thread::Builder::new()
+        .name("model reader".to_owned())
+        .spawn(work)?;
+    Ok(receiver)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use bevy_ecs::hierarchy::ChildOf;
+    use quilha_render::{OffscreenTarget, View};
+
+    use super::*;
+    use crate::animation::tests::{Folder, figure, gpu};
+    use crate::scene::{
+        Camera, Command, ComponentKind, LightFile, Material, SceneApp, SceneId, light_key,
+    };
+    use crate::{CaptureOptions, capture};
+
+    fn document(entities: &str) -> Document {
+        let text = format!("(version: 1, entities: [{entities}])");
+        Document::from_ron(&text, "test.ron".as_ref()).unwrap()
+    }
+
+    fn set(document: &mut Document, entity: &str, component: ComponentData) {
+        let entity = entity.to_owned();
+        let command = Command::SetComponent { entity, component };
+        document.apply(command).unwrap();
+    }
+
+    fn at(x: f32) -> ComponentData {
+        ComponentData::Transform(Transform {
+            position: [x, 0.0, 0.0],
+            ..Default::default()
+        })
+    }
+
+    /// Loads all there is, one model per call at most.
+    fn finish(preview: &mut Preview, gpu: &Gpu, renderer: &mut Renderer) {
+        let start = Instant::now();
+        loop {
+            let before = preview.models.len();
+            let more = preview.load(gpu, renderer).unwrap();
+            assert!(preview.models.len() <= before + 1);
+            if !more {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(120), "never ends");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn renderer(gpu: &Gpu) -> Renderer {
+        Renderer::new(gpu, OffscreenTarget::FORMAT)
+    }
+
+    fn down(x: f32) -> Ray {
+        Ray {
+            origin: Vec3::new(x, 10.0, 0.0),
+            direction: Vec3::NEG_Y,
+        }
+    }
+
+    #[test]
+    fn the_camera_of_the_scene_gives_the_picture_of_capture() {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let scenes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../demos/model/scenes");
+        let mut document = Document::open(scenes.join("room.ron")).unwrap();
+        let size = (320, 180);
+        let expected = capture(
+            &mut SceneApp::from_document("Test", &document),
+            CaptureOptions { size, frames: 1 },
+        )
+        .unwrap();
+
+        let mut renderer = renderer(&gpu);
+        let target = OffscreenTarget::new(&gpu, size.0, size.1).unwrap();
+        let mut preview = Preview::new(&document);
+        preview.reload_light(&gpu, &mut renderer).unwrap();
+        assert_eq!(preview.light_status(&document), LightStatus::Unknown);
+        finish(&mut preview, &gpu, &mut renderer);
+        assert!(preview.model_errors().is_empty());
+        assert_eq!(preview.light_status(&document), LightStatus::Current);
+        let mut draw = |preview: &mut Preview| {
+            let scene = preview.scene(None);
+            target
+                .capture(&gpu, &mut renderer, View::Scene(&scene))
+                .unwrap()
+        };
+        assert!(draw(&mut preview) == expected, "another picture");
+
+        // Going away and back, both by parts and by making the world again.
+        let first = document.entities()[0].id.clone();
+        let model = document
+            .entities()
+            .iter()
+            .find(|entity| entity.component(ComponentKind::Model).is_some());
+        let model = model.unwrap().id.clone();
+        set(&mut document, &model, at(1.0));
+        preview.sync(&document);
+        assert!(draw(&mut preview) != expected, "the change does not show");
+        assert_eq!(preview.light_status(&document), LightStatus::Outdated);
+        document.apply(Command::Undo).unwrap();
+        preview.sync(&document);
+        assert!(draw(&mut preview) == expected, "another picture after undo");
+        document.apply(Command::Delete { entity: first }).unwrap();
+        preview.sync(&document);
+        document.apply(Command::Undo).unwrap();
+        preview.sync(&document);
+        assert!(draw(&mut preview) == expected, "another picture, rebuilt");
+    }
+
+    #[test]
+    fn a_changed_component_keeps_the_entity_and_its_place() {
+        let mut document = document(
+            r#"(id: "group", name: "Group"),
+            (id: "first", name: "First", parent: "group", components: [Shape(Cube)]),
+            (id: "second", name: "Second", parent: "group",
+                components: [Shape(Sphere), Material()]),
+            (id: "third", name: "Third", parent: "group", components: [Shape(Plane)]),"#,
+        );
+        let mut preview = Preview::new(&document);
+        let ids = preview.ids.clone();
+        let keys = |preview: &mut Preview| -> Vec<(u64, render::Shape)> {
+            let scene = preview.scene(None);
+            let objects = scene.objects.iter();
+            objects.map(|object| (object.key, object.shape)).collect()
+        };
+        let before = keys(&mut preview);
+
+        set(&mut document, "first", at(3.0));
+        let material = Material {
+            roughness: 0.25,
+            ..Default::default()
+        };
+        set(&mut document, "first", ComponentData::Material(material));
+        let command = Command::RemoveComponent {
+            entity: "second".to_owned(),
+            component: ComponentKind::Material,
+        };
+        document.apply(command).unwrap();
+        let (entity, name) = ("third".to_owned(), "Floor".to_owned());
+        document.apply(Command::Rename { entity, name }).unwrap();
+        preview.sync(&document);
+
+        assert_eq!(preview.ids, ids);
+        assert_eq!(preview.rebuilds, 0);
+        assert_eq!(keys(&mut preview), before);
+        let objects = preview.scene(None).objects;
+        assert_eq!(objects[0].transform.w_axis.x, 3.0);
+        assert_eq!(objects[0].material.roughness, 0.25);
+        assert!(preview.get::<Material>("second").is_none());
+        for (id, name) in [("first", "First"), ("second", "Second"), ("third", "Floor")] {
+            assert_eq!(preview.get::<SceneId>(id).unwrap().0, id);
+            assert_eq!(preview.get::<Name>(id).unwrap().as_str(), name);
+            let above = preview.get::<ChildOf>(id).unwrap().parent();
+            assert_eq!(above, ids["group"]);
+        }
+        // What its shape asked for is gone with it.
+        set(&mut document, "second", at(5.0));
+        preview.sync(&document);
+        let command = Command::RemoveComponent {
+            entity: "second".to_owned(),
+            component: ComponentKind::Transform,
+        };
+        document.apply(command).unwrap();
+        preview.sync(&document);
+        assert_eq!(preview.matrix("second"), Some(Mat4::IDENTITY));
+    }
+
+    #[test]
+    fn another_tree_is_followed_and_starts_another_shot() {
+        let mut document = document(
+            r#"(id: "camera", components: [Camera()]),
+            (id: "a", components: [Shape(Cube)]), (id: "b", components: [Shape(Sphere)]),"#,
+        );
+        let mut preview = Preview::new(&document);
+        let shot = preview.scene(None).camera.shot;
+        preview.sync(&document);
+        assert_eq!(preview.scene(None).camera.shot, shot);
+        let entity = "a".to_owned();
+        document.apply(Command::Delete { entity }).unwrap();
+        preview.sync(&document);
+        assert_eq!(preview.matrix("a"), None);
+        let scene = preview.scene(None);
+        assert_eq!(scene.objects.len(), 1);
+        assert_eq!(scene.objects[0].shape, render::Shape::Sphere);
+        assert_ne!(scene.camera.shot, shot);
+        // The camera of an editor goes through the same change.
+        let editor = render::Camera::default();
+        assert_ne!(preview.scene(Some(editor)).camera.shot, editor.shot);
+    }
+
+    #[test]
+    fn what_is_shown_is_not_in_the_document_and_can_be_undone() {
+        let mut document = document(
+            r#"(id: "box", components: [Shape(Cube)]), (id: "other", components: [Shape(Cube)]),"#,
+        );
+        let mut preview = Preview::new(&document);
+        let x = |preview: &Preview| preview.matrix("box").unwrap().w_axis.x;
+        preview.show("box", at(2.0));
+        preview.show("box", ComponentData::Material(Material::default()));
+        preview.show("nothing", at(2.0));
+        // As in every frame of a drag, with someone else editing.
+        preview.sync(&document);
+        set(&mut document, "other", at(7.0));
+        preview.sync(&document);
+        assert_eq!(x(&preview), 2.0);
+        assert_eq!(preview.scene(None).objects[0].transform.w_axis.x, 2.0);
+        preview.restore("box");
+        assert_eq!(x(&preview), 0.0);
+        assert!(preview.get::<Material>("box").is_none());
+
+        preview.show("box", at(2.0));
+        set(&mut document, "box", at(3.0));
+        preview.sync(&document);
+        assert_eq!(x(&preview), 3.0);
+        preview.restore("box");
+        assert_eq!(x(&preview), 3.0);
+    }
+
+    #[test]
+    fn an_editor_looks_through_its_own_camera() {
+        let document = document(
+            r#"(id: "camera", components: [Camera(exposure: 2.0, bloom: 0.5, fov_y: 30.0)]),"#,
+        );
+        let mut preview = Preview::new(&document);
+        let editor = render::Camera {
+            position: Vec3::new(1.0, 2.0, 3.0),
+            yaw: 0.5,
+            shot: 9,
+            ..Default::default()
+        };
+        let scene = preview.scene(Some(editor));
+        assert_eq!(scene.camera.position, editor.position);
+        assert_eq!((scene.camera.yaw, scene.camera.shot), (0.5, 9));
+        assert_eq!(scene.camera.fov_y, editor.fov_y);
+        assert_eq!((scene.camera.exposure, scene.effects.bloom), (2.0, 0.5));
+        assert_eq!(preview.ids.len(), 1);
+        let mut cameras = preview.world.query::<&Camera>();
+        assert_eq!(cameras.iter(&preview.world).count(), 1);
+    }
+
+    #[test]
+    fn a_model_added_later_appears_and_nothing_is_sent_again() {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let mut renderer = renderer(&gpu);
+        let folder = Folder::new("preview-models");
+        let mut document = folder.scene(r#"(id: "a"), (id: "b"),"#);
+        let mut preview = Preview::new(&document);
+        assert!(!preview.load(&gpu, &mut renderer).unwrap());
+        let model = |path: &str| {
+            let path = path.to_owned();
+            ComponentData::Model(Model { path })
+        };
+
+        set(&mut document, "a", model("figure.glb"));
+        preview.sync(&document);
+        assert!(preview.bounds("a").is_none());
+        assert!(preview.clip_names("a").is_empty());
+        finish(&mut preview, &gpu, &mut renderer);
+        assert_eq!(preview.clip_names("a"), ["stand", "bend"]);
+        assert!(preview.bounds("a").is_some());
+        let meshes = |preview: &mut Preview| -> Vec<_> {
+            let meshes = preview.scene(None).meshes;
+            meshes.iter().map(|part| (part.mesh, part.key)).collect()
+        };
+        let first = meshes(&mut preview);
+        assert_eq!(first.len(), 4);
+
+        set(&mut document, "a", at(1.0));
+        preview.sync(&document);
+        assert!(!preview.load(&gpu, &mut renderer).unwrap());
+        assert_eq!(meshes(&mut preview), first);
+        // Not even when the world is made again.
+        let entity = "b".to_owned();
+        document.apply(Command::Delete { entity }).unwrap();
+        preview.sync(&document);
+        assert!(!preview.load(&gpu, &mut renderer).unwrap());
+        assert_eq!(meshes(&mut preview), first);
+    }
+
+    #[test]
+    fn a_model_that_fails_leaves_the_others_and_can_be_tried_again() {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let mut renderer = renderer(&gpu);
+        let folder = Folder::new("preview-errors");
+        std::fs::write(folder.0.join("broken.glb"), "not a model").unwrap();
+        let mut document = folder.scene(
+            r#"(id: "bad", components: [Model(path: "broken.glb")]),
+            (id: "good", components: [Model(path: "figure.glb")]),
+            (id: "late", components: [Model(path: "later.glb")]),"#,
+        );
+        let mut preview = Preview::new(&document);
+        finish(&mut preview, &gpu, &mut renderer);
+        assert_eq!(preview.scene(None).meshes.len(), 4);
+        let errors: Vec<&String> = preview.model_errors().keys().collect();
+        assert_eq!(errors, ["broken.glb", "later.glb"]);
+        assert!(preview.model_errors()["later.glb"].contains("later.glb"));
+
+        std::fs::write(folder.0.join("later.glb"), figure(Some(0.0))).unwrap();
+        // Not by itself.
+        assert!(!preview.load(&gpu, &mut renderer).unwrap());
+        preview.retry_models();
+        finish(&mut preview, &gpu, &mut renderer);
+        assert_eq!(preview.scene(None).meshes.len(), 8);
+        let errors: Vec<&String> = preview.model_errors().keys().collect();
+        assert_eq!(errors, ["broken.glb"]);
+
+        let entity = "bad".to_owned();
+        document.apply(Command::Delete { entity }).unwrap();
+        preview.sync(&document);
+        assert!(!preview.load(&gpu, &mut renderer).unwrap());
+        assert!(preview.model_errors().is_empty());
+    }
+
+    #[test]
+    fn the_light_is_compared_once_its_models_are_there() {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let mut renderer = renderer(&gpu);
+        let folder = Folder::new("preview-light");
+        let mut document = folder.scene(
+            r#"(id: "room", components: [LightVolume()]),
+            (id: "statue", components: [Model(path: "figure.glb")]),"#,
+        );
+        let scene = document.path().unwrap().to_owned();
+        let mut preview = Preview::new(&document);
+        preview.reload_light(&gpu, &mut renderer).unwrap();
+        assert_eq!(preview.light_status(&document), LightStatus::Missing);
+
+        let model = load_gltf(&folder.0.join("figure.glb")).unwrap();
+        let models = HashMap::from([("figure.glb".to_owned(), model.fingerprint())]);
+        let file = LightFile {
+            key: light_key(&document, &models),
+            light: Default::default(),
+        };
+        std::fs::write(light_path(&scene), file.to_bytes()).unwrap();
+        preview.reload_light(&gpu, &mut renderer).unwrap();
+        assert_eq!(preview.light_status(&document), LightStatus::Unknown);
+        assert!(preview.scene(None).light.is_some());
+        finish(&mut preview, &gpu, &mut renderer);
+        assert_eq!(preview.light_status(&document), LightStatus::Current);
+        // What moves has no part in it, even if its model is not there.
+        let command = Command::Create {
+            id: None,
+            name: "Crate".to_owned(),
+            parent: None,
+            components: vec![
+                ComponentData::Model(Model {
+                    path: "missing.glb".to_owned(),
+                }),
+                ComponentKind::Animation.default_data(),
+            ],
+        };
+        document.apply(command).unwrap();
+        preview.sync(&document);
+        assert_eq!(preview.light_status(&document), LightStatus::Current);
+        set(&mut document, "statue", at(1.0));
+        preview.sync(&document);
+        assert_eq!(preview.light_status(&document), LightStatus::Outdated);
+
+        // Without a box, the file is there but not used.
+        let command = Command::RemoveComponent {
+            entity: "room".to_owned(),
+            component: ComponentKind::LightVolume,
+        };
+        document.apply(command).unwrap();
+        preview.sync(&document);
+        assert_eq!(preview.light_status(&document), LightStatus::NotUsed);
+        assert!(preview.scene(None).light.is_none());
+        document.apply(Command::Undo).unwrap();
+        preview.sync(&document);
+        assert!(preview.scene(None).light.is_some());
+
+        std::fs::write(light_path(&scene), "broken").unwrap();
+        assert!(preview.reload_light(&gpu, &mut renderer).is_err());
+        assert!(preview.scene(None).light.is_none());
+        assert_eq!(preview.light_status(&document), LightStatus::Missing);
+    }
+
+    #[test]
+    fn a_scene_saved_in_another_folder_has_other_models_and_light() {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let mut renderer = renderer(&gpu);
+        let folder = Folder::new("preview-folder");
+        let mut document = folder.scene(
+            r#"(id: "room", components: [LightVolume()]),
+            (id: "statue", components: [Model(path: "figure.glb")]),"#,
+        );
+        let file = LightFile {
+            key: 0,
+            light: Default::default(),
+        };
+        let light = light_path(document.path().unwrap());
+        std::fs::write(light, file.to_bytes()).unwrap();
+        let mut preview = Preview::new(&document);
+        preview.reload_light(&gpu, &mut renderer).unwrap();
+        finish(&mut preview, &gpu, &mut renderer);
+        let elsewhere = folder.0.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let command = Command::Save {
+            path: Some(elsewhere.join("scene.ron")),
+            overwrite: false,
+        };
+        document.apply(command).unwrap();
+        preview.sync(&document);
+        finish(&mut preview, &gpu, &mut renderer);
+        assert!(preview.model_errors().contains_key("figure.glb"));
+        assert!(preview.scene(None).meshes.is_empty());
+        assert_eq!(preview.light_status(&document), LightStatus::Missing);
+    }
+
+    #[test]
+    fn a_click_hits_what_is_in_front() {
+        let document = document(
+            r#"(id: "floor", components: [Transform(scale: (50.0, 1.0, 50.0)), Shape(Plane)]),
+            (id: "rig", components: [Transform(position: (4.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 90.0), scale: (2.0, 1.0, 1.0))]),
+            (id: "arm", parent: "rig", components: [Transform(position: (1.0, 0.0, 0.0),
+                scale: (1.0, 3.0, 1.0)), Shape(Cube)]),
+            (id: "twin", components: [Transform(position: (-4.0, 1.0, 0.0)), Shape(Cube)]),
+            (id: "same", components: [Transform(position: (-4.0, 1.0, 0.0)), Shape(Cube)]),
+            (id: "flat", components: [Transform(position: (-8.0, 1.0, 0.0),
+                scale: (1.0, 0.0001, 1.0)), Shape(Cube)]),
+            (id: "lamp", components: [Transform(position: (0.0, 5.0, 0.0)), PointLight()]),"#,
+        );
+        let mut preview = Preview::new(&document);
+        let check = |preview: &Preview, x: f32, id: &str, meters: f32| {
+            let (hit, distance) = preview.pick(down(x)).unwrap();
+            assert_eq!(hit, id, "at {x}");
+            assert!((distance - meters).abs() < 1e-3, "{hit} at {distance}");
+        };
+        check(&preview, 0.0, "floor", 10.0);
+        // The rig turns its X up: the arm is 3 m along the X of the world and
+        // from 1 to 3 m high.
+        check(&preview, 4.0, "arm", 7.0);
+        check(&preview, 5.4, "arm", 7.0);
+        check(&preview, 5.6, "floor", 10.0);
+        check(&preview, -8.0, "flat", 9.0);
+        // The same every time.
+        check(&preview, -4.0, "same", 8.5);
+        assert_eq!(preview.pick(down(100.0)), None);
+
+        // Where it is seen, not where the document says.
+        preview.show("twin", at(0.0));
+        check(&preview, 0.0, "twin", 9.5);
+        assert_eq!(
+            preview.bounds("floor"),
+            Some((Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 0.0, 0.5)))
+        );
+        assert_eq!(preview.bounds("lamp"), None);
+        assert_eq!(preview.bounds("nothing"), None);
+    }
+
+    #[test]
+    fn a_click_hits_the_triangles_of_a_model() {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let mut renderer = renderer(&gpu);
+        let folder = Folder::new("preview-pick");
+        std::fs::write(folder.0.join("bent.glb"), figure(Some(1.2))).unwrap();
+        let document = folder.scene(
+            r#"(id: "wall", components: [Transform(position: (0.0, 1.0, -3.0),
+                scale: (9.0, 9.0, 1.0)), Shape(Cube)]),
+            (id: "statue", components: [Model(path: "bent.glb"), MeshCollider()]),"#,
+        );
+        let mut preview = Preview::new(&document);
+        assert!(preview.collider_lines("statue").is_empty());
+        finish(&mut preview, &gpu, &mut renderer);
+        let hit = |x: f32, y: f32| {
+            let ray = Ray {
+                origin: Vec3::new(x, y, 5.0),
+                direction: Vec3::NEG_Z,
+            };
+            preview.pick(ray).unwrap().0
+        };
+        assert_eq!(hit(0.25, 0.5), "statue");
+        // Inside of its box, but its upper half leans to the other side.
+        let (low, high) = preview.bounds("statue").unwrap();
+        assert!(low.x < 0.7 && 0.7 < high.x && 1.8 < high.y + 0.5);
+        assert_eq!(hit(0.7, high.y - 0.05), "wall");
+        assert!(!preview.collider_lines("statue").is_empty());
+        assert!(preview.collider_lines("wall").is_empty());
+    }
+}

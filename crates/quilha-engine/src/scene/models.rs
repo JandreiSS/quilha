@@ -50,16 +50,27 @@ pub(crate) fn upload_models(
 ) -> Result<(Models, Fingerprints), EngineError> {
     let (mut models, mut fingerprints) = (Models::new(), Fingerprints::new());
     for (path, model) in files {
-        let parts = upload_model(model, gpu, renderer).map_err(|source| EngineError::Model {
-            path: folder.join(path),
-            source,
-        })?;
-        let rig = Rig::of(model);
-        models.insert(path.clone(), GpuModel { parts, rig });
         fingerprints.insert(path.clone(), model.fingerprint());
-        model.images = Vec::new();
+        let sent = send(model, &folder.join(path), gpu, renderer)?;
+        models.insert(path.clone(), sent);
     }
     Ok((models, fingerprints))
+}
+
+/// Sends one model to the GPU and drops its images. `file` is only for errors.
+pub(super) fn send(
+    model: &mut quilha_assets::Model,
+    file: &Path,
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+) -> Result<GpuModel, EngineError> {
+    let parts = upload_model(model, gpu, renderer).map_err(|source| EngineError::Model {
+        path: file.to_owned(),
+        source,
+    })?;
+    model.images = Vec::new();
+    let rig = Rig::of(model);
+    Ok(GpuModel { parts, rig })
 }
 
 /// What is wrong with [`Animation::clip`](super::Animation::clip), if anything.

@@ -401,6 +401,11 @@ impl Renderer {
 
     /// Draws `view` to `target`, whose size in pixels is `size`, as the next
     /// frame of a window.
+    ///
+    /// Call it inside [`OffscreenTarget::draw_with`](crate::OffscreenTarget::draw_with),
+    /// [`WindowSurface::draw_with`](crate::WindowSurface::draw_with) or
+    /// [`Gpu::checked`], which report what the GPU refuses. If they return an
+    /// error, call [`Renderer::discard_frame`].
     pub fn render(
         &mut self,
         gpu: &Gpu,
@@ -514,8 +519,13 @@ impl Renderer {
         Ok(())
     }
 
-    /// Makes again what a frame refused by the GPU may have left broken.
-    pub(crate) fn discard_frame(&mut self) {
+    /// Makes again, in the next frame, what one that failed may have left broken.
+    /// Meshes, textures, materials and light stay.
+    ///
+    /// Whoever calls [`Renderer::render`] calls this when the frame fails. The
+    /// methods that take a renderer, such as
+    /// [`OffscreenTarget::frame`](crate::OffscreenTarget::frame), already do.
+    pub fn discard_frame(&mut self) {
         self.pool = TexturePool::default();
         self.environment.forget();
         self.shadow_maps.forget();
