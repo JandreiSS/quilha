@@ -842,11 +842,13 @@
                     path: "../assets/can.glb",
                 ),
                 Body(Dynamic),
-                BoxCollider(
-                    size: (0.11, 0.14, 0.11),
+                CylinderCollider(
+                    radius: 0.055,
+                    height: 0.14,
                     offset: (0.0, 0.0, 0.0),
                     friction: 0.6,
                     bounce: 0.2,
+                    rolling: 0.5,
                     mass: 1.0,
                     sensor: false,
                 ),
@@ -865,11 +867,13 @@
                     path: "../assets/can.glb",
                 ),
                 Body(Dynamic),
-                BoxCollider(
-                    size: (0.11, 0.14, 0.11),
+                CylinderCollider(
+                    radius: 0.055,
+                    height: 0.14,
                     offset: (0.0, 0.0, 0.0),
                     friction: 0.6,
                     bounce: 0.35,
+                    rolling: 0.5,
                     mass: 0.3,
                     sensor: false,
                 ),

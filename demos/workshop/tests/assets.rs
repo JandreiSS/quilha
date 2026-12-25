@@ -45,8 +45,8 @@ fn the_scene_has_what_the_game_uses() {
         ("crate-1", ComponentKind::Body),
         ("crate-6", ComponentKind::Body),
         ("ball", ComponentKind::BallCollider),
-        ("can-1", ComponentKind::Body),
-        ("can-2", ComponentKind::Body),
+        ("can-1", ComponentKind::CylinderCollider),
+        ("can-2", ComponentKind::CylinderCollider),
         ("toolbox", ComponentKind::Body),
         ("window", ComponentKind::BoxCollider),
         ("lamp-store", ComponentKind::Model),
@@ -159,8 +159,8 @@ fn triangles(model: &Model) -> Vec<[Vec3; 3]> {
         .collect()
 }
 
-/// Everything that stops others, by id. A ball is the box around it, and so is
-/// the player.
+/// Everything that stops others, by id. A ball is the box around it, and so are
+/// a can and the player.
 fn solids(document: &Document) -> BTreeMap<String, Solid> {
     let mut solids = BTreeMap::new();
     for entity in document.entities() {
@@ -174,6 +174,11 @@ fn solids(document: &Document) -> BTreeMap<String, Solid> {
                     let center = at.transform_point3(collider.offset.into());
                     let size = Vec3::splat(collider.radius * 2.0);
                     Solid::cuboid(Mat4::from_translation(center), size, Vec3::ZERO)
+                }
+                ComponentData::CylinderCollider(collider) => {
+                    let wide = collider.radius * 2.0;
+                    let size = Vec3::new(wide, collider.height, wide);
+                    Solid::cuboid(at, size, collider.offset.into())
                 }
                 ComponentData::Walker(walker) => {
                     let wide = walker.radius * 2.0;

@@ -419,6 +419,60 @@ impl Default for BallCollider {
     }
 }
 
+/// A solid cylinder for physics, such as a can or a wheel. It stands along the
+/// `Y` of the entity and rolls on its side.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[require(Transform)]
+#[serde(default, deny_unknown_fields)]
+pub struct CylinderCollider {
+    /// Meters, times the larger of X and Z of `Transform.scale`.
+    #[reflect(@0.001..=500.0_f32)]
+    pub radius: f32,
+    /// Meters, times the Y of `Transform.scale`.
+    #[reflect(@0.001..=1000.0_f32)]
+    pub height: f32,
+    /// From the entity to the center of the cylinder, in local meters.
+    pub offset: [f32; 3],
+    /// 0 is ice; larger values slide less.
+    #[reflect(@0.0..=2.0_f32)]
+    pub friction: f32,
+    /// Part of the speed kept after a hit: 0 stays down and 1 comes back as high.
+    /// Of two things that touch, the one that bounces more counts.
+    #[reflect(@0.0..=1.0_f32)]
+    pub bounce: f32,
+    /// How soon it stops rolling: 0 never does.
+    #[reflect(@0.0..=20.0_f32)]
+    pub rolling: f32,
+    /// Kilograms. Only counts in a moving body.
+    #[reflect(@0.01..=10000.0_f32)]
+    pub mass: f32,
+    /// Blocks nothing and only tells what is inside of it.
+    pub sensor: bool,
+}
+
+impl Default for CylinderCollider {
+    fn default() -> Self {
+        let BoxCollider {
+            size: _,
+            offset,
+            friction,
+            bounce,
+            mass,
+            sensor,
+        } = BoxCollider::default();
+        Self {
+            radius: 0.5,
+            height: 1.0,
+            offset,
+            friction,
+            bounce,
+            rolling: BallCollider::default().rolling,
+            mass,
+            sensor,
+        }
+    }
+}
+
 /// The triangles of the `Model` of the same entity, as a solid. For what does
 /// not move.
 #[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -593,6 +647,7 @@ components!(
     MeshCollider,
     Walker,
     Animation,
+    CylinderCollider,
 );
 
 impl fmt::Display for ComponentKind {

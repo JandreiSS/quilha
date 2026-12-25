@@ -431,6 +431,7 @@ pub fn light_key(document: &Document, models: &HashMap<String, u64>) -> u64 {
                 ComponentData::Body(_)
                 | ComponentData::BoxCollider(_)
                 | ComponentData::BallCollider(_)
+                | ComponentData::CylinderCollider(_)
                 | ComponentData::MeshCollider(_)
                 | ComponentData::Walker(_)
                 | ComponentData::Animation(_) => continue,
@@ -734,7 +735,8 @@ mod tests {
             r#"Model(path: "boat.glb")"#,
             r#"Model(path: "boat.glb"), MeshCollider()"#,
         );
-        for text in [solid, ball, mesh] {
+        let can = SCENE.replace("Shape(Cube)", "Shape(Cube), CylinderCollider()");
+        for text in [solid, ball, can, mesh] {
             assert_ne!(text, SCENE);
             assert_eq!(key_of(&text, 1), key, "{text}");
         }

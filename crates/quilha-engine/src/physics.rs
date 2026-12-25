@@ -21,8 +21,8 @@ use rapier3d::parry::query::{ShapeCastOptions, contact};
 use rapier3d::pipeline::{PhysicsWorld, QueryFilter, QueryFilterFlags, QueryPipeline};
 
 use crate::scene::{
-    BallCollider, Body, BoxCollider, MeshCollider, Model, ModelFiles, Motion, SceneId, Transform,
-    Walker, descend,
+    BallCollider, Body, BoxCollider, CylinderCollider, MeshCollider, Model, ModelFiles, Motion,
+    SceneId, Transform, Walker, descend,
 };
 
 /// Meters per second, each second.
@@ -122,6 +122,7 @@ enum Carry {
 enum Kind {
     Box,
     Ball,
+    Cylinder,
     Mesh,
     Walker,
 }
@@ -131,6 +132,7 @@ enum Kind {
 enum Form {
     Box(BoxCollider),
     Ball(BallCollider),
+    Cylinder(CylinderCollider),
     Mesh { form: MeshCollider, path: String },
     Walker { height: f32, radius: f32 },
 }
@@ -603,6 +605,10 @@ impl Physics {
             let kinds = [
                 (Kind::Box, world.get::<BoxCollider>(entity).is_some()),
                 (Kind::Ball, world.get::<BallCollider>(entity).is_some()),
+                (
+                    Kind::Cylinder,
+                    world.get::<CylinderCollider>(entity).is_some(),
+                ),
                 (Kind::Mesh, world.get::<MeshCollider>(entity).is_some()),
                 (Kind::Walker, walker.is_some()),
             ];
@@ -733,11 +739,15 @@ impl Physics {
             return;
         };
         let groups = body.map_or(groups(WORLD, WORLD | WALKER), body_groups);
-        if let Form::Ball(ball) = &form
-            && !ball.sensor
+        let rolling = match &form {
+            Form::Ball(ball) if !ball.sensor => Some(ball.rolling),
+            Form::Cylinder(cylinder) if !cylinder.sensor => Some(cylinder.rolling),
+            _ => None,
+        };
+        if let Some(rolling) = rolling
             && let Some(body) = parent.and_then(|body| self.rapier.bodies.get_mut(body))
         {
-            body.set_angular_damping(ball.rolling);
+            body.set_angular_damping(rolling);
         }
         let handle = match build(&form, place, models) {
             Ok(builder) => {
@@ -856,7 +866,7 @@ impl Physics {
                 let Some((_, contact)) = pair.find_deepest_contact() else {
                     continue;
                 };
-                // Boxes and balls have no parts, so this is all there is to it.
+                // Boxes, balls and cylinders have no parts, so this is all there is to it.
                 let local = if pair.collider1 == handle {
                     contact.local_p1
                 } else {
@@ -1032,6 +1042,7 @@ fn form(world: &World, entity: Entity, kind: Kind) -> Option<Form> {
     Some(match kind {
         Kind::Box => Form::Box(world.get::<BoxCollider>(entity)?.clone()),
         Kind::Ball => Form::Ball(world.get::<BallCollider>(entity)?.clone()),
+        Kind::Cylinder => Form::Cylinder(world.get::<CylinderCollider>(entity)?.clone()),
         Kind::Mesh => Form::Mesh {
             form: world.get::<MeshCollider>(entity)?.clone(),
             path: model_path(world, entity).to_owned(),
@@ -1048,6 +1059,7 @@ fn is_current(form: &Form, world: &World, entity: Entity) -> bool {
     match form {
         Form::Box(form) => world.get::<BoxCollider>(entity) == Some(form),
         Form::Ball(form) => world.get::<BallCollider>(entity) == Some(form),
+        Form::Cylinder(form) => world.get::<CylinderCollider>(entity) == Some(form),
         Form::Mesh { form, path } => {
             world.get::<MeshCollider>(entity) == Some(form) && model_path(world, entity) == path
         }
@@ -1082,6 +1094,16 @@ fn build(form: &Form, place: Mat4, models: &ModelFiles) -> Result<ColliderBuilde
         Form::Ball(form) => {
             let largest = scale.into_iter().fold(0.0, f32::max);
             ColliderBuilder::ball(size(form.radius * largest))
+                .position(at(form.offset))
+                .friction(form.friction)
+                .restitution(form.bounce)
+                .restitution_combine_rule(CoefficientCombineRule::Max)
+                .mass(weight(form.mass, form.sensor))
+                .sensor(form.sensor)
+        }
+        Form::Cylinder(form) => {
+            let half = size(form.height * scale[1] / 2.0);
+            ColliderBuilder::cylinder(half, size(form.radius * scale[0].max(scale[2])))
                 .position(at(form.offset))
                 .friction(form.friction)
                 .restitution(form.bounce)
@@ -1758,6 +1780,35 @@ mod tests {
             let speed = stage.physics.velocity(id).unwrap()[0].length();
             assert_eq!(speed < 0.05, stops, "{rolling}: {speed}");
         }
+    }
+
+    #[test]
+    fn a_cylinder_rolls_on_its_side_and_not_on_its_end() {
+        for (turn, rolls) in [(90.0, true), (0.0, false)] {
+            // Lying, its axis is along X.
+            let mut stage = Stage::new(&format!(
+                r#"{FLOOR}(id: "can", components: [
+                    Transform(position: (0.0, 0.07, 0.0), rotation: (0.0, 0.0, {turn:?})),
+                    Body(Dynamic), CylinderCollider(radius: 0.055, height: 0.14, mass: 1.0)]),"#
+            ));
+            stage.step(30);
+            let id = stage.ids["can"];
+            stage.physics.set_velocity(id, Vec3::Z, Vec3::ZERO);
+            stage.step(120);
+            let at = stage.position("can");
+            assert_eq!(at.z > 0.8, rolls, "{turn}: {at}");
+            let height = if rolls { 0.055 } else { 0.07 };
+            assert!((at.y - height).abs() < 0.005, "{turn}: {at}");
+        }
+    }
+
+    #[test]
+    fn a_cylinder_follows_the_scale() {
+        let stage = Stage::new(
+            r#"(id: "can", components: [Transform(scale: (4.0, 3.0, 1.0)), CylinderCollider()]),"#,
+        );
+        assert!((stage.down(1.9).unwrap().point.y - 1.5).abs() < 1e-3);
+        assert_eq!(stage.down(2.1), None);
     }
 
     #[test]

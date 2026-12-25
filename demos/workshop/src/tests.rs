@@ -756,6 +756,37 @@ fn a_ball_bounces_and_a_crate_does_not() {
 }
 
 #[test]
+fn a_can_dropped_on_the_edge_of_a_crate_falls_and_rolls() {
+    let mut run = Run::new();
+    run.put("crate-4", Vec3::new(1.5, 0.225, 1.0), 0.0);
+    run.put("can-1", Vec3::new(1.5, 0.8, 1.24), 0.0);
+    let mut turned = 0.0;
+    let mut before = None;
+    for _ in 0..SECOND * 3 {
+        run.wait(1);
+        let kept = Rc::new(Cell::new(Vec3::ZERO));
+        let axis = Rc::clone(&kept);
+        run.change(move |_, stage| {
+            let can = stage.entity("can-1").unwrap();
+            let [_, spin] = stage.physics.velocity(can).unwrap();
+            let up = stage.world.get::<Transform>(can).unwrap().matrix().y_axis;
+            // Only what goes around its own axis, lying on the floor.
+            let up = up.truncate();
+            axis.set(if up.y.abs() < 0.1 {
+                up * spin.dot(up)
+            } else {
+                Vec3::ZERO
+            });
+        });
+        turned += kept.get().length() * DT * 2.0;
+        before = Some(run.place("can-1"));
+    }
+    let at = before.unwrap();
+    assert!(at.y < 0.06, "{at}");
+    assert!(turned > std::f32::consts::PI, "{turned} rad, {at}");
+}
+
+#[test]
 fn light_things_fly_farther_and_follow_the_hands_sooner() {
     let throw = |id: &'static str| {
         let mut run = Run::new();

@@ -238,6 +238,7 @@ fn physics(entities: &[EntityRecord], ids: &HashMap<&str, usize>, issues: &mut V
             let sensor = match data {
                 ComponentData::BoxCollider(collider) => collider.sensor,
                 ComponentData::BallCollider(collider) => collider.sensor,
+                ComponentData::CylinderCollider(collider) => collider.sensor,
                 ComponentData::MeshCollider(_) => false,
                 _ => continue,
             };
@@ -427,8 +428,8 @@ fn report_cycle(
 mod tests {
     use super::*;
     use crate::scene::{
-        BallCollider, BoxCollider, Camera, Material, MeshCollider, Model, SpotLight, Sun,
-        Transform, Walker, schemas,
+        BallCollider, BoxCollider, Camera, CylinderCollider, Material, MeshCollider, Model,
+        SpotLight, Sun, Transform, Walker, schemas,
     };
 
     fn entity(id: &str, components: Vec<ComponentData>) -> EntityRecord {
@@ -825,6 +826,8 @@ mod tests {
             assert_eq!(alone, [Problem::BodyWithoutCollider], "{kind:?}");
             let ball = ComponentData::BallCollider(BallCollider::default());
             assert_eq!(problems(vec![body(kind), ball]), []);
+            let can = ComponentData::CylinderCollider(CylinderCollider::default());
+            assert_eq!(problems(vec![body(kind), can]), []);
             let below = [
                 entity("a", vec![body(kind)]),
                 child("b", "a", Vec::new()),

@@ -128,11 +128,11 @@ pub enum Problem {
     #[error("{0}")]
     BadBox(String),
     #[error(
-        "MeshCollider uses the triangles of the Model of the same entity, and there is none. Add a Model, or use BoxCollider or BallCollider instead"
+        "MeshCollider uses the triangles of the Model of the same entity, and there is none. Add a Model, or use BoxCollider, BallCollider or CylinderCollider instead"
     )]
     MeshColliderWithoutModel,
     #[error(
-        "MeshCollider is for what does not move, and \"{body}\" is a Body(Dynamic). Use BoxCollider or BallCollider, or change that body"
+        "MeshCollider is for what does not move, and \"{body}\" is a Body(Dynamic). Use BoxCollider, BallCollider or CylinderCollider, or change that body"
     )]
     MovingMeshCollider { body: String },
     #[error(
@@ -140,7 +140,7 @@ pub enum Problem {
     )]
     TwoMovers { mover: String },
     #[error(
-        "a moving Body has no collider, here or below. Add a BoxCollider or a BallCollider before the Body"
+        "a moving Body has no collider, here or below. Add a BoxCollider, a BallCollider or a CylinderCollider before the Body"
     )]
     BodyWithoutCollider,
     #[error(
