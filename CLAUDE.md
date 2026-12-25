@@ -12,6 +12,9 @@ cargo run -- run model --file caminho.glb   abre outro modelo, .gltf ou .glb
 cargo run -- run model-ortho                o mesmo modelo, sem perspectiva
 cargo run -- shot demo --out out/demo.png   desenha sem janela e salva a imagem
 cargo run -- info                           mostra a GPU em uso
+cargo run --release -- run workshop         abre a oficina (física, porta, personagem e menu)
+cargo run --release -- run workshop --record roteiro.ron   grava as entradas; `play` as repete
+cargo run --release -- play workshop --input roteiro.ron   roda o roteiro sem janela (`--steps`, `--out`, `--size`)
 
 cargo run -- run cena.ron                   abre um arquivo de cena (`shot` também aceita)
 cargo run -- check cena.ron                 valida a cena e seus modelos e lista os erros
@@ -19,20 +22,23 @@ cargo run -- inspect cena.ron --json        mostra a cena em JSON; sem `--json`,
 cargo run -- schema                         componentes, campos, limites e descrições em JSON
 cargo run -- apply comandos.ron             executa uma lista de comandos
 cargo run --release -- bake cena.ron        pré-calcula a luz indireta e salva `cena.light`
-cargo run --release -- profile cena.ron     mede CPU e GPU por passe (`--size`, `--frames`, `--json`)
+cargo run --release -- profile cena.ron     mede CPU e GPU por passe (`--size`, `--frames`, `--json`, `--input`)
+cargo run --release -- bake demos/workshop/scenes/workshop.ron   luz da oficina (~22 s)
+cargo run -p demo-workshop --example make_workshop   gera os modelos da oficina (sem `--release`)
+cargo run --release -p demo-workshop --example film -- roteiro.ron 200 20 1280x720 out/film   salva quadros de um roteiro
 ```
 
 Dados saem em stdout; log e erros, em stderr. Erro termina com código diferente de 0.
 
-`profile` mede sem janela, após 30 quadros de aquecimento. Mostra mediana e p95 em ms, por passe e no total. O CPU de um passe cobre só a gravação dos comandos, então o total é maior que a soma. Tabelas do céu e da BRDF só são feitas quando mudam: não aparecem no profile, pois rodam no aquecimento. Cenas de referência, em `demos/model/scenes`: `reference.ron` (M4, externa) e `room.ron` (M5, interna). Meça sempre em `--release`.
+`profile` mede sem janela, após 30 quadros de aquecimento. Mostra mediana e p95 em ms, por passe e no total. O CPU de um passe cobre só a gravação dos comandos, então o total é maior que a soma. Tabelas do céu e da BRDF só são feitas quando mudam: não aparecem no profile, pois rodam no aquecimento. Cenas de referência, em `demos/model/scenes`: `reference.ron` (M4, externa) e `room.ron` (M5, interna). Meça sempre em `--release`. Com `--input`, o roteiro roda um passo por quadro, e o aquecimento faz parte dele.
 
-Nas demos: WASD move, Q e E descem e sobem, Shift acelera, botão direito do mouse olha, Esc fecha.
+Nas demos de câmera livre (`basic`, `model`): WASD move, Q e E descem e sobem, Shift acelera, botão direito do mouse olha, Esc fecha. Na oficina (`workshop`): WASD ou setas andam, Shift corre, Espaço pula, E usa, pega ou solta, o mouse olha, Esc pausa e o menu tem Sair. Detalhes em `docs/M6.md`.
 
 Variáveis:
 
 - `QUILHA_LOG=debug`: log.
 - `WGPU_BACKEND=dx12`: backend gráfico; o padrão é Vulkan.
-- `QUILHA_SHADER_DIR=crates/quilha-render/src/shaders`: lê os 23 arquivos `.wgsl` dessa pasta (a lista está em `crates/quilha-render/src/shaders.rs`) e aplica cada edição na janela aberta. Um arquivo faltando ou um shader inválido vira erro no log e o anterior continua em uso. Sem a variável, valem os shaders embutidos.
+- `QUILHA_SHADER_DIR=crates/quilha-render/src/shaders`: lê os 23 arquivos `.wgsl` da lista em `crates/quilha-render/src/shaders.rs` (`mipmap.wgsl`, que só prepara texturas, fica de fora) e aplica cada edição na janela aberta. Um arquivo faltando ou um shader inválido vira erro no log e o anterior continua em uso. Sem a variável, valem os shaders embutidos.
 
 ## Verificação
 
@@ -45,6 +51,7 @@ QUILHA_REQUIRE_GPU=1 cargo test --workspace
 ```
 
 - Mudança visual: gere a imagem com `shot`, **abra e olhe**. Para ver rastro ou cintilação, grave uma sequência com `cargo run --release -p demo-model --example flythrough -- cena.ron 60 1280x720 pasta`. Se for intencional, atualize as referências com `QUILHA_UPDATE_GOLDEN=1 cargo test -p demo-basic` (ou `demo-model`). `demo-model` também tem `reference.png` e `room.png`.
+- Oficina: `QUILHA_UPDATE_GOLDEN=1 cargo test -p demo-workshop` atualiza `demos/workshop/tests/golden/workshop.png` (passo 860 do roteiro, 480×270). Os testes longos são `cargo test -p demo-workshop --lib -- --ignored`, que levam minutos.
 - Com `WGPU_BACKEND=dx12`, rode os testes com `-- --test-threads=1`: em paralelo, a camada de depuração do D3D12 às vezes derruba o processo de testes (ver `docs/M4.md`).
 - As referências em `demos/*/tests/golden` foram geradas em uma NVIDIA com Vulkan e podem variar em outra GPU.
 - Nunca clique nem digite em janelas reais enquanto o dono usa o PC. Para conferir a janela, apenas capture a tela.
@@ -55,13 +62,16 @@ QUILHA_REQUIRE_GPU=1 cargo test --workspace
 quilha-core    log e tempo
 quilha-render  GPU, malhas, texturas, materiais, shaders e cena a desenhar; não conhece janela, entrada nem jogo
 quilha-assets  importa glTF e GLB para dados de CPU; não conhece a GPU
-quilha-engine  trait App, janela, entrada, câmera livre, captura sem janela, cenas e envio de modelos à GPU
+quilha-engine  trait App, janela, entrada, câmera livre, captura sem janela, cenas, envio de modelos à GPU; módulos de física (`physics.rs`), personagem (`character.rs`), animação, áudio e o trait `Game`
 quilha-cli     comando `quilha`
 demos/basic   ambiente inicial e exemplo de uso
 demos/model   mostra um glTF, sozinho ou em uma cena (`scenes/harbor.ron`)
+demos/workshop oficina jogável: regras em `src/`, geradores dos modelos em `examples/`
 ```
 
 Um `App` tem `load` (opcional: envia recursos à GPU uma vez), `update` (entrada e tempo) e `view` (o que desenhar). `run` o executa em uma janela e `capture`, sem janela, com passo fixo. O mesmo `Renderer` atende aos dois.
+
+Um jogo é um `GameApp<G>`, que também é um `App`. `Game::start` roda uma vez, `Game::step(stage, input)` roda a 60 Hz e `Game::overlay` devolve a interface. `Stage` dá `world`, `physics`, `audio` e `paused`.
 
 `Renderer::add_mesh`, `add_texture` e `add_material` devolvem identificadores tipados, usados em `Scene::meshes`. Os recursos duram tanto quanto o renderer. `upload_model` envia um modelo importado e devolve o que pôr em `Scene::meshes`. O barco da demo é gerado por `cargo run -p demo-model --example make_boat`, e a sala, por `make_room` (sem `--release`, para repetir os mesmos bytes).
 
@@ -76,6 +86,7 @@ Passes de um quadro, em ordem (`renderer.rs`):
 7. `temporal`: TAA. Não há MSAA.
 8. `bloom down` e `bloom up`.
 9. `tonemap`: AgX, para a tela.
+10. `overlay`: textos e caixas da interface sobre a imagem final. Só existe se houver itens.
 
 
 - `graph.rs` roda os passes na ordem em que são declarados. A partir do que cada um lê e escreve, deduz limpeza, uso das texturas e timestamps. Para acrescentar um passe, use `Graph::pass` com um `PassSpec`; os outros não mudam.
@@ -146,7 +157,16 @@ Os outros são `Delete` (com os filhos), `Rename`, `Reparent`, `RemoveComponent`
 - `SetComponent` troca o componente inteiro: campo omitido volta ao padrão.
 - `Load` apaga o histórico e recusa descartar mudanças não salvas sem `discard_changes: true`.
 
-Componente novo: uma struct em `component.rs`, com `///` em cada campo (vira a descrição do esquema) e limite em `#[reflect(@min..=max)]` (vale para o esquema e a validação). Depois, o nome em `components!` e o uso em `extract`.
+Componente novo: uma struct em `component.rs`, com `///` em cada campo (vira a descrição do esquema) e limite em `#[reflect(@min..=max)]` (vale para o esquema e a validação). Depois, o nome em `components!` e o uso em `extract`. Novos entram no fim de `components!`: a ordem entra na chave da luz (`kind as u64`), e inserir antes invalida `room.light`.
+
+## Jogo
+
+- Regras usam só o `Input` e o passo (`FIXED_DT`, 1/60 s), nunca o tempo real. A imagem interpola entre dois passos. Por isso um roteiro gravado (`run --record`) repete o jogo com `play`.
+- Na física, nunca iterar `HashMap` nem query sem ordenar: a repetição depende da ordem.
+- Física atrás de `Physics`; o rapier fica em `physics.rs` e `character.rs`. `Body` (`Fixed`, `Dynamic`, `Kinematic`), `BoxCollider`, `BallCollider`, `MeshCollider`, `Walker` e `Animation` são componentes. `validate.rs` recusa combinações inválidas e diz como corrigir. Um `Walker` por cena.
+- Esqueleto: `Scene::poses` leva as juntas de cada malha. O shader de vértice (`common.wgsl`, `bend`) lê influências e juntas de buffers de armazenamento (bindings 14 e 15). A pose anterior dá o vetor de movimento. Limites: 1024 ossos por pele, 256 clipes.
+- Áudio fica mudo até `window_opened`. Teste e captura nunca tocam som.
+- Luz da oficina: `workshop.light` vem do `bake` acima. `static_entities` deixa de fora o que se move (`Walker`, `Animation`, corpo dinâmico ou cinemático, e o que está abaixo deles). Mover um caixote não invalida a luz. `demos/workshop/tests/golden.rs` exige a luz atual.
 
 ## Convenções
 
