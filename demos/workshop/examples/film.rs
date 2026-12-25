@@ -1,0 +1,52 @@
+//! Plays a script and saves some of its frames as a window would show them. For
+//! looking for trails and flicker without opening a window:
+//!
+//! `cargo run --release -p demo-workshop --example film -- demos/workshop/scripts/tour.ron 200 20 1280x720 out/film`
+//!
+//! saves the 20 frames after step 200. `still.png` is a capture of the last,
+//! which it should look like.
+
+use std::error::Error;
+use std::path::Path;
+
+use quilha_engine::render::{Gpu, OffscreenTarget, Renderer};
+use quilha_engine::scene::Document;
+use quilha_engine::{App, InputScript};
+
+const DT: f32 = 1.0 / 60.0;
+/// Frames drawn and not saved, for what builds up over time.
+const WARMUP: usize = 30;
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let arguments: Vec<_> = std::env::args().skip(1).collect();
+    let [script, skip, frames, size, folder] = arguments.as_slice() else {
+        return Err("usage: film SCRIPT.ron SKIP FRAMES WIDTHxHEIGHT FOLDER".into());
+    };
+    let (skip, frames): (usize, usize) = (skip.parse()?, frames.parse()?);
+    let (width, height) = size
+        .split_once('x')
+        .ok_or("the size must be like 1280x720")?;
+    let folder = Path::new(folder);
+    std::fs::create_dir_all(folder)?;
+
+    let script = InputScript::from_ron(&std::fs::read_to_string(script)?, Path::new(script))?;
+    let mut game = demo_workshop::open(&Document::open(Path::new(demo_workshop::SCENE))?)?;
+    let gpu = Gpu::headless()?;
+    let target = OffscreenTarget::new(&gpu, width.parse()?, height.parse()?)?;
+    let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+    game.load(&gpu, &mut renderer)?;
+
+    for (step, input) in script.inputs().take(skip + frames).enumerate() {
+        game.update(&input, DT);
+        if step + WARMUP < skip {
+            continue;
+        }
+        let image = target.frame(&gpu, &mut renderer, game.view())?;
+        if step >= skip {
+            image.save(folder.join(format!("{:04}.png", step + 1)))?;
+        }
+    }
+    let image = target.capture(&gpu, &mut renderer, game.view())?;
+    image.save(folder.join("still.png"))?;
+    Ok(())
+}
