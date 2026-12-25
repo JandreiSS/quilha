@@ -28,7 +28,7 @@ fn path(name: &str) -> PathBuf {
 
 #[test]
 fn the_tour_shows_the_workshop_with_its_baked_light() {
-    let document = Document::open(&path("scenes/workshop.ron")).expect("the scene is valid");
+    let document = Document::open(path("scenes/workshop.ron")).expect("the scene is valid");
     check_models(&document).expect("its models load");
     assert_eq!(
         check_light(&document).expect("the light can be read"),
