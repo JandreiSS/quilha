@@ -268,13 +268,16 @@ pub enum LightStatus {
     /// The scene or a model changed since the bake.
     Outdated,
     Current,
+    /// There is a file, but a model that the light depends on was not read, so
+    /// they cannot be compared. Only [`Preview`](super::Preview) says it.
+    Unknown,
 }
 
 impl LightStatus {
     /// What to tell about the light of the scene at `scene`, if anything.
     pub fn advice(self, scene: &Path) -> Option<String> {
         let cause = match self {
-            Self::NotUsed | Self::Current => return None,
+            Self::NotUsed | Self::Current | Self::Unknown => return None,
             Self::Missing => "the light of this scene is not baked, so the sky lights it",
             Self::Outdated => "the baked light is from before the last changes to the scene",
         };
@@ -320,6 +323,42 @@ pub(crate) fn static_entities(document: &Document) -> Vec<EntityRecord> {
     still
 }
 
+/// Whether any of the [`static_entities`] has a box to bake.
+pub(super) fn uses_light(still: &[EntityRecord]) -> bool {
+    still.iter().flat_map(|e| &e.components).any(|data| {
+        matches!(
+            data.kind(),
+            ComponentKind::LightVolume | ComponentKind::ReflectionProbe
+        )
+    })
+}
+
+/// How a light file with the key `baked` stands. Reads no file: `loaded` has the
+/// models read so far.
+pub(super) fn compare_light(
+    document: &Document,
+    baked: Option<u64>,
+    loaded: &Fingerprints,
+) -> LightStatus {
+    let still = static_entities(document);
+    if !uses_light(&still) {
+        return LightStatus::NotUsed;
+    }
+    let Some(baked) = baked else {
+        return LightStatus::Missing;
+    };
+    let unread = still.iter().flat_map(|e| &e.components).any(
+        |data| matches!(data, ComponentData::Model(model) if !loaded.contains_key(&model.path)),
+    );
+    if unread {
+        LightStatus::Unknown
+    } else if light_key(document, loaded) == baked {
+        LightStatus::Current
+    } else {
+        LightStatus::Outdated
+    }
+}
+
 /// Compares the light file next to the scene with the scene and its models.
 pub fn check_light(document: &Document) -> Result<LightStatus, LightFileError> {
     find_light(document, Fingerprints::new()).map(|(status, _)| status)
@@ -331,14 +370,7 @@ pub(crate) fn find_light(
     document: &Document,
     loaded: Fingerprints,
 ) -> Result<(LightStatus, Option<LightFile>), LightFileError> {
-    let entities = static_entities(document);
-    let used = entities.iter().flat_map(|e| &e.components).any(|data| {
-        matches!(
-            data.kind(),
-            ComponentKind::LightVolume | ComponentKind::ReflectionProbe
-        )
-    });
-    if !used {
+    if !uses_light(&static_entities(document)) {
         return Ok((LightStatus::NotUsed, None));
     }
     let Some(scene) = document.path() else {

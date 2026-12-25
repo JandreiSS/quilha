@@ -13,7 +13,7 @@ use rapier3d::dynamics::{CoefficientCombineRule, RigidBody};
 use rapier3d::dynamics::{RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType};
 use rapier3d::geometry::{
     Collider, ColliderBuilder, ColliderHandle, Group, InteractionGroups, InteractionTestMode, Ray,
-    Shape,
+    Shape, TypedShape,
 };
 use rapier3d::math::{Pose, Rotation, Vector};
 use rapier3d::parry::bounding_volume::BoundingVolume;
@@ -1155,6 +1155,174 @@ fn triangles(model: &assets::Model, place: Mat4) -> (Vec<Vector>, Vec<[u32; 3]>)
     (vertices, indices)
 }
 
+/// Above this many edges, a mesh is outlined by its box.
+const MAX_EDGES: usize = 4000;
+/// Of a circle.
+const SEGMENTS: usize = 32;
+
+/// Lines in the world around everything that physics makes of `entity`, whose
+/// matrix is `matrix`. Made from the very shapes of the simulation. A
+/// `MeshCollider` whose model is not in `models` has none, and one with more than
+/// [`MAX_EDGES`] only shows its box.
+pub(crate) fn outline(
+    world: &World,
+    entity: Entity,
+    matrix: Mat4,
+    models: &ModelFiles,
+) -> Vec<[Vec3; 2]> {
+    let mut lines = Vec::new();
+    if !matrix.is_finite() {
+        return lines;
+    }
+    let kinds = [
+        Kind::Box,
+        Kind::Ball,
+        Kind::Cylinder,
+        Kind::Mesh,
+        Kind::Walker,
+    ];
+    for form in kinds.map(|kind| form(world, entity, kind)) {
+        let Some(form) = form else {
+            continue;
+        };
+        if let Form::Mesh { path, .. } = &form
+            && let Some(model) = models.get(path)
+        {
+            // Not even made: it would take long.
+            let corners = model.instances.iter().map(|instance| {
+                let primitive = &model.primitives[instance.primitive];
+                primitive.indices.len()
+            });
+            if corners.sum::<usize>() / 3 > MAX_EDGES {
+                lines.extend(model_box(model, matrix).into_iter().flatten());
+                continue;
+            }
+        }
+        // As in `sync_collider`: a capsule only takes the place of its body.
+        let (place, body) = match form {
+            Form::Walker { .. } => (Mat4::IDENTITY, rigid(matrix)),
+            _ => (matrix, Pose::IDENTITY),
+        };
+        let Ok(collider) = build(&form, place, models) else {
+            continue;
+        };
+        let pose = body * collider.position;
+        let center = outward(pose.translation);
+        let axes = [Vector::X, Vector::Y, Vector::Z].map(|axis| outward(pose.rotation * axis));
+        let [x, y, z] = axes;
+        match collider.shape.as_typed_shape() {
+            TypedShape::Cuboid(cuboid) => {
+                let half = outward(cuboid.half_extents);
+                lines.extend(box_lines(|corner| {
+                    let corner = corner * half;
+                    center + x * corner.x + y * corner.y + z * corner.z
+                }));
+            }
+            TypedShape::Ball(ball) => {
+                let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| axis * ball.radius);
+                for (a, b) in [(x, y), (y, z), (z, x)] {
+                    arc(&mut lines, center, a, b, SEGMENTS);
+                }
+            }
+            TypedShape::Cylinder(cylinder) => {
+                let (x, z) = (x * cylinder.radius, z * cylinder.radius);
+                tube(&mut lines, center, x, y * cylinder.half_height, z);
+            }
+            TypedShape::Capsule(capsule) => {
+                let half = y * capsule.half_height();
+                let [x, y, z] = axes.map(|axis| axis * capsule.radius);
+                tube(&mut lines, center, x, half, z);
+                for side in [x, z] {
+                    arc(&mut lines, center + half, side, y, SEGMENTS / 2);
+                    arc(&mut lines, center - half, side, -y, SEGMENTS / 2);
+                }
+            }
+            TypedShape::TriMesh(mesh) => {
+                let edges = mesh_edges(mesh.vertices(), mesh.indices());
+                if edges.len() > MAX_EDGES {
+                    if let Form::Mesh { path, .. } = &form {
+                        let around = models.get(path).and_then(|model| model_box(model, matrix));
+                        lines.extend(around.into_iter().flatten());
+                    }
+                } else {
+                    lines.extend(edges);
+                }
+            }
+            _ => {}
+        }
+    }
+    lines
+}
+
+/// The 12 edges of a box. `place` takes corners with coordinates of -1 and 1.
+fn box_lines(place: impl Fn(Vec3) -> Vec3) -> [[Vec3; 2]; 12] {
+    std::array::from_fn(|edge| {
+        let (axis, corner) = (edge / 4, edge % 4);
+        let sign = |bit| if corner & bit == 0 { -1.0 } else { 1.0 };
+        [-1.0, 1.0].map(|along| {
+            let mut point = Vec3::ZERO;
+            point[axis] = along;
+            point[(axis + 1) % 3] = sign(1);
+            point[(axis + 2) % 3] = sign(2);
+            place(point)
+        })
+    })
+}
+
+/// `count` segments of the circle through `center + a` and `center + b`, starting
+/// at `a` and passing by `b`.
+fn arc(lines: &mut Vec<[Vec3; 2]>, center: Vec3, a: Vec3, b: Vec3, count: usize) {
+    let point = |step: usize| {
+        let turn = step as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
+        center + a * turn.cos() + b * turn.sin()
+    };
+    lines.extend((0..count).map(|step| [point(step), point(step + 1)]));
+}
+
+/// Two circles, `half` to each side of `center`, joined by four lines.
+fn tube(lines: &mut Vec<[Vec3; 2]>, center: Vec3, x: Vec3, half: Vec3, z: Vec3) {
+    arc(lines, center + half, x, z, SEGMENTS);
+    arc(lines, center - half, x, z, SEGMENTS);
+    lines.extend([x, -x, z, -z].map(|side| [center + side - half, center + side + half]));
+}
+
+/// The box around what [`triangles`] gives, aligned with the model.
+fn model_box(model: &assets::Model, matrix: Mat4) -> Option<[[Vec3; 2]; 12]> {
+    let (points, _) = triangles(model, Mat4::IDENTITY);
+    let (low, high) = points
+        .into_iter()
+        .map(|point| (point, point))
+        .reduce(|(low, high), (point, _)| (low.min(point), high.max(point)))?;
+    let (center, half) = (outward((low + high) / 2.0), outward((high - low) / 2.0));
+    Some(box_lines(|corner| {
+        matrix.transform_point3(center + corner * half)
+    }))
+}
+
+/// Each edge once. Triangles that meet often have vertices of their own at the
+/// same place, so edges are compared by position.
+fn mesh_edges(vertices: &[Vector], triangles: &[[u32; 3]]) -> Vec<[Vec3; 2]> {
+    let mut edges: Vec<[[u32; 3]; 2]> = triangles
+        .iter()
+        .flat_map(|&[a, b, c]| [[a, b], [b, c], [c, a]])
+        .map(|ends| {
+            // Adding zero turns -0.0 into 0.0.
+            let mut ends = ends.map(|end| {
+                let point = vertices[end as usize].to_array();
+                point.map(|value| (value + 0.0).to_bits())
+            });
+            ends.sort_unstable();
+            ends
+        })
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+    edges
+        .into_iter()
+        .map(|ends| ends.map(|end| Vec3::from_array(end.map(f32::from_bits))))
+        .collect()
+}
+
 /// It is where it is: nothing to draw in between.
 fn stop_motion(world: &mut World, entity: Entity) {
     if let Some(before) = world.get::<Transform>(entity).cloned() {
@@ -1826,5 +1994,125 @@ mod tests {
         assert_eq!(name(&stage.world, stage.ids["floor"]), "\"floor\"");
         let new = stage.world.spawn_empty().id();
         assert!(name(&stage.world, new).contains("created by the game"));
+    }
+
+    /// Smallest and largest corner of what [`outline`] draws for an entity.
+    fn outlined(stage: &Stage, id: &str) -> Option<[Vec3; 2]> {
+        let entity = stage.ids[id];
+        let local = stage.world.get::<Transform>(entity).unwrap().matrix();
+        let matrix = matrix_above(&stage.world, entity) * local;
+        let lines = outline(&stage.world, entity, matrix, &stage.models);
+        let points = lines.into_iter().flatten().map(|point| [point, point]);
+        points.reduce(|[low, high], [point, _]| [low.min(point), high.max(point)])
+    }
+
+    #[test]
+    fn outlines_fit_the_colliders_of_the_simulation() {
+        let place = "position: (1.0, 2.0, 3.0), rotation: (20.0, 40.0, 0.0), \
+                     scale: (2.0, 0.5, 3.0)";
+        let offset = "offset: (0.3, -0.2, 0.1)";
+        for (kind, body, component) in [
+            (
+                Kind::Box,
+                "",
+                format!("BoxCollider(size: (1.0, 2.0, 0.5), {offset})"),
+            ),
+            (
+                Kind::Ball,
+                "",
+                format!("BallCollider(radius: 0.4, {offset})"),
+            ),
+            (
+                Kind::Cylinder,
+                "",
+                format!("CylinderCollider(radius: 0.4, height: 1.5, {offset})"),
+            ),
+            (
+                Kind::Mesh,
+                "",
+                "Model(path: \"ground.glb\"), MeshCollider()".to_owned(),
+            ),
+            (
+                Kind::Walker,
+                "",
+                "Walker(height: 1.6, radius: 0.25)".to_owned(),
+            ),
+            // Placed relative to a body, which has no scale.
+            (
+                Kind::Box,
+                "Body(Dynamic), ",
+                format!("BoxCollider(size: (1.0, 2.0, 0.5), {offset})"),
+            ),
+            (
+                Kind::Cylinder,
+                "Body(Kinematic), ",
+                format!("CylinderCollider(radius: 0.4, height: 1.5, {offset})"),
+            ),
+        ] {
+            // One that leans is refused.
+            let place = match kind {
+                Kind::Walker => place.replace("20.0, 40.0", "0.0, 40.0"),
+                _ => place.to_owned(),
+            };
+            let stage = Stage::new(&format!(
+                "(id: \"rig\", components: [Transform(position: (5.0, 0.0, 0.0), \
+                 rotation: (0.0, 30.0, 0.0), scale: (1.0, 2.0, 1.0))]),
+                 (id: \"solid\", parent: \"rig\", components: [Transform({place}), \
+                 {body}{component}]),"
+            ));
+            let record = &stage.physics.colliders[&(stage.ids["solid"], kind)];
+            let real = stage.physics.collider(record).unwrap().compute_aabb();
+            let [low, high] = outlined(&stage, "solid").unwrap();
+            // A circle of 32 sides is up to 0.5% smaller than a round one.
+            let slack = (outward(real.maxs) - outward(real.mins)).max_element() * 0.01;
+            let case = format!("{body}{component}: {low} {high}, not {real:?}");
+            assert!(low.abs_diff_eq(outward(real.mins), slack), "{case}");
+            assert!(high.abs_diff_eq(outward(real.maxs), slack), "{case}");
+        }
+    }
+
+    #[test]
+    fn outlines_show_each_edge_once_and_large_meshes_as_a_box() {
+        let mesh = "(id: \"mesh\", components: [Model(path: \"ground.glb\"), MeshCollider()]),";
+        let mut stage = Stage::new(mesh);
+        let count = |stage: &Stage| {
+            let mesh = stage.ids["mesh"];
+            outline(&stage.world, mesh, Mat4::IDENTITY, &stage.models).len()
+        };
+        // Four sides and the diagonal.
+        assert_eq!(count(&stage), 5);
+        let small = outlined(&stage, "mesh").unwrap();
+        // A model may have vertices of its own for each triangle.
+        let ground = stage.models.get_mut("ground.glb").unwrap();
+        let primitive = &mut ground.primitives[0];
+        let corners: Vec<u32> = primitive.indices.clone();
+        let split = corners.iter().map(|&i| primitive.positions[i as usize]);
+        primitive.positions = split.collect();
+        primitive.normals = vec![Vec3::Y; 6];
+        primitive.uvs = vec![glam::Vec2::ZERO; 6];
+        primitive.indices = (0..6).collect();
+        assert_eq!(count(&stage), 5);
+
+        let ground = stage.models.get_mut("ground.glb").unwrap();
+        ground.primitives[0].indices = [0, 1, 2, 3, 4, 5].repeat(MAX_EDGES);
+        assert_eq!(count(&stage), 12);
+        assert_eq!(outlined(&stage, "mesh").unwrap(), small);
+        stage.models.clear();
+        assert_eq!(count(&stage), 0);
+    }
+
+    #[test]
+    fn what_is_nowhere_or_not_solid_has_no_outline() {
+        let stage = Stage::new(&format!("{FLOOR}(id: \"empty\"),"));
+        let of =
+            |id: &str, matrix| outline(&stage.world, stage.ids[id], matrix, &stage.models).len();
+        assert_eq!(of("empty", Mat4::IDENTITY), 0);
+        assert_eq!(of("floor", Mat4::IDENTITY), 12);
+        assert_eq!(of("floor", Mat4::from_scale(Vec3::NAN)), 0);
+        for scale in [Vec3::ZERO, Vec3::new(-1.0, 1.0, 1.0)] {
+            let floor = stage.ids["floor"];
+            let lines = outline(&stage.world, floor, Mat4::from_scale(scale), &stage.models);
+            assert!(lines.iter().flatten().all(|point| point.is_finite()));
+        }
     }
 }
