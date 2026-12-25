@@ -69,8 +69,10 @@ impl Menu {
             self.selected = (self.selected + 1) % count;
         }
         let under = input.cursor().and_then(row_at);
-        // Only when it moves, or it would not let the keys choose.
-        if input.cursor() != self.cursor
+        // Only when it moves, or it would not let the keys choose. Where it is
+        // when the menu opens is not a movement.
+        if self.cursor.is_some()
+            && input.cursor() != self.cursor
             && let Some(row) = under
         {
             self.selected = row;
@@ -249,7 +251,17 @@ mod tests {
     #[test]
     fn a_cursor_at_rest_lets_the_keys_choose() {
         let mut menu = Menu::new(1.0);
-        let over_quit = Input::default().with_cursor(Vec2::new(0.0, row_y(2)));
+        let over = |row| Input::default().with_cursor(Vec2::new(0.0, row_y(row)));
+        let over_quit = over(2);
+        // Where it already was when the menu opened.
+        for _ in 0..2 {
+            menu.open();
+            menu.step(&over_quit);
+            assert_eq!(menu.selected, 0);
+            let enter = over_quit.clone().with_pressed(Action::Confirm);
+            assert_eq!(menu.step(&enter), Some(Choice::Resume));
+        }
+        menu.step(&over(0));
         menu.step(&over_quit);
         assert_eq!(menu.selected, 2);
         menu.step(&over_quit.clone().with_pressed(Action::Forward));

@@ -30,7 +30,7 @@ cargo run --release -p demo-workshop --example film -- roteiro.ron 200 20 1280x7
 
 Dados saem em stdout; log e erros, em stderr. Erro termina com código diferente de 0.
 
-`profile` mede sem janela, após 30 quadros de aquecimento. Mostra mediana e p95 em ms, por passe e no total. O CPU de um passe cobre só a gravação dos comandos, então o total é maior que a soma. Tabelas do céu e da BRDF só são feitas quando mudam: não aparecem no profile, pois rodam no aquecimento. Cenas de referência, em `demos/model/scenes`: `reference.ron` (M4, externa) e `room.ron` (M5, interna). Meça sempre em `--release`. Com `--input`, o roteiro roda um passo por quadro, e o aquecimento faz parte dele.
+`profile` mede sem janela, após 30 quadros de aquecimento. Mostra mediana, p95 e máximo em ms, por passe e no total (o máximo da GPU só sai no `--json`). O CPU de um passe cobre só a gravação dos comandos, então o total é maior que a soma. Tabelas do céu e da BRDF só são feitas quando mudam: não aparecem no profile, pois rodam no aquecimento. Cenas de referência, em `demos/model/scenes`: `reference.ron` (M4, externa) e `room.ron` (M5, interna). Meça sempre em `--release`. Com `--input`, o roteiro roda um passo por quadro, e o aquecimento faz parte dele.
 
 Nas demos de câmera livre (`basic`, `model`): WASD move, Q e E descem e sobem, Shift acelera, botão direito do mouse olha, Esc fecha. Na oficina (`workshop`): WASD ou setas andam, Shift corre, Espaço pula, E usa, pega ou solta, o mouse olha, Esc pausa e o menu tem Sair. Detalhes em `docs/M6.md`.
 
@@ -163,7 +163,7 @@ Componente novo: uma struct em `component.rs`, com `///` em cada campo (vira a d
 
 - Regras usam só o `Input` e o passo (`FIXED_DT`, 1/60 s), nunca o tempo real. A imagem interpola entre dois passos. Por isso um roteiro gravado (`run --record`) repete o jogo com `play`.
 - Na física, nunca iterar `HashMap` nem query sem ordenar: a repetição depende da ordem.
-- Física atrás de `Physics`; o rapier fica em `physics.rs` e `character.rs`. `Body` (`Fixed`, `Dynamic`, `Kinematic`), `BoxCollider`, `BallCollider`, `MeshCollider`, `Walker` e `Animation` são componentes. `validate.rs` recusa combinações inválidas e diz como corrigir. Um `Walker` por cena.
+- Física atrás de `Physics`; o rapier fica em `physics.rs` e `character.rs`. `Body` (`Fixed`, `Dynamic`, `Kinematic`), `BoxCollider`, `BallCollider`, `MeshCollider`, `Walker` e `Animation` são componentes. `validate.rs` recusa combinações inválidas e diz como corrigir. Um `Walker` por cena. Use `MeshCollider` só em malha simples: milhares de triângulos em volta do personagem custam milissegundos por passo. Peça detalhada recebe caixas, como a plataforma da oficina.
 - Esqueleto: `Scene::poses` leva as juntas de cada malha. O shader de vértice (`common.wgsl`, `bend`) lê influências e juntas de buffers de armazenamento (bindings 14 e 15). A pose anterior dá o vetor de movimento. Limites: 1024 ossos por pele, 256 clipes.
 - Áudio fica mudo até `window_opened`. Teste e captura nunca tocam som.
 - Luz da oficina: `workshop.light` vem do `bake` acima. `static_entities` deixa de fora o que se move (`Walker`, `Animation`, corpo dinâmico ou cinemático, e o que está abaixo deles). Mover um caixote não invalida a luz. `demos/workshop/tests/golden.rs` exige a luz atual.

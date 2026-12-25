@@ -21,7 +21,8 @@ const FASTEST_TURN: f32 = 10.0;
 /// to squeeze things into each other.
 const STRENGTH: f32 = 1.5;
 /// Meters from its place at which it slips, if it lasts for `SLIP` steps:
-/// turning around fast leaves it behind for a moment.
+/// turning around fast leaves it behind for a moment. So does losing sight of
+/// it, or it would follow from the other side of a wall.
 const TOO_FAR: f32 = 0.9;
 const SLIP: u32 = SECOND / 3;
 /// Meters per second it keeps when let go.
@@ -36,8 +37,8 @@ struct Held {
     entity: Entity,
     /// How it is turned, seen by who carries it.
     turn: Quat,
-    /// Steps in a row it was too far.
-    far: u32,
+    /// Steps in a row it was too far, or behind something.
+    lost: u32,
 }
 
 /// Whether hands can lift it.
@@ -59,7 +60,7 @@ impl Carry {
         self.held = Some(Held {
             entity,
             turn: facing(eye).inverse() * turn,
-            far: 0,
+            lost: 0,
         });
     }
 
@@ -88,13 +89,11 @@ impl Carry {
             self.held = None;
             return false;
         };
-        let way = eye.position + eye.direction * DISTANCE - Vec3::from_array(at.position);
-        held.far = if way.length() > TOO_FAR {
-            held.far + 1
-        } else {
-            0
-        };
-        if held.far >= SLIP {
+        let at = Vec3::from_array(at.position);
+        let way = eye.position + eye.direction * DISTANCE - at;
+        let lost = way.length() > TOO_FAR || is_hidden(stage, walker, eye, entity, at);
+        held.lost = if lost { held.lost + 1 } else { 0 };
+        if held.lost >= SLIP {
             self.let_go(stage);
             return true;
         }
@@ -116,6 +115,19 @@ impl Carry {
 }
 
 const GRAVITY: f32 = 9.81;
+
+/// Whether a wall, the door or anything else that is not loose is between the
+/// eyes and the center of `entity`.
+fn is_hidden(stage: &Stage, walker: Entity, eye: Eye, entity: Entity, at: Vec3) -> bool {
+    let way = at - eye.position;
+    let Some(direction) = way.try_normalize() else {
+        return false;
+    };
+    let hit = stage
+        .physics
+        .cast_ray(eye.position, direction, way.length(), Some(walker));
+    hit.is_some_and(|hit| hit.entity != entity && stage.physics.mass(hit.entity).is_none())
+}
 
 /// Where someone looks, without up and down.
 fn facing(eye: Eye) -> Quat {

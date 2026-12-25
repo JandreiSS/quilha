@@ -229,6 +229,55 @@ fn what_moves_starts_on_top_of_something_and_inside_of_nothing() {
     assert_eq!(found, 11, "6 crates, a ball, 3 small things and the player");
 }
 
+/// It is seen as planks and walked on as boxes.
+#[test]
+fn the_platform_is_solid_where_it_is_seen() {
+    let document = document();
+    let solids = solids(&document);
+    let boxes: Vec<_> = solids
+        .iter()
+        .filter(|(id, _)| id.starts_with("platform"))
+        .collect();
+    assert_eq!(boxes.len(), 4, "the platform, two steps and the ramp");
+    let planks: Vec<Vec3> = triangles(&model("platform"))
+        .into_iter()
+        .flatten()
+        .collect();
+    let point = |at| Solid::cuboid(Mat4::from_translation(at), Vec3::splat(0.004), Vec3::ZERO);
+    for &at in &planks {
+        let inside = boxes
+            .iter()
+            .any(|(_, solid)| point(at).overlap(solid) > 0.0);
+        assert!(inside, "the plank at {at} is not solid");
+    }
+    for (id, solid) in boxes {
+        // Those of the tops: the ramp is as thick as to end in the platform.
+        for &corner in solid.corners.iter().filter(|corner| corner.y > 0.1) {
+            let near = planks.iter().map(|at| at.distance(corner));
+            let near = near.fold(f32::MAX, f32::min);
+            assert!(near < 0.03, "{id} has no plank at {corner}: {near} m");
+        }
+    }
+}
+
+/// Walking next to thousands of them takes milliseconds.
+#[test]
+fn what_is_solid_has_few_triangles() {
+    let document = document();
+    let solid = document.entities().iter().filter_map(|entity| {
+        entity.component(ComponentKind::MeshCollider)?;
+        match entity.component(ComponentKind::Model) {
+            Some(ComponentData::Model(model)) => Some(model.path.clone()),
+            _ => None,
+        }
+    });
+    for path in solid {
+        let name = Path::new(&path).file_stem().and_then(|name| name.to_str());
+        let count = triangles(&model(name.expect("it has a name"))).len();
+        assert!(count < 4000, "{path} has {count}");
+    }
+}
+
 #[test]
 fn the_door_turns_both_ways_without_touching_its_frame() {
     let document = document();

@@ -25,8 +25,8 @@ fn table(profile: &Profile) -> String {
         .iter()
         .map(|pass| pass.name.len())
         .fold("update".len(), usize::max);
-    let line = |name: &str, [frames, a, b, c, d]: [String; 5]| {
-        format!("{name:widest$}  {frames:>6}  {a:>10}  {b:>8}  {c:>10}  {d:>8}")
+    let line = |name: &str, [frames, a, b, c, d, e]: [String; 6]| {
+        format!("{name:widest$}  {frames:>6}  {a:>10}  {b:>8}  {c:>8}  {d:>10}  {e:>8}")
     };
     let row = |name: &str, frames: u32, times: Times| {
         let number = |value: f64| format!("{value:.3}");
@@ -35,12 +35,20 @@ fn table(profile: &Profile) -> String {
             frames.to_string(),
             number(times.cpu.median),
             number(times.cpu.p95),
+            number(times.cpu.max),
             gpu(times.gpu.map(|gpu| gpu.median)),
             gpu(times.gpu.map(|gpu| gpu.p95)),
         ];
         line(name, columns)
     };
-    let header = ["frames", "CPU median", "CPU p95", "GPU median", "GPU p95"];
+    let header = [
+        "frames",
+        "CPU median",
+        "CPU p95",
+        "CPU max",
+        "GPU median",
+        "GPU p95",
+    ];
     let mut lines = vec![
         format!("{} | {} | {}", device.name, device.backend, device.driver),
         format!(
@@ -77,10 +85,12 @@ mod tests {
             cpu: Spread {
                 median: ms,
                 p95: ms * 2.0,
+                max: ms * 5.0,
             },
             gpu: gpu.then_some(Spread {
                 median: ms * 3.0,
                 p95: ms * 4.0,
+                max: ms * 6.0,
             }),
         };
         Profile {
@@ -96,6 +106,7 @@ mod tests {
             update: Spread {
                 median: 0.25,
                 p95: 0.5,
+                max: 0.75,
             },
             passes: vec![PassProfile {
                 name: "a long pass",
@@ -112,12 +123,12 @@ mod tests {
             "Some GPU | Vulkan | 1.0\n\
              2560x1440, 120 frames after 30 of warm-up, times in ms\n\
              \n\
-             pass         frames  CPU median   CPU p95  GPU median   GPU p95\n\
-             a long pass       7       0.500     1.000       1.500     2.000\n\
-             update          120       0.250     0.500           -         -\n\
-             total           120      10.000    20.000      30.000    40.000"
+             pass         frames  CPU median   CPU p95   CPU max  GPU median   GPU p95\n\
+             a long pass       7       0.500     1.000     2.500       1.500     2.000\n\
+             update          120       0.250     0.500     0.750           -         -\n\
+             total           120      10.000    20.000    50.000      30.000    40.000"
         );
-        assert!(table(&measured(false)).ends_with("20.000           -         -"));
+        assert!(table(&measured(false)).ends_with("50.000           -         -"));
     }
 
     #[test]
@@ -130,15 +141,15 @@ mod tests {
             "frames": 120,
             "warmup": 30,
             "total": {
-                "cpu": { "median": 10.0, "p95": 20.0 },
-                "gpu": { "median": 30.0, "p95": 40.0 },
+                "cpu": { "median": 10.0, "p95": 20.0, "max": 50.0 },
+                "gpu": { "median": 30.0, "p95": 40.0, "max": 60.0 },
             },
-            "update": { "median": 0.25, "p95": 0.5 },
+            "update": { "median": 0.25, "p95": 0.5, "max": 0.75 },
             "passes": [{
                 "name": "a long pass",
                 "frames": 7,
-                "cpu": { "median": 0.5, "p95": 1.0 },
-                "gpu": { "median": 1.5, "p95": 2.0 },
+                "cpu": { "median": 0.5, "p95": 1.0, "max": 2.5 },
+                "gpu": { "median": 1.5, "p95": 2.0, "max": 3.0 },
             }],
         });
         assert_eq!(json, expected);

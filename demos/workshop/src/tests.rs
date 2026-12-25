@@ -532,6 +532,46 @@ fn a_crate_in_the_doorway_stops_the_door_which_opens_again() {
     }
 }
 
+/// Held against someone who stands in the way, it stops the door.
+#[test]
+fn a_crate_that_cannot_move_makes_the_door_open_again() {
+    let mut run = Run::new();
+    run.stand(Vec3::new(3.12, 0.01, -0.9), -90.0, 0.0);
+    run.change(|playing, stage| playing.door.put(stage, 90.0));
+    run.put("crate-4", Vec3::new(3.65, 0.2255, -0.9), 0.0);
+    run.wait(10);
+    run.change(|playing, stage| {
+        playing.door.toggle(stage, Vec3::ZERO);
+    });
+    let mut least = 90.0_f32;
+    for _ in 0..260 {
+        run.wait(1);
+        least = least.min(run.door());
+    }
+    assert!((2.0..80.0).contains(&least), "it closed up to {least}");
+    assert_eq!(run.door(), 90.0);
+    assert_eq!((run.heard("creak"), run.heard("slam")), (1, 0));
+    assert_all_inside_but(&run, "crate-4", "after opening again");
+}
+
+#[test]
+fn a_new_creak_stops_the_one_before() {
+    let mut run = Run::new();
+    run.stand(Vec3::new(2.4, 0.01, -0.95), -90.0, -10.0);
+    run.wait(1);
+    for _ in 0..3 {
+        run.press(Action::Interact);
+        run.wait(9);
+    }
+    let sounds = run.report().sounds;
+    let creaks: Vec<_> = sounds.iter().filter(|s| s.name == "creak").collect();
+    assert_eq!(creaks.len(), 3);
+    for two in creaks.windows(2) {
+        assert_eq!(two[0].stopped, Some(two[1].step));
+    }
+    assert_eq!(creaks[2].stopped, None);
+}
+
 /// The doorway is a place for it too.
 #[track_caller]
 fn assert_all_inside_but(run: &Run, id: &str, case: &str) {
@@ -616,6 +656,85 @@ fn a_carried_crate_does_not_cross_walls_nor_knock_all_the_time() {
             let heard = run.heard("impact") - heard;
             assert!(heard <= 8, "{heard} knocks at {at}, {pitch}");
         }
+    }
+}
+
+#[test]
+fn what_is_carried_slips_behind_a_wall() {
+    let mut run = Run::new();
+    run.change(|playing, stage| playing.door.put(stage, 90.0));
+    run.take("crate-4", Vec3::new(1.5, 0.01, 0.3));
+    run.stand_with("crate-4", Vec3::new(3.0, 0.01, -0.95), -90.0, -10.0);
+    run.wait(60);
+    assert!(run.holds() && run.place("crate-4").x > 4.0);
+    // Sideways, with the wall coming in between.
+    let mut hidden = 0;
+    for _ in 0..90 {
+        run.hold(&[Action::Right], 1);
+        let crossed = run.feet().z > -0.2;
+        hidden += u32::from(crossed && run.holds());
+    }
+    assert!(run.feet().z > 1.0, "at {}", run.feet());
+    assert!(!run.holds() && hidden <= 25, "held for {hidden} steps");
+    assert_eq!(run.heard("put down"), 1);
+    run.wait(60);
+    assert_all_inside_but(&run, "crate-4", "after it slipped");
+}
+
+#[test]
+fn what_stays_far_from_the_hands_slips() {
+    let mut run = Run::new();
+    run.take("crate-4", Vec3::new(1.5, 0.01, 0.3));
+    run.stand_with("crate-4", Vec3::new(1.8, 0.01, 2.4), 0.0, 0.0);
+    run.wait(40);
+    // Pulled away for a moment, again and again: it comes back.
+    let away = Vec3::new(1.8, 1.6, -0.2);
+    for _ in 0..3 {
+        run.put("crate-4", away, 0.0);
+        run.wait(30);
+        assert!(run.holds());
+    }
+    // And for longer, in plain sight.
+    let mut steps = 0;
+    while run.holds() {
+        run.put("crate-4", away, 0.0);
+        steps += 1;
+        assert!(steps < 60, "it never slips");
+    }
+    assert!((18..=24).contains(&steps), "{steps}");
+}
+
+#[test]
+fn nothing_is_thrown_fast() {
+    let mut run = Run::new();
+    run.take("crate-4", Vec3::new(1.5, 0.01, 0.3));
+    for (speed, kept) in [(6.0, 3.0), (2.0, 2.0)] {
+        run.stand_with("crate-4", Vec3::new(1.8, 0.01, 1.0), 0.0, 0.0);
+        run.change(move |playing, stage| {
+            let entity = playing.carry.held().unwrap();
+            let way = Vec3::new(0.6, 0.0, -0.8);
+            stage.physics.set_velocity(entity, way * speed, Vec3::ZERO);
+            playing.carry.let_go(stage);
+            let [linear, _] = stage.physics.velocity(entity).unwrap();
+            assert!(linear.distance(way * kept) < 1e-4, "{linear}");
+        });
+    }
+}
+
+#[test]
+fn the_player_leaves_from_between_two_crates() {
+    for gap in [0.475, 0.48, 0.52, 0.525, 0.57, 0.59] {
+        let mut run = Run::new();
+        let off = (0.451 + gap) / 2.0;
+        run.put("crate-4", Vec3::new(1.8 - off, 0.2255, 1.0), 0.0);
+        run.put("crate-2", Vec3::new(1.8 + off, 0.2255, 1.0), 0.0);
+        run.wait(20);
+        run.stand(Vec3::new(1.8, 0.8, 1.0), 0.0, 0.0);
+        run.wait(90);
+        let start = run.feet();
+        run.hold(&[Action::Forward], 60);
+        let way = run.feet().distance(start);
+        assert!(way > 1.0, "{gap}: only {way} from {start}");
     }
 }
 

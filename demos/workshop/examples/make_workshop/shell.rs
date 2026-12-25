@@ -37,7 +37,7 @@ const DADO: f32 = 1.232;
 
 const PLANK: f32 = 0.04;
 
-/// Everything of the building that stops things.
+/// Everything of the building that stops things, besides the platform.
 pub fn shell(glb: &mut Glb) -> Result<Parts, Box<dyn Error>> {
     let floor = concrete(glb)?;
     let bare = bricks(glb)?;
@@ -56,7 +56,6 @@ pub fn shell(glb: &mut Glb) -> Result<Parts, Box<dyn Error>> {
             "baseColorFactor": [0.74, 0.72, 0.67, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.93,
         },
     }));
-    let planks = wood(glb, &PLANKS)?;
     let dark = wood(
         glb,
         &Wood {
@@ -159,7 +158,6 @@ pub fn shell(glb: &mut Glb) -> Result<Parts, Box<dyn Error>> {
         (green, lower),
         (trim, lining),
         (dark, beams.surface),
-        (planks, platform()),
     ])
 }
 
@@ -175,9 +173,12 @@ const PLANKS: Wood = Wood {
     salt: 300,
 };
 
-/// The platform with its steps and its ramp, all of planks. Their tops are flat
-/// and at the exact height.
-fn platform() -> Surface {
+/// The platform with its steps and its ramp, all of planks. It is only seen: the
+/// thousands of triangles of its worn edges would take milliseconds to walk on,
+/// so what stops things there are boxes of the scene. Their tops are flat and at
+/// the exact height.
+pub fn platform(glb: &mut Glb) -> Result<Parts, Box<dyn Error>> {
+    let material = wood(glb, &PLANKS)?;
     let [min, max] = PLATFORM;
     let mut planks = Boards::default();
     // Each floor: from where to where along X, height, and rows of planks.
@@ -254,7 +255,7 @@ fn platform() -> Surface {
     for (uv, at) in surface.uvs[first..].iter_mut().zip(corners) {
         *uv = Vec2::new(-at.z, -at.y) / GRAIN;
     }
-    surface
+    Ok(vec![(material, surface)])
 }
 
 /// What sticks out a little from the building: nothing stops at it.

@@ -135,7 +135,7 @@
         ),
         (
             id: "shell",
-            name: "Floor, walls and platform",
+            name: "Floor, walls and ceiling",
             components: [
                 Transform(
                     position: (0.0, 0.0, 0.0),
@@ -147,6 +147,84 @@
                 ),
                 MeshCollider(
                     friction: 0.8,
+                ),
+            ],
+        ),
+        (
+            id: "platform",
+            name: "Platform",
+            components: [
+                Transform(
+                    position: (0.0, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                Model(
+                    path: "../assets/platform.glb",
+                ),
+                BoxCollider(
+                    size: (4.0, 0.6, 1.4),
+                    offset: (-1.5, 0.3, 2.3),
+                    friction: 0.8,
+                    mass: 10.0,
+                    sensor: false,
+                ),
+            ],
+        ),
+        (
+            id: "platform-step-high",
+            name: "Higher step",
+            parent: "platform",
+            components: [
+                Transform(
+                    position: (0.65, 0.2, 2.3),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                BoxCollider(
+                    size: (0.3, 0.4, 1.4),
+                    offset: (0.0, 0.0, 0.0),
+                    friction: 0.8,
+                    mass: 10.0,
+                    sensor: false,
+                ),
+            ],
+        ),
+        (
+            id: "platform-step-low",
+            name: "Lower step",
+            parent: "platform",
+            components: [
+                Transform(
+                    position: (0.95, 0.1, 2.3),
+                    rotation: (0.0, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                BoxCollider(
+                    size: (0.3, 0.2, 1.4),
+                    offset: (0.0, 0.0, 0.0),
+                    friction: 0.8,
+                    mass: 10.0,
+                    sensor: false,
+                ),
+            ],
+        ),
+        (
+            id: "platform-ramp",
+            name: "Ramp",
+            parent: "platform",
+            components: [
+                Transform(
+                    position: (-2.9, 0.0, -0.05),
+                    rotation: (-19.9831, 0.0, 0.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                BoxCollider(
+                    size: (1.2, 0.6, 1.7557),
+                    offset: (0.0, -0.3, 0.8779),
+                    friction: 0.8,
+                    mass: 10.0,
+                    sensor: false,
                 ),
             ],
         ),

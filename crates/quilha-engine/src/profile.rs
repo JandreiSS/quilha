@@ -81,6 +81,8 @@ pub struct Spread {
     pub median: f64,
     /// 95% of the frames take at most this long.
     pub p95: f64,
+    /// The longest one.
+    pub max: f64,
 }
 
 /// Simulates `app` with no input, as [`capture`](crate::capture) does, and
@@ -176,7 +178,8 @@ fn times(frames: impl Iterator<Item = (Duration, Option<Duration>)>) -> Times {
     }
 }
 
-/// The median and the 95th percentile (nearest rank) of at least one time.
+/// The median, the 95th percentile (nearest rank) and the longest of at least
+/// one time.
 fn spread(mut times: Vec<Duration>) -> Spread {
     times.sort_unstable();
     let count = times.len();
@@ -185,6 +188,7 @@ fn spread(mut times: Vec<Duration>) -> Spread {
         // With an even count, halfway between the two in the middle.
         median: (millis(count.saturating_sub(1) / 2) + millis(count / 2)) / 2.0,
         p95: millis((count * 95).div_ceil(100).saturating_sub(1)),
+        max: millis(count.saturating_sub(1)),
     }
 }
 
@@ -312,15 +316,24 @@ mod tests {
         }
     }
 
+    /// Of so few times that the 95th percentile is the longest.
     fn spread_of(median: f64, p95: f64) -> Spread {
-        Spread { median, p95 }
+        let max = p95;
+        Spread { median, p95, max }
     }
 
     #[test]
-    fn median_and_p95_ignore_the_order() {
+    fn median_p95_and_max_ignore_the_order() {
         // 1 to 100, backwards.
         let times: Vec<_> = (1..=100).rev().map(ms).collect();
-        assert_eq!(spread(times), spread_of(50.5, 95.0));
+        let max = 100.0;
+        assert_eq!(
+            spread(times),
+            Spread {
+                max,
+                ..spread_of(50.5, 95.0)
+            }
+        );
         assert_eq!(spread(vec![ms(9), ms(1), ms(2)]), spread_of(2.0, 9.0));
         assert_eq!(spread(vec![ms(4)]), spread_of(4.0, 4.0));
     }

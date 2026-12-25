@@ -26,8 +26,9 @@ type Build = fn(&mut Glb) -> Result<Parts, Box<dyn Error>>;
 fn main() -> Result<(), Box<dyn Error>> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
     std::fs::create_dir_all(&folder)?;
-    let models: [(&str, Build); 11] = [
+    let models: [(&str, Build); 12] = [
         ("shell", shell::shell),
+        ("platform", shell::platform),
         ("details", shell::details),
         ("window", shell::window),
         ("door", shell::door),

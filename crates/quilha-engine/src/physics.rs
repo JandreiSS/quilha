@@ -36,6 +36,10 @@ const WALKER: Group = Group::GROUP_2;
 const WALKER_MASS: f32 = 70.0;
 /// Meters a walker keeps from what is around it.
 const WALKER_GAP: f32 = 0.01;
+/// Part of the movement asked for below which a walker is held by something.
+const STUCK: f32 = 0.1;
+/// Meters deeper into something loose that do not matter.
+const GRAZE: f32 = 1e-3;
 /// Meters per second lost at once that count as an [`Impact`].
 const IMPACT_SPEED: f32 = 0.8;
 /// Meters in one step. What goes farther was put there, and hits nothing on
@@ -493,6 +497,40 @@ impl Physics {
             }
             if inside(end) {
                 end = pose;
+            }
+        }
+        let flat = |way: Vector| way.x.hypot(way.z);
+        if flat(end.translation - pose.translation) < flat(desired) * STUCK {
+            // Between two loose things that both touch it, the controller goes
+            // from one to the other without moving. Along them there may be room.
+            let touched = |pose: &Pose| {
+                let near = shape.compute_aabb(pose).loosened(WALKER_GAP);
+                let near = queries.intersect_aabb_conservative(near);
+                let loose = near.filter(|(_, other)| {
+                    let body = other.parent();
+                    body.is_some_and(|body| self.rapier.bodies[body].is_dynamic())
+                });
+                let hits = loose.filter_map(|(handle, other)| {
+                    let (at, other) = (other.position(), other.shape());
+                    let hit = contact(pose, &*shape, at, other, WALKER_GAP);
+                    Some((handle, hit.ok()??))
+                });
+                hits.collect::<Vec<_>>()
+            };
+            let before = touched(&pose);
+            let along = before.iter().fold(desired, |way, (_, hit)| {
+                way - hit.normal1 * way.dot(hit.normal1).max(0.0)
+            });
+            if before.len() > 1 && flat(along) > flat(desired) * STUCK {
+                let done = controller.move_shape(FIXED_DT, &solid, &*shape, &pose, along, |_| {});
+                let there = Pose::from_translation(done.translation) * pose;
+                let deeper = touched(&there).iter().any(|(handle, hit)| {
+                    let old = before.iter().find(|(other, _)| other == handle);
+                    hit.dist < old.map_or(0.0, |(_, old)| old.dist.min(0.0)) - GRAZE
+                });
+                if !deeper && !inside(there) {
+                    (end, grounded) = (there, done.grounded);
+                }
             }
         }
         let footing = footing(&queries, &*shape, &end, walker);
@@ -1646,6 +1684,37 @@ mod tests {
             }
         }
         assert!(deepest <= 0.0, "{deepest} inside");
+    }
+
+    #[test]
+    fn a_walker_leaves_from_between_two_loose_things_that_touch_it() {
+        for gap in 0..20 {
+            // From a little too narrow to a little too wide.
+            let x = 0.525 - 0.0004 + gap as f32 * 5e-5;
+            let mut stage = Stage::new(&format!(
+                r#"(id: "floor", components: [Transform(position: (0.0, -0.5, 0.0)),
+                    BoxCollider(size: (40.0, 1.0, 40.0))]),
+                (id: "left", components: [Transform(position: (-{x}, 0.225, 0.0)),
+                    Body(Dynamic), BoxCollider(size: (0.45, 0.45, 0.45))]),
+                (id: "right", components: [Transform(position: ({x}, 0.225, 0.0)),
+                    Body(Dynamic), BoxCollider(size: (0.45, 0.45, 0.45))]),
+                (id: "walker", components: [Transform(position: (0.0, 0.01, 0.0)), Walker()]),"#
+            ));
+            stage.physics.sync(&mut stage.world, &stage.models);
+            let entity = stage.ids["walker"];
+            let walker = stage.world.get::<Walker>(entity).unwrap().clone();
+            let feet = Vec3::new(0.0, 0.01, 0.0);
+            let mut go = |x: f32, z: f32| {
+                let way = Vec3::new(x, 0.0, z);
+                let done = stage.physics.walk(entity, &walker, feet, way, true);
+                done.unwrap().moved
+            };
+            let moved = go(0.0, -0.05);
+            assert!(moved.z < -0.045, "{x}: {moved}");
+            // Not through them.
+            let moved = go(0.05, 0.0);
+            assert!(moved.x < 0.002, "{x}: {moved}");
+        }
     }
 
     #[test]

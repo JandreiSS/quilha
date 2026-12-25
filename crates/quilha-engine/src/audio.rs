@@ -61,6 +61,16 @@ impl Default for Play {
     }
 }
 
+/// What the report says of each sound played.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Played {
+    voice: Voice,
+    pub step: u64,
+    pub name: &'static str,
+    /// The step in which the game stopped it.
+    pub stopped: Option<u64>,
+}
+
 /// The sounds of a game and what is playing.
 pub struct Audio {
     sounds: Vec<(&'static str, StaticSoundData)>,
@@ -71,7 +81,7 @@ pub struct Audio {
     /// Kept while silent too, to start them when the device opens.
     loops: Vec<(Voice, Sound, Play)>,
     step: u64,
-    log: Vec<(u64, &'static str)>,
+    log: Vec<Played>,
     output: Option<Output>,
     warned: bool,
 }
@@ -127,7 +137,12 @@ impl Audio {
             tracing::warn!("this sound was not added to this Audio. Use what `add` returned");
             return voice;
         };
-        self.log.push((self.step, name));
+        self.log.push(Played {
+            voice,
+            step: self.step,
+            name,
+            stopped: None,
+        });
         if play.repeat {
             self.loops.push((voice, sound, play));
         }
@@ -137,6 +152,11 @@ impl Audio {
 
     pub fn stop(&mut self, voice: Voice) {
         self.loops.retain(|(looping, ..)| *looping != voice);
+        // The latest are what is still heard.
+        let mut played = self.log.iter_mut().rev();
+        if let Some(played) = played.find(|played| played.voice == voice) {
+            played.stopped.get_or_insert(self.step);
+        }
         if let Some(output) = &mut self.output {
             for (playing, handle) in &mut output.playing {
                 if *playing == voice {
@@ -314,7 +334,7 @@ impl Audio {
     }
 
     /// Every sound played: the step and the name.
-    pub(crate) fn log(&self) -> &[(u64, &'static str)] {
+    pub(crate) fn log(&self) -> &[Played] {
         &self.log
     }
 }
@@ -430,7 +450,9 @@ mod tests {
         );
 
         assert_ne!(first, second);
-        assert_eq!(audio.log(), [(3, "door"), (7, "wind")]);
+        let log = audio.log().iter();
+        let log: Vec<_> = log.map(|p| (p.step, p.name, p.stopped)).collect();
+        assert_eq!(log, [(3, "door", None), (7, "wind", None)]);
         assert!(audio.output.is_none());
     }
 

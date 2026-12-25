@@ -71,8 +71,9 @@ enum Command {
     },
     /// Measure how long a scene takes to draw, without a window
     ///
-    /// Prints the median and the 95th percentile, in milliseconds, of each pass
-    /// and of the whole frame, after 30 frames of warm-up. The CPU time of a
+    /// Prints the median, the 95th percentile and the longest, in milliseconds,
+    /// of each pass and of the whole frame, after 30 frames of warm-up. The
+    /// longest GPU times are only in the JSON. The CPU time of a
     /// pass only covers recording its commands, so the passes add up to less
     /// than the total. GPU times are missing if this GPU cannot measure them. The
     /// update is what comes before the frame and is not in the total: rules,
@@ -408,21 +409,51 @@ fn run_recording(view: &ViewArgs, options: RunOptions, path: &Path) -> Result<()
         return Err(CliError::FileWithoutModel);
     }
     let mut app = GameName::Workshop.open()?;
+    check_can_write(path)?;
     app.record();
     let ended = quilha_engine::run(&mut app, options);
     // Also after an error: it may be what shows how to repeat it.
-    if let Some(script) = app.recording() {
-        let failed = |error: io::Error| CliError::Save {
-            path: path.to_owned(),
-            reason: error.to_string(),
-        };
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder).map_err(failed)?;
-        }
-        std::fs::write(path, script.to_ron()).map_err(failed)?;
+    if let Some(script) = app.recording()
+        && save_recording(script, path)?
+    {
         print(&path.display().to_string())?;
     }
     Ok(ended?)
+}
+
+/// Finds out before playing, and leaves what is there as it is.
+fn check_can_write(path: &Path) -> Result<(), CliError> {
+    let failed = |error| could_not_save(path, error);
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).map_err(failed)?;
+    }
+    let is_new = !path.try_exists().map_err(failed)?;
+    let mut file = std::fs::OpenOptions::new();
+    file.append(true).create(true).open(path).map_err(failed)?;
+    if is_new {
+        std::fs::remove_file(path).map_err(failed)?;
+    }
+    Ok(())
+}
+
+/// Returns whether there was anything to save.
+fn save_recording(script: &InputScript, path: &Path) -> Result<bool, CliError> {
+    if script.inputs().next().is_none() {
+        tracing::warn!(
+            "nothing was played, so {} was not saved. Play for a moment before closing",
+            path.display()
+        );
+        return Ok(false);
+    }
+    std::fs::write(path, script.to_ron()).map_err(|error| could_not_save(path, error))?;
+    Ok(true)
+}
+
+fn could_not_save(path: &Path, error: io::Error) -> CliError {
+    CliError::Save {
+        path: path.to_owned(),
+        reason: error.to_string(),
+    }
 }
 
 fn read_script(path: &Path) -> Result<InputScript, CliError> {
@@ -505,6 +536,32 @@ mod tests {
         );
         let error = read_script(Path::new("missing.ron")).unwrap_err();
         assert!(error.to_string().contains("missing.ron"), "{error}");
+    }
+
+    #[test]
+    fn a_recording_is_checked_before_and_never_empty() {
+        let folder = std::env::temp_dir().join(format!("quilha-record-{}", std::process::id()));
+        let path = folder.join("new/tour.ron");
+        check_can_write(&path).unwrap();
+        assert!(!path.exists() && folder.join("new").is_dir());
+
+        let script = |text| InputScript::from_ron(text, &path).unwrap();
+        let some = script("(version: 1, steps: [(count: 3, hold: [Forward])])");
+        let none = script("(version: 1, steps: [])");
+        assert!(!save_recording(&none, &path).unwrap() && !path.exists());
+        assert!(save_recording(&some, &path).unwrap());
+        // What was there stays until there is something to save.
+        let saved = std::fs::read_to_string(&path).unwrap();
+        check_can_write(&path).unwrap();
+        assert!(!save_recording(&none, &path).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+
+        // A folder with the name of the file, and a file with that of a folder.
+        for bad in [folder.join("new"), path.join("tour.ron")] {
+            let error = check_can_write(&bad).unwrap_err().to_string();
+            assert!(error.contains("Check the folder"), "{error}");
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     /// The tests run in the folder of this crate.

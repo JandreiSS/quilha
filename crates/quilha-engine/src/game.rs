@@ -308,6 +308,9 @@ pub struct SoundReport {
     /// The step it was played in.
     pub step: u64,
     pub name: &'static str,
+    /// The step in which the game stopped it, if it did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<u64>,
 }
 
 impl<G: Game> GameApp<G> {
@@ -362,7 +365,11 @@ impl<G: Game> GameApp<G> {
         }
         let sounds = self.audio.log().iter();
         report.sounds = sounds
-            .map(|&(step, name)| SoundReport { step, name })
+            .map(|played| SoundReport {
+                step: played.step,
+                name: played.name,
+                stopped: played.stopped,
+            })
             .collect();
         report
     }
@@ -573,8 +580,12 @@ pub(crate) mod tests {
         app.update(&Input::default(), 0.05);
         assert_eq!(app.steps, 4);
         let sounds = app.report().sounds;
-        let name = "jump";
-        assert_eq!(sounds, [SoundReport { step: 2, name }]);
+        let jump = SoundReport {
+            step: 2,
+            name: "jump",
+            stopped: None,
+        };
+        assert_eq!(sounds, [jump]);
         // Not a time.
         app.update(&Input::default(), f32::NAN);
         app.update(&Input::default(), -1.0);
