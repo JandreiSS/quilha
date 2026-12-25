@@ -10,11 +10,10 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use demo_basic::{BasicDemo, TriangleDemo};
 use demo_model::{AssetError, ModelDemo};
-use demo_workshop::Workshop;
 use quilha_engine::scene::{BatchError, Document, LightFileError, SceneApp, SceneErrors};
 use quilha_engine::{
-    App, CaptureOptions, EngineError, GameApp, Input, InputScript, ProfileOptions, RunOptions,
-    render,
+    App, CaptureOptions, EngineError, Game, GameApp, Input, InputScript, ProfileOptions,
+    RunOptions, render,
 };
 
 #[derive(Parser)]
@@ -33,8 +32,13 @@ enum Command {
         /// Close after this many frames
         #[arg(long)]
         frames: Option<u64>,
+        /// Play a scene file with rules: walk with its Walker and simulate its
+        /// physics, or the rules of the workshop for its scene. Esc pauses, and
+        /// the window closes it
+        #[arg(long)]
+        game: bool,
         /// Save what the player does as a script for `play`, when it closes.
-        /// Only for a game, as workshop
+        /// Only for a game: workshop, or a file.ron with --game
         #[arg(long, value_name = "SCRIPT", value_parser = parse_ron)]
         record: Option<PathBuf>,
     },
@@ -44,7 +48,8 @@ enum Command {
     /// screen and the sounds played. The same script always gives the same
     /// report. Without --out it needs no GPU.
     Play {
-        game: GameName,
+        #[arg(value_parser = parse_game, help = game_help())]
+        game: GameSource,
         /// Script of inputs, as saved by `run --record`
         #[arg(long, value_name = "SCRIPT")]
         input: PathBuf,
@@ -118,6 +123,12 @@ enum Command {
     /// Describe the components, their fields and limits, as JSON
     Schema,
     /// Run a list of commands on an empty document and print what each did
+    ///
+    /// Save writes to `path`, or to the file that Load read. It refuses to
+    /// replace a file that the list did not load, or that changed on disk since
+    /// it was loaded or saved: add overwrite: true to that Save to replace it,
+    /// as in Save(path: "out/lamp.ron", overwrite: true). The list is all or
+    /// nothing, so Save can only be its last command.
     Apply {
         /// RON list of commands; it does its own Load and Save
         file: PathBuf,
@@ -139,6 +150,21 @@ struct ViewArgs {
 }
 
 impl ViewArgs {
+    /// The scene with rules, for `run --game` and `run --record`. `flag` is
+    /// whether --game was given: the workshop needs none.
+    fn game(&self, flag: bool) -> Result<AnyGame, CliError> {
+        let source = match &self.scene {
+            SceneSource::Named(SceneName::Workshop) => GameSource::Named(GameName::Workshop),
+            SceneSource::File(path) if flag => GameSource::File(path.clone()),
+            _ if flag => return Err(CliError::GameWithoutFile),
+            _ => return Err(CliError::RecordWithoutGame),
+        };
+        if self.file.is_some() {
+            return Err(CliError::FileWithoutModel);
+        }
+        source.open()
+    }
+
     fn open(&self) -> Result<Box<dyn App>, CliError> {
         let model = || match &self.file {
             Some(path) => ModelDemo::open(path),
@@ -160,13 +186,19 @@ impl ViewArgs {
     }
 }
 
-fn open_workshop(scene: &Path) -> Result<GameApp<Workshop>, CliError> {
+type AnyGame = GameApp<Box<dyn Game>>;
+
+fn open_workshop(scene: &Path) -> Result<AnyGame, CliError> {
     if !scene.is_file() {
         return Err(CliError::NoWorkshop {
             path: scene.to_owned(),
         });
     }
-    Ok(demo_workshop::open(&Document::open(scene)?)?)
+    open_game(scene)
+}
+
+fn open_game(scene: &Path) -> Result<AnyGame, CliError> {
+    Ok(demo_catalog::open_game(&Document::open(scene)?)?)
 }
 
 fn open_scene(path: &Path) -> Result<Box<dyn App>, CliError> {
@@ -197,12 +229,61 @@ enum GameName {
     Workshop,
 }
 
-impl GameName {
-    fn open(self) -> Result<GameApp<Workshop>, CliError> {
+#[derive(Clone)]
+enum GameSource {
+    Named(GameName),
+    File(PathBuf),
+}
+
+impl GameSource {
+    fn open(&self) -> Result<AnyGame, CliError> {
         match self {
-            Self::Workshop => open_workshop(Path::new(demo_workshop::SCENE)),
+            Self::Named(GameName::Workshop) => open_workshop(Path::new(demo_workshop::SCENE)),
+            Self::File(path) => open_game(path),
         }
     }
+}
+
+fn is_scene_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("ron"))
+}
+
+/// The names of `T`, each with what it is.
+fn names<T: ValueEnum>() -> Vec<(String, String)> {
+    T::value_variants()
+        .iter()
+        .filter_map(ValueEnum::to_possible_value)
+        .map(|value| {
+            let name = value.get_name().to_owned();
+            let help = match value.get_help() {
+                Some(help) => format!("{name} ({help})"),
+                None => name.clone(),
+            };
+            (name, help)
+        })
+        .collect()
+}
+
+fn parse_game(text: &str) -> Result<GameSource, String> {
+    let path = Path::new(text);
+    if is_scene_file(path) {
+        return Ok(GameSource::File(path.to_owned()));
+    }
+    GameName::from_str(text, false)
+        .map(GameSource::Named)
+        .map_err(|_| {
+            let names: Vec<_> = names::<GameName>().into_iter().map(|(n, _)| n).collect();
+            format!(
+                "unknown game. Use {} or a scene file ending in .ron",
+                names.join(", ")
+            )
+        })
+}
+
+fn game_help() -> String {
+    let names: Vec<_> = names::<GameName>().into_iter().map(|(_, h)| h).collect();
+    format!("Game: {}, or a file.ron", names.join(", "))
 }
 
 #[derive(Clone)]
@@ -213,20 +294,13 @@ enum SceneSource {
 
 fn parse_scene(text: &str) -> Result<SceneSource, String> {
     let path = Path::new(text);
-    if path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("ron"))
-    {
+    if is_scene_file(path) {
         return Ok(SceneSource::File(path.to_owned()));
     }
     SceneName::from_str(text, false)
         .map(SceneSource::Named)
         .map_err(|_| {
-            let names: Vec<_> = SceneName::value_variants()
-                .iter()
-                .filter_map(ValueEnum::to_possible_value)
-                .map(|value| value.get_name().to_owned())
-                .collect();
+            let names: Vec<_> = names::<SceneName>().into_iter().map(|(n, _)| n).collect();
             format!(
                 "unknown scene. Use {} or a scene file ending in .ron",
                 names.join(", ")
@@ -236,14 +310,7 @@ fn parse_scene(text: &str) -> Result<SceneSource, String> {
 
 /// Built from the variants, so a new named scene shows up by itself.
 fn scene_help() -> String {
-    let names: Vec<_> = SceneName::value_variants()
-        .iter()
-        .filter_map(ValueEnum::to_possible_value)
-        .map(|value| match value.get_help() {
-            Some(help) => format!("{} ({help})", value.get_name()),
-            None => value.get_name().to_owned(),
-        })
-        .collect();
+    let names: Vec<_> = names::<SceneName>().into_iter().map(|(_, h)| h).collect();
     format!("Scene: {}, or a file.ron", names.join(", "))
 }
 
@@ -286,8 +353,13 @@ enum CliError {
         path.display()
     )]
     NoWorkshop { path: PathBuf },
-    #[error("--record only works with a game, for example: run workshop --record out/tour.ron")]
+    #[error(
+        "--record only works with a game, for example: run workshop --record out/tour.ron, or \
+         run scene.ron --game --record out/tour.ron"
+    )]
     RecordWithoutGame,
+    #[error("--game plays a scene file, for example: run scene.ron --game. Leave it out here")]
+    GameWithoutFile,
     #[error("could not save {path}: {reason}. Check the folder and its permissions")]
     Save { path: PathBuf, reason: String },
     #[error(transparent)]
@@ -329,6 +401,7 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
         Some(Command::Run {
             view,
             frames,
+            game,
             record,
         }) => {
             let options = RunOptions {
@@ -336,8 +409,9 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
                 frames,
             };
             match record {
+                Some(path) => run_recording(&view, game, options, &path)?,
+                None if game => quilha_engine::run(&mut view.game(true)?, options)?,
                 None => quilha_engine::run(view.open()?.as_mut(), options)?,
-                Some(path) => run_recording(&view, options, &path)?,
             }
         }
         Some(Command::Play {
@@ -401,14 +475,13 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
     Ok(())
 }
 
-fn run_recording(view: &ViewArgs, options: RunOptions, path: &Path) -> Result<(), CliError> {
-    if !matches!(view.scene, SceneSource::Named(SceneName::Workshop)) {
-        return Err(CliError::RecordWithoutGame);
-    }
-    if view.file.is_some() {
-        return Err(CliError::FileWithoutModel);
-    }
-    let mut app = GameName::Workshop.open()?;
+fn run_recording(
+    view: &ViewArgs,
+    game: bool,
+    options: RunOptions,
+    path: &Path,
+) -> Result<(), CliError> {
+    let mut app = view.game(game)?;
     check_can_write(path)?;
     app.record();
     let ended = quilha_engine::run(&mut app, options);
@@ -522,6 +595,15 @@ mod tests {
         assert_eq!((steps, out), (None, None));
         assert!(parse(&play[..3]).is_err());
         assert!(parse(&["quilha", "play", "demo", "--input", "a.ron"]).is_err());
+        let file = ["quilha", "play", "a/scene.ron", "--input", "a.ron"];
+        let Ok(Some(Command::Play { game, .. })) = parse(&file) else {
+            panic!("play takes a scene file");
+        };
+        assert!(matches!(game, GameSource::File(path) if path == Path::new("a/scene.ron")));
+        let Ok(Some(Command::Run { game, .. })) = parse(&["quilha", "run", "a.ron"]) else {
+            panic!("run takes a scene file");
+        };
+        assert!(!game);
         assert!(parse(&["quilha", "run", "workshop", "--record", "a.png"]).is_err());
 
         let view = ViewArgs {
@@ -529,11 +611,11 @@ mod tests {
             size: (1, 1),
             file: None,
         };
-        let error = run_recording(&view, RunOptions::default(), Path::new("a.ron")).unwrap_err();
-        assert!(
-            error.to_string().contains("run workshop --record"),
-            "{error}"
-        );
+        let record = |game| run_recording(&view, game, RunOptions::default(), Path::new("a.ron"));
+        let error = record(false).unwrap_err().to_string();
+        assert!(error.contains("run workshop --record"), "{error}");
+        let error = record(true).unwrap_err().to_string();
+        assert!(error.contains("run scene.ron --game"), "{error}");
         let error = read_script(Path::new("missing.ron")).unwrap_err();
         assert!(error.to_string().contains("missing.ron"), "{error}");
     }
@@ -567,7 +649,8 @@ mod tests {
     /// The tests run in the folder of this crate.
     #[test]
     fn the_workshop_opens_from_the_root_of_the_repository() {
-        let error = GameName::Workshop.open().err().unwrap().to_string();
+        let workshop = GameSource::Named(GameName::Workshop);
+        let error = workshop.open().err().unwrap().to_string();
         assert!(error.contains(demo_workshop::SCENE), "{error}");
         assert!(error.contains("root folder"), "{error}");
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

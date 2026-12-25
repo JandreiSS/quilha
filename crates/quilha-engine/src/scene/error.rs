@@ -123,6 +123,10 @@ pub enum Problem {
         path: String,
         known: Vec<String>,
     },
+    /// A file of the scene is, or may be, outside the folder of its project.
+    /// The text names it.
+    #[error("{0}")]
+    OutsideProject(String),
     /// A `LightVolume` or `ReflectionProbe` that cannot be baked. The text tells
     /// why.
     #[error("{0}")]

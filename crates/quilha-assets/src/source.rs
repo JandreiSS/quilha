@@ -1,8 +1,9 @@
 //! Where the bytes come from: the GLB chunk, `data:` URIs and relative files.
 
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
@@ -61,17 +62,7 @@ impl<'a> Resolver<'a> {
     }
 
     fn load_file(&self, uri: &str) -> Result<Vec<u8>, Fail> {
-        let decoded = percent_encoding::percent_decode_str(uri)
-            .decode_utf8()
-            .map_err(|_| malformed("a URI is not UTF-8 after percent decoding"))?;
-        // A colon means a scheme (http:, file:), a drive or a stream.
-        if decoded.contains(':') || decoded.starts_with(['/', '\\']) {
-            return Err(unsupported(format!(
-                "URI `{}` is not a relative path; put the file next to the model and refer to it \
-                 by a relative path",
-                short(&decoded)
-            )));
-        }
+        let decoded = relative_path(uri)?;
         let base = self.base.ok_or_else(|| {
             unsupported(
                 "the model refers to external files but was parsed from memory without a base \
@@ -81,6 +72,31 @@ impl<'a> Resolver<'a> {
         let path = base.join(&*decoded);
         read_file(&path, self.left).map_err(|cause| Fail::read(&path, cause))
     }
+}
+
+/// The path that the URI of an external file stands for, relative to the folder
+/// of the model.
+fn relative_path(uri: &str) -> Result<Cow<'_, str>, Fail> {
+    let decoded = percent_encoding::percent_decode_str(uri)
+        .decode_utf8()
+        .map_err(|_| malformed("a URI is not UTF-8 after percent decoding"))?;
+    // A colon means a scheme (http:, file:), a drive or a stream.
+    if decoded.contains(':') || decoded.starts_with(['/', '\\']) {
+        return Err(unsupported(format!(
+            "URI `{}` is not a relative path; put the file next to the model and refer to it \
+             by a relative path",
+            short(&decoded)
+        )));
+    }
+    Ok(decoded)
+}
+
+/// The file that loading `uri` opens, or `None` for data embedded in it.
+pub(crate) fn external_file(base: &Path, uri: &str) -> Result<Option<PathBuf>, Fail> {
+    if uri.starts_with("data:") {
+        return Ok(None);
+    }
+    Ok(Some(base.join(&*relative_path(uri)?)))
 }
 
 fn decode_data(data: &str) -> Result<Vec<u8>, Fail> {

@@ -30,6 +30,21 @@ pub trait Game {
     fn overlay(&self) -> Overlay;
 }
 
+/// So that a program can choose the rules while it runs.
+impl<G: Game + ?Sized> Game for Box<G> {
+    fn start(&mut self, stage: &mut Stage) -> Result<(), EngineError> {
+        (**self).start(stage)
+    }
+
+    fn step(&mut self, stage: &mut Stage, input: &Input) {
+        (**self).step(stage, input);
+    }
+
+    fn overlay(&self) -> Overlay {
+        (**self).overlay()
+    }
+}
+
 /// What the rules of a game work with.
 pub struct Stage<'a> {
     pub world: &'a mut World,

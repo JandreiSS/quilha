@@ -37,6 +37,7 @@ pub use physics::{Impact, Physics, RayHit};
 pub use profile::{
     Device, PassProfile, Profile, ProfileOptions, Spread, Times, profile, profile_with,
 };
+pub use project::{Asset, AssetKind, Project, ProjectError};
 pub use script::{InputScript, ScriptError};
 pub use window::{RunOptions, run};
 
