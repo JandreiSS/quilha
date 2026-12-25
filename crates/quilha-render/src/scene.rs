@@ -168,9 +168,12 @@ impl Camera {
         Vec3::new(self.yaw.cos(), 0.0, -self.yaw.sin())
     }
 
+    /// From the world to clip space, for a picture `aspect` times as wide as it
+    /// is tall.
+    ///
     /// Reversed depth (1 near, 0 far) keeps the precision of the infinite
     /// perspective uniform over long distances. wgpu shares DirectX's clip space.
-    pub(crate) fn view_projection(&self, aspect: f32) -> Mat4 {
+    pub fn view_projection(&self, aspect: f32) -> Mat4 {
         let projection = match self.projection {
             Projection::Perspective => perspective_infinite_reverse(self.fov_y, aspect, self.near),
             Projection::Orthographic { height, far } => {

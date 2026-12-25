@@ -2,6 +2,10 @@ use image::RgbaImage;
 
 use crate::{FrameTimings, Gpu, RenderError, Renderer, View};
 
+/// How [`OffscreenTarget::FORMAT`] is stored: the same bytes, without the
+/// conversion between sRGB and linear.
+const STORED_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
 /// A texture that takes the place of the window and can be read as an image.
 pub struct OffscreenTarget {
     texture: wgpu::Texture,
@@ -11,6 +15,31 @@ impl OffscreenTarget {
     pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
     pub fn new(gpu: &Gpu, width: u32, height: u32) -> Result<Self, RenderError> {
+        Self::create(gpu, (width, height), wgpu::TextureUsages::empty(), &[])
+    }
+
+    /// One that another picture can show, through [`OffscreenTarget::stored_view`].
+    pub fn sampled(gpu: &Gpu, width: u32, height: u32) -> Result<Self, RenderError> {
+        let downlevel = gpu.adapter.get_downlevel_capabilities().flags;
+        if !downlevel.contains(wgpu::DownlevelFlags::VIEW_FORMATS) {
+            let info = gpu.info();
+            let gpu = format!("{} ({})", info.name, info.backend);
+            return Err(RenderError::ViewFormatsUnsupported(gpu));
+        }
+        Self::create(
+            gpu,
+            (width, height),
+            wgpu::TextureUsages::TEXTURE_BINDING,
+            &[STORED_FORMAT],
+        )
+    }
+
+    fn create(
+        gpu: &Gpu,
+        (width, height): (u32, u32),
+        extra_usage: wgpu::TextureUsages,
+        view_formats: &[wgpu::TextureFormat],
+    ) -> Result<Self, RenderError> {
         let max = gpu.device.limits().max_texture_dimension_2d;
         if !(1..=max).contains(&width) || !(1..=max).contains(&height) {
             return Err(RenderError::InvalidSize { width, height, max });
@@ -22,11 +51,46 @@ impl OffscreenTarget {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: Self::FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | extra_usage,
+            view_formats,
         };
         let texture = gpu.checked(|| gpu.device.create_texture(&descriptor))?;
         Ok(Self { texture })
+    }
+
+    /// Its pixels as stored, without converting sRGB to linear: what egui expects
+    /// of a texture. It shows whatever is drawn to the target later, too.
+    ///
+    /// Only targets made with [`OffscreenTarget::sampled`] have it. wgpu refuses
+    /// the view of any other.
+    pub fn stored_view(&self) -> wgpu::TextureView {
+        self.texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("offscreen as stored"),
+            format: Some(STORED_FORMAT),
+            ..Default::default()
+        })
+    }
+
+    /// Runs `record` with the target, in [`OffscreenTarget::FORMAT`], and its
+    /// size in pixels. Neither waits for the GPU nor reads the image.
+    ///
+    /// On an error, a [`Renderer`] used by `record` needs
+    /// [`Renderer::discard_frame`].
+    pub fn draw_with<T>(
+        &self,
+        gpu: &Gpu,
+        record: impl FnOnce(&wgpu::TextureView, (u32, u32)) -> Result<T, RenderError>,
+    ) -> Result<T, RenderError> {
+        let size = (self.texture.width(), self.texture.height());
+        gpu.checked(|| record(&self.texture.create_view(&Default::default()), size))?
+    }
+
+    /// Waits for the GPU and returns what was drawn last, as an sRGB image.
+    pub fn read_image(&self, gpu: &Gpu) -> Result<RgbaImage, RenderError> {
+        let buffer = gpu.checked(|| self.copy_to_buffer(gpu))?;
+        self.read(gpu, &buffer)
     }
 
     /// Draws `view` as a picture of its own, with smooth edges, and returns it as
@@ -41,9 +105,11 @@ impl OffscreenTarget {
         renderer: &mut Renderer,
         view: View<'_>,
     ) -> Result<RgbaImage, RenderError> {
-        self.draw(gpu, renderer, |renderer, target, size| {
+        self.draw_with(gpu, |target, size| {
             renderer.render_still(gpu, target, size, view)
         })
+        .inspect_err(|_| renderer.discard_frame())?;
+        self.read_image(gpu)
     }
 
     /// Draws the next frame of a window and returns it as an sRGB image.
@@ -58,25 +124,9 @@ impl OffscreenTarget {
         renderer: &mut Renderer,
         view: View<'_>,
     ) -> Result<RgbaImage, RenderError> {
-        self.draw(gpu, renderer, |renderer, target, size| {
-            renderer.render(gpu, target, size, view)
-        })
-    }
-
-    fn draw(
-        &self,
-        gpu: &Gpu,
-        renderer: &mut Renderer,
-        render: impl FnOnce(&mut Renderer, &wgpu::TextureView, (u32, u32)) -> Result<(), RenderError>,
-    ) -> Result<RgbaImage, RenderError> {
-        let size = (self.texture.width(), self.texture.height());
-        let drawn = gpu.checked(|| {
-            let target = self.texture.create_view(&Default::default());
-            render(renderer, &target, size)?;
-            Ok::<_, RenderError>(self.copy_to_buffer(gpu))
-        });
-        let buffer = drawn.inspect_err(|_| renderer.discard_frame())??;
-        self.read(gpu, &buffer)
+        self.draw_with(gpu, |target, size| renderer.render(gpu, target, size, view))
+            .inspect_err(|_| renderer.discard_frame())?;
+        self.read_image(gpu)
     }
 
     /// Draws the next frame of a window without reading the image, waits for the GPU and returns
@@ -87,12 +137,11 @@ impl OffscreenTarget {
         renderer: &mut Renderer,
         view: View<'_>,
     ) -> Result<FrameTimings, RenderError> {
-        let size = (self.texture.width(), self.texture.height());
-        let drawn = gpu.checked(|| {
-            let target = self.texture.create_view(&Default::default());
-            renderer.render_measured(gpu, &target, size, view)
-        });
-        let cpu = drawn.inspect_err(|_| renderer.discard_frame())??;
+        let cpu = self
+            .draw_with(gpu, |target, size| {
+                renderer.render_measured(gpu, target, size, view)
+            })
+            .inspect_err(|_| renderer.discard_frame())?;
         renderer.timings(gpu, cpu)
     }
 

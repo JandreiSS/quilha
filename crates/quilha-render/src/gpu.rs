@@ -150,6 +150,16 @@ impl Gpu {
         Ok(gpu)
     }
 
+    /// For drawing along with a [`Renderer`](crate::Renderer), as a user
+    /// interface does.
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
     /// Explains a frame refused without details by the graphics library.
     pub(crate) fn frame_error(&self, message: &str) -> RenderError {
         match self.lost.get() {
@@ -159,8 +169,11 @@ impl Gpu {
     }
 
     /// Runs GPU work, turning its errors into a [`RenderError`]. Without this,
-    /// wgpu panics on them.
-    pub(crate) fn checked<T>(&self, work: impl FnOnce() -> T) -> Result<T, RenderError> {
+    /// wgpu panics on them. Only sees the work done in this thread.
+    ///
+    /// On an error, a [`Renderer`](crate::Renderer) used by `work` needs
+    /// [`discard_frame`](crate::Renderer::discard_frame).
+    pub fn checked<T>(&self, work: impl FnOnce() -> T) -> Result<T, RenderError> {
         let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         // Raised when a driver or shader compiler fails without explanation.

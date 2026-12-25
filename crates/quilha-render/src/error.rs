@@ -24,6 +24,12 @@ pub enum RenderError {
     InvalidSize { width: u32, height: u32, max: u32 },
 
     #[error(
+        "{0} cannot read a texture in two formats, which showing a 3D view inside a window needs. \
+         Set WGPU_BACKEND to vulkan, dx12 or metal, or update the graphics driver"
+    )]
+    ViewFormatsUnsupported(String),
+
+    #[error(
         "WGPU_BACKEND={0} is not a known backend. Use vulkan, dx12, metal or gl, or remove the \
          variable"
     )]
