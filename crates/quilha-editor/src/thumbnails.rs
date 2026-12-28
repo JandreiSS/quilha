@@ -400,7 +400,7 @@ fn needs(project: &Project, job: &Job) -> Vec<Need> {
                 }
             }
         }
-        AssetKind::Script => {}
+        AssetKind::Script | AssetKind::Image => {}
     }
     let stamped = |file: PathBuf| {
         let stamp = stamp_of(&file);
@@ -446,7 +446,7 @@ impl Studio {
         let (scene, whole) = match job.asset.kind {
             AssetKind::Model => (self.model(&job.file)?, true),
             AssetKind::Scene => self.scene(project, &job.file)?,
-            AssetKind::Script => return None,
+            AssetKind::Script | AssetKind::Image => return None,
         };
         let view = View::Scene(&scene);
         let drawn = self.target.capture(&self.gpu, &mut self.renderer, view);

@@ -9,15 +9,18 @@ use bevy_ecs::entity::Entity;
 use bevy_ecs::name::Name;
 use bevy_ecs::world::World;
 use glam::{Mat4, Vec3};
-use quilha_assets::load_gltf;
+use quilha_assets::{RgbaImage, load_gltf, load_image};
 use quilha_render::{self as render, Gpu, RenderError, Renderer};
 
 use super::light_file::{compare_light, read_light, static_entities, uses_light};
 use super::models::{Fingerprints, ModelFiles, send};
 use super::pick::{Hull, Ray, hit_model, hit_shape, shape_bounds};
+use super::sprites::{
+    ImageKey, Mask, Masks, SpriteImages, extract_sprites, pick_sprite, wanted_images,
+};
 use super::{
-    ComponentData, Document, EntityRecord, LightStatus, Model, Models, Shape, Transform, extract,
-    light_path, spawn,
+    ComponentData, Document, EntityRecord, LightStatus, Model, Models, SceneId, Shape, Sprite,
+    Transform, extract, light_path, spawn,
 };
 use crate::EngineError;
 use crate::physics::{matrix_above, outline};
@@ -47,6 +50,12 @@ pub struct Preview {
     errors: BTreeMap<String, String>,
     reading: Option<Reading>,
 
+    images: SpriteImages,
+    /// Of the images that are on the GPU.
+    masks: Masks,
+    image_errors: BTreeMap<ImageKey, String>,
+    reading_image: Option<ReadingImage>,
+
     /// The key of the light file, and what is in it.
     light: Option<(u64, render::LightHandle)>,
     /// Without a box, a scene does not use the light file it may have.
@@ -60,6 +69,13 @@ struct Reading {
     result: Receiver<Result<Read, String>>,
 }
 
+/// An image on its way, as a [`Reading`].
+struct ReadingImage {
+    key: ImageKey,
+    file: PathBuf,
+    result: Receiver<Result<RgbaImage, String>>,
+}
+
 struct Read {
     model: quilha_assets::Model,
     fingerprint: u64,
@@ -67,7 +83,7 @@ struct Read {
 }
 
 impl Preview {
-    /// Needs no GPU. Models appear with [`Self::load`].
+    /// Needs no GPU. Models and images appear with [`Self::load`].
     pub fn new(document: &Document) -> Self {
         let mut world = World::new();
         let ids = spawn(&mut world, document.entities());
@@ -84,6 +100,10 @@ impl Preview {
             fingerprints: Fingerprints::new(),
             errors: BTreeMap::new(),
             reading: None,
+            images: SpriteImages::new(),
+            masks: Masks::new(),
+            image_errors: BTreeMap::new(),
+            reading_image: None,
             light: None,
             uses_light: uses_light(&static_entities(document)),
         }
@@ -145,6 +165,10 @@ impl Preview {
             self.fingerprints.clear();
             self.errors.clear();
             self.reading = None;
+            self.images.clear();
+            self.masks.clear();
+            self.image_errors.clear();
+            self.reading_image = None;
         }
         self.path = path.map(Path::to_owned);
         self.light = None;
@@ -187,13 +211,77 @@ impl Preview {
         }
     }
 
-    /// Brings the models that are missing: reads one at a time in another thread
-    /// and sends at most one to the GPU per call. Returns whether there is still
-    /// something on its way.
+    /// Brings the models and images that are missing: reads one of each at a
+    /// time in another thread and sends at most one of each to the GPU per call.
+    /// Returns whether there is still something on its way.
     ///
-    /// A model that fails is not drawn, and [`Self::model_errors`] tells why. Only
-    /// a lost GPU is an error.
+    /// What fails is not drawn, and [`Self::model_errors`] and
+    /// [`Self::image_errors`] tell why. Only a lost GPU is an error.
     pub fn load(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<bool, EngineError> {
+        let models = self.load_models(gpu, renderer)?;
+        let images = self.load_images(gpu, renderer)?;
+        Ok(models || images)
+    }
+
+    fn load_images(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<bool, EngineError> {
+        if let Some(reading) = &self.reading_image {
+            let result = match reading.result.try_recv() {
+                Err(TryRecvError::Empty) => return Ok(true),
+                Ok(result) => result,
+                Err(TryRecvError::Disconnected) => Err(format!(
+                    "{}: reading it stopped halfway. Try again, and if it repeats, save the image \
+                     again",
+                    reading.file.display()
+                )),
+            };
+            if let Some(ReadingImage { key, file, .. }) = self.reading_image.take() {
+                let sent =
+                    result.and_then(
+                        |image| match renderer.add_sprite_image(gpu, &image, key.1) {
+                            Ok(id) => Ok(Ok((id, Mask::of(&image)))),
+                            Err(error @ RenderError::DeviceLost(_)) => Ok(Err(error)),
+                            Err(error) => Err(format!("{}: {error}", file.display())),
+                        },
+                    );
+                match sent {
+                    Ok(Ok((id, mask))) => {
+                        self.masks.insert(key.0.clone(), mask);
+                        self.images.insert(key, id);
+                    }
+                    Ok(Err(lost)) => return Err(lost.into()),
+                    Err(error) => {
+                        self.image_errors.insert(key, error);
+                    }
+                }
+            }
+        }
+
+        let wanted = wanted_images(&mut self.world);
+        // What nothing uses anymore is not wrong.
+        self.image_errors.retain(|key, _| wanted.contains(key));
+        let missing = wanted
+            .into_iter()
+            .find(|key| !self.images.contains_key(key) && !self.image_errors.contains_key(key));
+        let Some(key) = missing else {
+            return Ok(false);
+        };
+        let folder = self.path.as_deref().and_then(Path::parent);
+        let file = folder.unwrap_or(Path::new("")).join(&key.0);
+        match read_image(file.clone()) {
+            Ok(result) => self.reading_image = Some(ReadingImage { key, file, result }),
+            Err(error) => {
+                let error = format!(
+                    "{}: could not start a thread to read it ({error}). Close other programs and \
+                     try again",
+                    file.display()
+                );
+                self.image_errors.insert(key, error);
+            }
+        }
+        Ok(true)
+    }
+
+    fn load_models(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<bool, EngineError> {
         if let Some(reading) = &self.reading {
             let result = match reading.result.try_recv() {
                 Err(TryRecvError::Empty) => return Ok(true),
@@ -278,9 +366,18 @@ impl Preview {
         &self.errors
     }
 
-    /// Lets [`Self::load`] try again the models that failed.
+    /// Lets [`Self::load`] try again the models and images that failed.
     pub fn retry_models(&mut self) {
         self.errors.clear();
+        self.image_errors.clear();
+    }
+
+    /// Why each image that failed is not drawn, by [`Sprite::image`].
+    pub fn image_errors(&self) -> BTreeMap<&str, &str> {
+        let errors = self.image_errors.iter();
+        errors
+            .map(|((path, _), error)| (path.as_str(), error.as_str()))
+            .collect()
     }
 
     /// Reads the light file next to the scene again. If it cannot be used, the sky
@@ -316,6 +413,7 @@ impl Preview {
     /// which takes the exposure and the bloom of the one of the scene.
     pub fn scene(&mut self, camera: Option<render::Camera>) -> render::Scene {
         let mut scene = extract(&mut self.world, &self.models, 1.0);
+        scene.sprites = extract_sprites(&mut self.world, &self.images, 1.0);
         if let Some(camera) = camera {
             scene.camera = render::Camera {
                 exposure: scene.camera.exposure,
@@ -340,24 +438,40 @@ impl Preview {
         local.map_or(above, |local| above * local.matrix())
     }
 
-    /// Smallest and largest corner, before [`Self::matrix`], of the shape and of
-    /// the model of an entity. `None` if it has neither, or its model is not
-    /// loaded.
+    /// Smallest and largest corner, before [`Self::matrix`], of the shape, of the
+    /// model and of the sprite of an entity. `None` if it has none of them, or
+    /// only a model that is not loaded.
     pub fn bounds(&self, entity: &str) -> Option<(Vec3, Vec3)> {
         let shape = self.get::<Shape>(entity).copied().map(shape_bounds);
         let hull = self
             .get::<Model>(entity)
             .and_then(|model| self.hulls.get(&model.path));
         let model = hull.and_then(|hull| hull.bounds);
+        let sprite = self.get::<Sprite>(entity).map(|sprite| {
+            let half = Vec3::new(sprite.width, sprite.height, 0.0) * 0.5;
+            (-half, half)
+        });
         shape
             .into_iter()
             .chain(model)
+            .chain(sprite)
             .reduce(|(low, high), (l, h)| (low.min(l), high.max(h)))
     }
 
     /// The id of the first entity that a ray hits, and how many meters away. At
     /// the same distance, the last one in the document.
+    ///
+    /// Sprites are drawn over everything else, so one that is hit wins, and among
+    /// them the one on top. A click goes through their transparent pixels, and
+    /// through one whose image is not loaded.
     pub fn pick(&self, ray: Ray) -> Option<(String, f32)> {
+        if !self.masks.is_empty()
+            && let Some((entity, distance)) =
+                pick_sprite(&self.world, self.hierarchy(), &self.masks, &ray)
+            && let Some(id) = self.world.get::<SceneId>(entity)
+        {
+            return Some((id.0.clone(), distance));
+        }
         let mut nearest: Option<(&str, f64)> = None;
         for record in &self.records {
             let Some(&entity) = self.ids.get(&record.id) else {
@@ -383,6 +497,28 @@ impl Preview {
         nearest.map(|(id, distance)| (id.to_owned(), distance as f32))
     }
 
+    /// The entities with their matrices, parents before children and siblings in
+    /// the order of the document: the order of the drawing.
+    fn hierarchy(&self) -> Vec<(Entity, Mat4)> {
+        let mut children: HashMap<Option<&str>, Vec<&str>> = HashMap::new();
+        for record in &self.records {
+            let parent = record.parent.as_deref();
+            children.entry(parent).or_default().push(&record.id);
+        }
+        let mut stack = children.get(&None).cloned().unwrap_or_default();
+        stack.reverse();
+        let mut placed = Vec::with_capacity(self.records.len());
+        while let Some(id) = stack.pop() {
+            if let Some(&entity) = self.ids.get(id) {
+                placed.push((entity, self.place(entity)));
+            }
+            if let Some(below) = children.get(&Some(id)) {
+                stack.extend(below.iter().rev().copied());
+            }
+        }
+        placed
+    }
+
     /// Lines in the world around what physics makes of an entity. A
     /// `MeshCollider` needs its model loaded, and one with more than 4000 edges
     /// only shows its box.
@@ -395,6 +531,19 @@ impl Preview {
     fn get<C: bevy_ecs::component::Component>(&self, entity: &str) -> Option<&C> {
         self.world.get::<C>(*self.ids.get(entity)?)
     }
+}
+
+/// Reads an image in another thread.
+fn read_image(file: PathBuf) -> std::io::Result<Receiver<Result<RgbaImage, String>>> {
+    let (sender, receiver) = channel();
+    let work = move || {
+        // Nobody waits for it once the preview is gone.
+        let _ = sender.send(load_image(&file).map_err(|error| error.to_string()));
+    };
+    thread::Builder::new()
+        .name("image reader".to_owned())
+        .spawn(work)?;
+    Ok(receiver)
 }
 
 /// Reads a model in another thread, along with all that takes long to work out.

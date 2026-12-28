@@ -4,7 +4,7 @@
 //! material has two sides. That is how one clicks through the walls of a room
 //! seen from outside.
 
-use glam::{DMat4, DVec3, Mat4, Vec3};
+use glam::{DMat4, DVec2, DVec3, Mat4, Vec3};
 use quilha_assets::{Model, Primitive};
 use quilha_render::Pose;
 
@@ -119,6 +119,29 @@ pub(super) fn hit_shape(ray: &Ray, matrix: Mat4, shape: Shape) -> Option<f64> {
         }
     };
     (distance >= 0.0 && distance.is_finite()).then_some(distance)
+}
+
+/// Meters to the square of side 1 that `matrix` places in its XY plane, seen
+/// from either side, and where on it. The Z of `matrix` does not matter, so it
+/// may be flat.
+pub(super) fn hit_square(ray: &Ray, matrix: Mat4) -> Option<(f64, DVec2)> {
+    let matrix = matrix.as_dmat4();
+    let (x, y) = (matrix.x_axis.truncate(), matrix.y_axis.truncate());
+    let across = x.cross(y).try_normalize()?;
+    let square = DMat4::from_cols(
+        matrix.x_axis,
+        matrix.y_axis,
+        across.extend(0.0),
+        matrix.w_axis,
+    );
+    let ray = LocalRay::new(ray, square)?;
+    let distance = -ray.origin.z / ray.direction.z;
+    // Not finite if the ray runs along the plane.
+    if !(distance >= 0.0 && distance.is_finite()) {
+        return None;
+    }
+    let point = (ray.origin + ray.direction * distance).truncate();
+    (point.abs().max_element() <= 0.5).then_some((distance, point))
 }
 
 /// What is worked out once about a model, so that rays pass by it quickly.

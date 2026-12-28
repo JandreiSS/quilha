@@ -969,6 +969,7 @@ pub fn asset(kind: AssetKind) -> Text {
         AssetKind::Scene => text("Scene", "Cena"),
         AssetKind::Model => text("Model", "Modelo"),
         AssetKind::Script => text("Script", "Roteiro"),
+        AssetKind::Image => text("Image", "Imagem"),
     }
 }
 

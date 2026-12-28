@@ -46,6 +46,8 @@ pub enum AssetKind {
     Scene,
     Model,
     Script,
+    /// A `.png` file, for sprites.
+    Image,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,7 +109,7 @@ impl Project {
         Ok(path)
     }
 
-    /// The scenes, models and input scripts, sorted by path. Links are not
+    /// The scenes, models, input scripts and images, sorted by path. Links are not
     /// followed, and `target` and what starts with a dot are left out.
     pub fn assets(&self) -> Vec<Asset> {
         let mut assets = Vec::new();
@@ -198,7 +200,7 @@ impl Project {
     }
 
     /// Every file the scene would read is inside: models, what a .gltf refers
-    /// to, light. A file that does not exist is left for whoever loads it.
+    /// to, images, light. A file that does not exist is left for whoever loads it.
     pub fn check_references(&self, document: &Document) -> Result<(), SceneErrors> {
         let scene = document.path();
         let error = |entity: Option<&str>, problem| SceneError {
@@ -239,6 +241,11 @@ impl Project {
                 {
                     errors.push(error(Some(&entity.id), problem.clone()));
                 }
+                if let ComponentData::Sprite(sprite) = data
+                    && let Err(problem) = self.check_file(&folder, "Sprite.image", &sprite.image)
+                {
+                    errors.push(error(Some(&entity.id), problem));
+                }
             }
         }
         if errors.is_empty() {
@@ -248,12 +255,15 @@ impl Project {
         }
     }
 
-    /// A `Model.path` of a scene in `folder`, and what its file refers to.
-    fn check_model(&self, folder: &[OsString], text: &str) -> Result<(), Problem> {
-        #[cfg(test)]
-        tests::CHECKED.set(tests::CHECKED.get() + 1);
-        let outside =
-            |reason: &str| Problem::OutsideProject(format!("Model.path {text:?} {reason}"));
+    /// A path of a scene in `folder`, written in `field`, does not leave the
+    /// project. Returns it in parts from the root, and as the loader joins it.
+    fn check_file(
+        &self,
+        folder: &[OsString],
+        field: &str,
+        text: &str,
+    ) -> Result<(Vec<OsString>, PathBuf), Problem> {
+        let outside = |reason: &str| Problem::OutsideProject(format!("{field} {text:?} {reason}"));
         // By the text alone: merely looking at a network share gives away the
         // credentials of the user.
         if text.starts_with(['/', '\\']) || text.contains(':') {
@@ -265,6 +275,14 @@ impl Project {
         file.extend(folder);
         let file = file.join(text);
         self.confirm(&parts, &file).map_err(outside)?;
+        Ok((parts, file))
+    }
+
+    /// A `Model.path` of a scene in `folder`, and what its file refers to.
+    fn check_model(&self, folder: &[OsString], text: &str) -> Result<(), Problem> {
+        #[cfg(test)]
+        tests::CHECKED.set(tests::CHECKED.get() + 1);
+        let (parts, file) = self.check_file(folder, "Model.path", text)?;
         if !file.is_file() {
             return Ok(());
         }
@@ -512,6 +530,9 @@ fn has_extension(path: &Path, extensions: &[&str]) -> bool {
 fn kind_of(path: &Path) -> Option<AssetKind> {
     if has_extension(path, &["gltf", "glb"]) {
         return Some(AssetKind::Model);
+    }
+    if has_extension(path, &["png"]) {
+        return Some(AssetKind::Image);
     }
     if !has_extension(path, &["ron"]) {
         return None;
@@ -923,6 +944,30 @@ mod tests {
     }
 
     #[test]
+    fn an_image_that_leads_out_is_refused_as_a_model_is() {
+        let temp = Temp::new("sprite-outside");
+        temp.write("outside/far.png", "");
+        temp.write("project/art/near.png", "");
+        let check = |image: &str| {
+            let text = format!(
+                "(version: 1, entities: [(id: \"hero\", components: [Sprite(image: \"{image}\")])])"
+            );
+            let path = temp.base.join("project/scenes/a.ron");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let document = Document::from_text(&text, &path).unwrap();
+            temp.project.check_references(&document)
+        };
+        assert!(check("../art/near.png").is_ok());
+        // A missing one is left for whoever loads it.
+        assert!(check("../art/gone.png").is_ok());
+        for image in ["../../outside/far.png", "../../nowhere.png"] {
+            let error = check(image).unwrap_err().to_string();
+            assert!(error.contains("Sprite.image"), "{error}");
+            assert!(error.contains("leads out of the project folder"), "{error}");
+        }
+    }
+
+    #[test]
     fn assets_are_listed_in_order_by_their_content() {
         let temp = Temp::new("assets");
         for (path, content) in [
@@ -941,6 +986,8 @@ mod tests {
             (".hidden/h.glb", ""),
             (".h.glb", ""),
             ("out/o.glb", ""),
+            ("art/hero.PNG", ""),
+            ("art/hero.psd", ""),
         ] {
             temp.write(&format!("project/{path}"), content);
         }
@@ -949,6 +996,7 @@ mod tests {
         assert_eq!(
             listed,
             [
+                ("art/hero.PNG", AssetKind::Image),
                 ("models/m.GLB", AssetKind::Model),
                 ("models/m.gltf", AssetKind::Model),
                 ("out/o.glb", AssetKind::Model),
@@ -957,7 +1005,7 @@ mod tests {
                 ("z.ron", AssetKind::Scene),
             ]
         );
-        assert_eq!(assets[0].bytes, 4);
+        assert_eq!(assets[1].bytes, 4);
     }
 
     #[test]

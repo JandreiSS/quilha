@@ -191,6 +191,7 @@ impl Desk {
                 AssetKind::Scene => "scene",
                 AssetKind::Model => "model",
                 AssetKind::Script => "script",
+                AssetKind::Image => "image",
             },
             bytes: asset.bytes,
             model_path: scene

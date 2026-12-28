@@ -12,12 +12,18 @@ use quilha_render::{self as render, Gpu, Renderer, View};
 
 use super::light_file::{bake_command, find_light};
 use super::models::{Fingerprints, ModelFiles, missing_clip, read_models, upload_models};
+use super::sprites::{
+    ImageKey, SpriteImages, advance_sprites, extract_sprites, read_images, upload_images,
+    wanted_images,
+};
 use super::world::{FallbackCamera, active_camera};
 use super::{
-    Animation, Camera, Document, EntityRecord, GpuModel, Model, Models, Transform, extract, spawn,
+    Animation, Camera, Camera2d, Document, EntityRecord, GpuModel, Model, Models, Transform,
+    extract, spawn,
 };
 use crate::animation::advance;
 use crate::{App, EngineError, FlyCamera, Input};
+use quilha_core::FIXED_DT;
 
 pub struct SceneApp {
     title: String,
@@ -32,6 +38,11 @@ pub struct SceneApp {
     models: Models,
     /// Already in the log, by model and name.
     missing_clips: HashSet<(String, String)>,
+    images: SpriteImages,
+    /// Already in the log.
+    missing_images: HashSet<ImageKey>,
+    /// Seconds of the sprites' animations still to be stepped.
+    sprite_time: f32,
     loaded: bool,
     /// The scene as written, for its baked light.
     document: Option<Document>,
@@ -66,6 +77,9 @@ impl SceneApp {
             files: None,
             models,
             missing_clips: HashSet::new(),
+            images: SpriteImages::new(),
+            missing_images: HashSet::new(),
+            sprite_time: 0.0,
             loaded: false,
             document: None,
             light: None,
@@ -149,7 +163,11 @@ impl SceneApp {
     pub(crate) fn refresh(&mut self, alpha: f32) {
         self.warn_about_missing_clips();
         self.scene = extract(&mut self.world, &self.models, alpha);
+        self.scene.sprites = extract_sprites(&mut self.world, &self.images, alpha);
         self.scene.light = self.light;
+        if self.loaded {
+            self.warn_about_missing_images();
+        }
     }
 
     /// What is drawn over the scene until the next [`Self::refresh`].
@@ -167,6 +185,35 @@ impl SceneApp {
             {
                 tracing::warn!("{problem}");
             }
+        }
+    }
+
+    /// Says once that the image or the grid a sprite changed to while running
+    /// is not on the GPU. Those of the scene were told when loading.
+    fn warn_about_missing_images(&mut self) {
+        for key in wanted_images(&mut self.world) {
+            if !self.images.contains_key(&key) && !self.missing_images.contains(&key) {
+                let (path, sheet) = &key;
+                tracing::warn!(
+                    "a sprite is not drawn: {path:?} in {} columns and {} rows was not loaded. \
+                     Put it in the scene from the start",
+                    sheet.columns,
+                    sheet.rows
+                );
+                self.missing_images.insert(key);
+            }
+        }
+    }
+
+    /// Advances the sprites by the fixed steps that fit in the time gone by.
+    fn animate_sprites(&mut self, dt: f32) {
+        if dt.is_finite() {
+            // A long stall is not caught up with.
+            self.sprite_time = (self.sprite_time + dt.max(0.0)).min(0.25);
+        }
+        while self.sprite_time >= FIXED_DT {
+            advance_sprites(&mut self.world);
+            self.sprite_time -= FIXED_DT;
         }
     }
 
@@ -190,6 +237,11 @@ impl SceneApp {
     /// rotation are therefore in the parent's frame: "forward" and "up" are
     /// seen rotated on screen as much as the parent is.
     fn fly_camera(&mut self, input: &Input, dt: f32) {
+        // A 2D camera looks straight at its plane: there is nothing to fly.
+        let mut flat = self.world.query::<&Camera2d>();
+        if flat.iter(&self.world).next().is_some() {
+            return;
+        }
         let camera = active_camera(&mut self.world).unwrap_or_else(|| {
             let transform = Transform {
                 position: render::Camera::default().position.to_array(),
@@ -245,6 +297,13 @@ impl App for SceneApp {
         let (models, fingerprints) = upload_models(&mut files, &self.folder, gpu, renderer)?;
         self.files = Some(files);
         self.models = models;
+        let pictures = read_images(&mut self.world, &self.folder);
+        self.images = upload_images(pictures, gpu, renderer)?;
+        // What did not load is already in the log.
+        let missing = wanted_images(&mut self.world).into_iter();
+        self.missing_images = missing
+            .filter(|key| !self.images.contains_key(key))
+            .collect();
         self.loaded = true;
         self.load_light(gpu, renderer, fingerprints)?;
         self.refresh(1.0);
@@ -255,6 +314,7 @@ impl App for SceneApp {
         self.fly_camera(input, dt);
         self.warn_about_missing_models();
         advance(&mut self.world, dt);
+        self.animate_sprites(dt);
         self.refresh(1.0);
         self.world.clear_trackers();
     }
@@ -272,8 +332,11 @@ mod tests {
     use winit::keyboard::{KeyCode, PhysicalKey};
 
     use super::*;
+    use crate::scene::sprites::shown_frame;
     use crate::scene::world::tests::{placed, record};
-    use crate::scene::{ComponentData, Document, LightFile, Shape, light_key, light_path};
+    use crate::scene::{
+        ComponentData, Document, LightFile, Shape, Sprite, SpriteAnimation, light_key, light_path,
+    };
 
     fn app(position: [f32; 3], rotation: [f32; 3]) -> SceneApp {
         let camera = ComponentData::Camera(Camera::default());
@@ -314,6 +377,40 @@ mod tests {
         input.set_looking(true);
         input.mouse_motion((x, y));
         input
+    }
+
+    #[test]
+    fn sprites_step_once_per_fixed_step_and_a_2d_scene_does_not_fly() {
+        let sprite = Sprite {
+            columns: 8.0,
+            ..Default::default()
+        };
+        let animation = SpriteAnimation {
+            count: 8.0,
+            ..Default::default()
+        };
+        let components = vec![
+            ComponentData::Sprite(sprite.clone()),
+            ComponentData::SpriteAnimation(animation),
+        ];
+        let eye = vec![ComponentData::Camera2d(Camera2d::default())];
+        let entities = [record("eye", None, eye), record("hero", None, components)];
+        let mut app = SceneApp::new("Test", &entities);
+        let hero = app.entity("hero").unwrap();
+        let frame = |app: &SceneApp| shown_frame(app.world(), hero, &sprite);
+        // At 12 frames a second, one every 5 steps, however long the updates are.
+        for _ in 0..5 {
+            app.update(&holding(KeyCode::KeyE), FIXED_DT);
+        }
+        assert_eq!(frame(&app), 1);
+        app.update(&Input::default(), 0.0);
+        for _ in 0..10 {
+            app.update(&Input::default(), FIXED_DT / 2.0);
+        }
+        assert_eq!(frame(&app), 2);
+        let mut cameras = app.world_mut().query::<&Camera>();
+        assert_eq!(cameras.iter(app.world()).count(), 0);
+        assert!(scene(&app).backdrop.is_some());
     }
 
     #[test]

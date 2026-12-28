@@ -33,6 +33,8 @@ fn check(error: AssetError, variant: &str, text: &str) {
         AssetError::Malformed { .. } => "malformed",
         AssetError::Unsupported { .. } => "unsupported",
         AssetError::Image { .. } => "image",
+        // Only of `load_image`, tested with it.
+        AssetError::ImageRead { .. } | AssetError::BadImage { .. } => "sprite",
     };
     let message = error.to_string();
     assert_eq!(found, variant, "{message}");

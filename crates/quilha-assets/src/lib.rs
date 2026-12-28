@@ -1,4 +1,4 @@
-//! Loads 3D assets into plain CPU data. It knows nothing about the GPU: the
+//! Loads 3D assets and images into plain CPU data. It knows nothing about the GPU: the
 //! caller turns a [`Model`] into renderer resources.
 //!
 //! Files are untrusted input: a broken or hostile file gives an [`AssetError`],
@@ -9,6 +9,7 @@ mod animation;
 mod error;
 mod fingerprint;
 mod gltf_import;
+mod image;
 mod material;
 mod mesh;
 mod scene;
@@ -17,10 +18,11 @@ mod source;
 
 use std::path::{Path, PathBuf};
 
+pub use crate::image::load_image;
+pub use ::image::RgbaImage;
 pub use animation::{Channel, Clip, Values};
 pub use error::AssetError;
 pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
-pub use image::RgbaImage;
 pub use skin::{Influence, Node, Placement, Skin};
 
 /// Loads a `.gltf` or `.glb` file and the files it refers to.

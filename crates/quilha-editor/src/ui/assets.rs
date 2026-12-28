@@ -26,7 +26,7 @@ pub struct Assets {
 
 fn list(project: &Project) -> Vec<Asset> {
     let mut found = project.assets();
-    found.retain(|asset| asset.kind != AssetKind::Script);
+    found.retain(|asset| !matches!(asset.kind, AssetKind::Script | AssetKind::Image));
     found
 }
 

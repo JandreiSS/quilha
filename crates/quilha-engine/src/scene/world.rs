@@ -16,8 +16,9 @@ use quilha_render as render;
 use crate::animation::{Playing, Poser};
 
 use super::{
-    Camera, Document, EntityRecord, Fog, LightVolume, Material, Model, Models, PointLight, Problem,
-    ReflectionProbe, SceneError, SceneErrors, Shape, Sky, SpotLight, Sun, Transform, Walker,
+    Camera, Camera2d, Document, EntityRecord, Fog, LightVolume, Material, Model, Models,
+    PointLight, Problem, ReflectionProbe, SceneError, SceneErrors, Shape, Sky, SpotLight, Sun,
+    Transform, Walker,
 };
 
 /// The id the entity has in its scene.
@@ -104,7 +105,7 @@ pub(crate) fn descend<S: Clone>(
 
 /// Every entity reachable from a root with its local-to-world matrix, in the
 /// order of [`descend`]. `alpha` as in [`extract`].
-fn walk(world: &mut World, alpha: f32) -> Vec<(Entity, Mat4)> {
+pub(super) fn walk(world: &mut World, alpha: f32) -> Vec<(Entity, Mat4)> {
     let mut placed = Vec::new();
     descend(world, Mat4::IDENTITY, |world, entity, above| {
         let local = local_matrix(world, entity, alpha);
@@ -157,9 +158,14 @@ pub(crate) fn active_camera(world: &mut World) -> Option<Entity> {
     choose_camera(world, &placed).map(|(entity, _)| entity)
 }
 
+/// Meters from the plane to a 2D camera, which only needs to see it.
+const FLAT_DISTANCE: f32 = 1000.0;
+
 /// What the renderer draws for `world`. A missing camera, sun or sky takes the
 /// renderer's default, so the scene is never black. A `Model` that is not in
-/// `models` is not drawn.
+/// `models` is not drawn. With a `Camera2d`, the camera looks straight at the
+/// XY plane, without perspective. Sprites are not included: they come from
+/// [`extract_sprites`](super::extract_sprites).
 ///
 /// What physics or a clip moves is drawn `alpha` of the way from where it was
 /// before the last step (0) to where it is (1).
@@ -240,6 +246,22 @@ pub fn extract(world: &mut World, models: &Models, alpha: f32) -> render::Scene 
         // Another camera does not continue the picture of this one.
         scene.camera.shot = entity.to_bits();
         scene.effects.bloom = lens.bloom;
+    }
+    let flat = placed
+        .iter()
+        .find_map(|&(entity, matrix)| Some((entity, matrix, world.get::<Camera2d>(entity)?)));
+    if let Some((entity, matrix, lens)) = flat {
+        scene.backdrop = Some(Vec3::from_array(lens.background));
+        let position = matrix.transform_point3(Vec3::ZERO);
+        scene.camera = render::Camera {
+            position: position.truncate().extend(FLAT_DISTANCE),
+            projection: render::Projection::Orthographic {
+                height: lens.height,
+                far: 2.0 * FLAT_DISTANCE,
+            },
+            shot: entity.to_bits(),
+            ..Default::default()
+        };
     }
     scene.fog = placed
         .iter()

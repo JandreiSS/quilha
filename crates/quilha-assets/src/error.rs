@@ -21,6 +21,15 @@ pub enum AssetError {
     Unsupported { file: String, reason: String },
     #[error("{file}: bad texture: {reason}. Save the texture as PNG or JPEG and export again")]
     Image { file: String, reason: String },
+    /// The image of a sprite is missing or unreadable.
+    #[error("{file}: cannot read the image: {cause}. Check that the file exists and is readable")]
+    ImageRead {
+        file: String,
+        #[source]
+        cause: std::io::Error,
+    },
+    #[error("{file}: bad image: {reason}. Save it again as a PNG of up to 8192 pixels a side")]
+    BadImage { file: String, reason: String },
 }
 
 /// An [`AssetError`] that does not know its model file yet.

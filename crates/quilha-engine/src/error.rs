@@ -38,6 +38,13 @@ pub enum EngineError {
     )]
     NothingToBake { path: PathBuf },
 
+    #[error(
+        "{}: a 2D scene has no light to bake. Its sprites show the colors of their images, so \
+         there is no need to bake it",
+        path.display()
+    )]
+    FlatBake { path: PathBuf },
+
     /// The file where the light would go is something else.
     #[error(
         "{} is not a light file of Quilha, so it was not replaced. Move it away, or save the \

@@ -24,6 +24,7 @@ pub use light_file::*;
 pub use pick::Ray;
 pub use preview::Preview;
 pub use schema::*;
+pub use sprites::{SpriteImages, check_sprites, extract_sprites};
 // Some of these have nothing public to re-export at times.
 #[allow(unused_imports)]
 pub use {command::*, document::*, format::*, models::*, player::*, validate::*, world::*};

@@ -7,8 +7,8 @@ use quilha_render::{Gpu, OffscreenTarget, Renderer};
 
 use crate::EngineError;
 use crate::scene::{
-    Document, LightFile, bake_settings, extract, is_replaceable_light, light_path, read_models,
-    scene_key, spawn, static_entities, upload_models, write_atomic,
+    ComponentKind, Document, EntityRecord, LightFile, bake_settings, extract, is_replaceable_light,
+    light_path, read_models, scene_key, spawn, static_entities, upload_models, write_atomic,
 };
 
 /// Bakes the light of the `LightVolume` and of the `ReflectionProbe`s of the
@@ -17,6 +17,11 @@ use crate::scene::{
 /// is the one in the document, which should be saved: that is what gets played.
 pub fn bake(document: &Document) -> Result<PathBuf, EngineError> {
     let scene_file = document.path().ok_or(EngineError::NoSceneFile)?;
+    let flat = |entity: &EntityRecord| entity.component(ComponentKind::Camera2d).is_some();
+    if document.entities().iter().any(flat) {
+        let path = scene_file.to_owned();
+        return Err(EngineError::FlatBake { path });
+    }
     let mut world = World::new();
     // What moves would leave its shadow behind.
     spawn(&mut world, &static_entities(document));
@@ -78,6 +83,16 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         let error = result.unwrap_err().to_string();
         assert!(error.contains("LightVolume"), "{error}");
+    }
+
+    #[test]
+    fn a_2d_scene_is_not_baked_and_asks_for_no_light() {
+        let folder = Folder::new("flat-bake");
+        let document = folder.scene(r#"(id: "eye", components: [Camera2d()]),"#);
+        assert_eq!(check_light(&document).unwrap(), LightStatus::NotUsed);
+        // Refused before the GPU is asked for.
+        let error = bake(&document).unwrap_err().to_string();
+        assert!(error.contains("2D scene has no light to bake"), "{error}");
     }
 
     #[test]
