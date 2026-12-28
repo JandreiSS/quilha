@@ -464,12 +464,11 @@ fn the_picture_of_a_scene_follows_its_models() {
     editor.click("assets/scenes").unwrap();
     editor.leave().unwrap();
     let picture = |editor: &mut Harness| {
-        // Long enough to look at every file again.
-        editor.pace(30.0);
+        // Half a minute: long enough to look at every file again, one per frame.
+        editor.pace(1.0);
         for _ in 0..30 {
             editor.frame(Vec::new()).unwrap();
         }
-        editor.pace(1.0);
         editor.settle().unwrap();
         let area = editor.find("assets/b.ron").unwrap();
         let (at, size) = (area.min, area.size() * vec2(1.0, 0.7));
