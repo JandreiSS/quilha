@@ -3,6 +3,9 @@
 
 #![allow(clippy::unwrap_used, reason = "helpers of tests may panic too")]
 
+mod common;
+
+use std::fs;
 use std::path::Path;
 
 use egui::{Key, Modifiers};
@@ -95,4 +98,26 @@ fn every_part_of_the_interface() {
     });
     editor.click("tools/turn").unwrap();
     save(&mut editor, "boat");
+}
+
+#[test]
+#[ignore = "only a person can judge the pictures"]
+fn a_conflict_and_a_model_that_is_missing() {
+    let folder = common::Folder::new("pictures", "models");
+    let file = folder.0.join("a.ron");
+    let scene = |x: f32| {
+        format!(
+            r#"(version: 1, entities: [(id: "boat", name: "Boat", components: [
+            Transform(position: ({x:?}, 0.0, 0.0)), Model(path: "models/late.glb")])])"#
+        )
+    };
+    fs::write(&file, scene(0.0)).unwrap();
+    let mut editor = common::harness(&folder.0, Some("a.ron"), (1280, 720)).unwrap();
+    editor.click("hierarchy/boat").unwrap();
+    let x = "inspector/Transform/position/x";
+    editor.type_into(x, "1").unwrap();
+    fs::write(&file, scene(2.0)).unwrap();
+    editor.editor_mut().poll_disk();
+    editor.leave().unwrap();
+    save(&mut editor, "conflict");
 }
