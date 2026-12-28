@@ -190,8 +190,9 @@ fn known_component(name: &str) -> Option<Words> {
             "Light volume",
             "Volume de luz",
             "Uma caixa cujo interior é iluminado por uma grade de sondas, e não pelo céu. A caixa \
-             é o cubo de 1 metro da Transformação, e a Escala é o tamanho dela em metros. Só tem \
-             efeito depois de Refazer luz.",
+             é o cubo de 1 metro da Transformação, e a Escala é o tamanho dela em metros. Com a \
+             luz por raios, vale na hora. Com a luz pré-calculada, só tem efeito depois de Refazer \
+             luz.",
         ),
         "ReflectionProbe" => words(
             "Reflection probe",
@@ -658,7 +659,7 @@ mod tests {
         let volume = quilha_engine::scene::schema(ComponentKind::LightVolume);
         let volume = about_component(Language::English, &volume);
         assert!(
-            volume.ends_with("It takes effect after Bake light."),
+            volume.ends_with("With baked light, it takes effect after Bake light."),
             "{volume}"
         );
         let collider = quilha_engine::scene::schema(ComponentKind::BoxCollider);

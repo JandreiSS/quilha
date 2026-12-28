@@ -232,8 +232,9 @@ impl Default for SpotLight {
 }
 
 /// A box whose inside is lit by a grid of probes, instead of by the sky. The box
-/// is the unit cube of `Transform`, whose `scale` is its size in meters. It
-/// takes effect after `quilha bake`.
+/// is the unit cube of `Transform`, whose `scale` is its size in meters. With
+/// traced light it works at once. With baked light, it takes effect after
+/// `quilha bake`.
 #[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[require(Transform)]
 #[serde(default, deny_unknown_fields)]

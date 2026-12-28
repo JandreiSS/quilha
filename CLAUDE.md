@@ -27,10 +27,12 @@ cargo run --release -- bake demos/workshop/scenes/workshop.ron   luz da oficina 
 cargo run -p demo-workshop --example make_workshop   gera os modelos da oficina (sem `--release`)
 cargo run --release -p demo-workshop --example film -- roteiro.ron 200 20 1280x720 out/film   salva quadros de um roteiro
 
-cargo run --release -p quilha-editor -- cena.ron    abre o editor (`--project`, `--shot`, `--select`, `--size`, `--language en|pt`)
+cargo run --release -p quilha-editor -- cena.ron    abre o editor (`--project`, `--shot`, `--select`, `--size`, `--language en|pt`, `--lighting baked|traced`)
 cargo build --release -p quilha-mcp                 compila o servidor MCP (`--project <pasta>`)
 cargo run --release -- play cena.ron --input roteiro.ron   joga uma cena sem janela
 cargo run --release -- run cena.ron --game          abre a cena com regras e física
+cargo run --release -- run cena.ron --lighting traced   luz por raios (padrão `baked`; vale em `shot`, `profile` e `play`)
+cargo run --release -- shot cena.ron --reference 8192 --out out/ref.png   referência por caminhos, muito lenta; não combina com `--lighting`
 cargo run --release -- bake demos/model/scenes/proof-room.ron   luz da sala de prova
 QUILHA_UPDATE_GOLDEN=1 cargo test -p quilha-mcp --test server   regrava `proof-room.ron`
 ```
@@ -39,13 +41,15 @@ Dados saem em stdout; log e erros, em stderr. Erro termina com código diferente
 
 `profile` mede sem janela, após 30 quadros de aquecimento. Mostra mediana, p95 e máximo em ms, por passe e no total (o máximo da GPU só sai no `--json`). O CPU de um passe cobre só a gravação dos comandos, então o total é maior que a soma. Tabelas do céu e da BRDF só são feitas quando mudam: não aparecem no profile, pois rodam no aquecimento. Cenas de referência, em `demos/model/scenes`: `reference.ron` (M4, externa) e `room.ron` (M5, interna). Meça sempre em `--release`. Com `--input`, o roteiro roda um passo por quadro, e o aquecimento faz parte dele.
 
-Nas demos de câmera livre (`basic`, `model`): WASD move, Q e E descem e sobem, Shift acelera, botão direito do mouse olha, Esc fecha. Na oficina (`workshop`): WASD ou setas andam, Shift corre, Espaço pula, E usa, pega ou solta, o mouse olha, Esc pausa e o menu tem Sair. Detalhes em `docs/M6.md`.
+Nas demos de câmera livre (`basic`, `model`): WASD move, Q e E descem e sobem, Shift acelera, botão direito do mouse olha, Esc fecha. Na oficina (`workshop`): WASD ou setas andam, Shift corre, Espaço pula, E usa, pega ou solta, o mouse olha, Esc pausa e o menu tem Luz e Sair. Detalhes em `docs/M6.md`.
 
 Variáveis:
 
 - `QUILHA_LOG=debug`: log.
 - `WGPU_BACKEND=dx12`: backend gráfico; o padrão é Vulkan.
-- `QUILHA_SHADER_DIR=crates/quilha-render/src/shaders`: lê os 23 arquivos `.wgsl` da lista em `crates/quilha-render/src/shaders.rs` (`mipmap.wgsl`, que só prepara texturas, fica de fora) e aplica cada edição na janela aberta. Um arquivo faltando ou um shader inválido vira erro no log e o anterior continua em uso. Sem a variável, valem os shaders embutidos.
+- `QUILHA_SHADER_DIR=crates/quilha-render/src/shaders`: lê os 36 arquivos `.wgsl` da lista em `crates/quilha-render/src/shaders.rs` (`mipmap.wgsl`, que só prepara texturas, fica de fora) e aplica cada edição na janela aberta. Um arquivo faltando ou um shader inválido vira erro no log e o anterior continua em uso. Sem a variável, valem os shaders embutidos.
+- `QUILHA_RAY_QUERY=0`: a GPU age como se não tivesse recursos de raio. `Traced` cai para `Baked`. Ver `docs/M8.md`.
+- `QUILHA_REQUIRE_RAYS=1`: nos testes, a falta de recursos de raio vira falha. Sem ela, os testes de raio são pulados. Use com `QUILHA_REQUIRE_GPU=1` em Vulkan; nunca em DX12.
 
 ## Verificação
 
@@ -59,6 +63,7 @@ QUILHA_REQUIRE_GPU=1 cargo test --workspace
 
 - Mudança visual: gere a imagem com `shot`, **abra e olhe**. Para ver rastro ou cintilação, grave uma sequência com `cargo run --release -p demo-model --example flythrough -- cena.ron 60 1280x720 pasta`. Se for intencional, atualize as referências com `QUILHA_UPDATE_GOLDEN=1 cargo test -p demo-basic` (ou `demo-model`). `demo-model` também tem `reference.png` e `room.png`.
 - Oficina: `QUILHA_UPDATE_GOLDEN=1 cargo test -p demo-workshop` atualiza `demos/workshop/tests/golden/workshop.png` (passo 860 do roteiro, 480×270). Os testes longos são `cargo test -p demo-workshop --lib -- --ignored`, que levam minutos.
+- Luz por raios: `QUILHA_UPDATE_GOLDEN=1` também regrava `room-traced.png` e `reference-traced.png` (`demo-model`) e `workshop-traced.png` (`demo-workshop`). Comparação e cintilação: exemplos `compare_light` e `flicker`, em `demos/model/examples`.
 - Com `WGPU_BACKEND=dx12`, rode os testes com `-- --test-threads=1`: em paralelo, a camada de depuração do D3D12 às vezes derruba o processo de testes (ver `docs/M4.md`).
 - As referências em `demos/*/tests/golden` foram geradas em uma NVIDIA com Vulkan e podem variar em outra GPU.
 - Nunca clique nem digite em janelas reais enquanto o dono usa o PC. Para conferir a janela, apenas capture a tela.
@@ -69,6 +74,7 @@ QUILHA_REQUIRE_GPU=1 cargo test --workspace
 quilha-core    log e tempo
 quilha-render  GPU, malhas, texturas, materiais, shaders e cena a desenhar; não conhece janela, entrada nem jogo
 quilha-assets  importa glTF e GLB para dados de CPU; não conhece a GPU
+quilha-experimental  o único crate com `unsafe`: liga os recursos experimentais do wgpu (raios). Ver `docs/M8.md`
 quilha-engine  trait App, janela, entrada, câmera livre, captura sem janela, cenas, envio de modelos à GPU; módulos de física (`physics.rs`), personagem (`character.rs`), animação, áudio e o trait `Game`
 quilha-cli     comando `quilha`
 quilha-editor  editor visual em egui (lib e programa)
@@ -81,7 +87,7 @@ demos/catalog  `open_game`: a oficina ou, nas outras cenas, `Walkabout`
 
 Um `App` tem `load` (opcional: envia recursos à GPU uma vez), `update` (entrada e tempo) e `view` (o que desenhar). `run` o executa em uma janela e `capture`, sem janela, com passo fixo. O mesmo `Renderer` atende aos dois.
 
-Um jogo é um `GameApp<G>`, que também é um `App`. `Game::start` roda uma vez, `Game::step(stage, input)` roda a 60 Hz e `Game::overlay` devolve a interface. `Stage` dá `world`, `physics`, `audio` e `paused`.
+Um jogo é um `GameApp<G>`, que também é um `App`. `Game::start` roda uma vez, `Game::step(stage, input)` roda a 60 Hz e `Game::overlay` devolve a interface. `Stage` dá `world`, `physics`, `audio`, `paused`, `lighting` e `can_trace`.
 
 `Renderer::add_mesh`, `add_texture` e `add_material` devolvem identificadores tipados, usados em `Scene::meshes`. Os recursos duram tanto quanto o renderer. `upload_model` envia um modelo importado e devolve o que pôr em `Scene::meshes`. O barco da demo é gerado por `cargo run -p demo-model --example make_boat`, e a sala, por `make_room` (sem `--release`, para repetir os mesmos bytes).
 
@@ -98,8 +104,10 @@ Passes de um quadro, em ordem (`renderer.rs`):
 9. `tonemap`: AgX, para a tela.
 10. `overlay`: textos e caixas da interface sobre a imagem final. Só existe se houver itens.
 
+Com `Lighting::Traced`, `bend meshes`, `structures` e os `probe *` vêm antes do `prepass`. `diffuse *` troca `occlusion`, e `mirror *` troca `reflections`. Ver `docs/M8.md`.
 
-- `graph.rs` roda os passes na ordem em que são declarados. A partir do que cada um lê e escreve, deduz limpeza, uso das texturas e timestamps. Para acrescentar um passe, use `Graph::pass` com um `PassSpec`; os outros não mudam.
+
+- `graph.rs` roda os passes na ordem em que são declarados. A partir do que cada um lê e escreve, deduz limpeza, uso das texturas e timestamps. Para acrescentar um passe, use `Graph::pass` com um `PassSpec`; os outros não mudam. Trabalho que não é passe, como a montagem das estruturas de raio, usa `Graph::work`.
 - `clusters.rs` roda na CPU. Cada cluster de 16×9×24 guarda uma máscara de 256 bits com as luzes que o alcançam.
 - `temporal.rs` guarda o histórico. Ele é descartado quando mudam o tamanho, a projeção ou `Camera.shot`. Objetos móveis precisam de `key` único e estável; a cena já cuida disso.
 - A captura (`shot`) desenha 16 amostras com a cena parada e faz a média; com reflexos, mais 4 quadros antes. É repetível byte a byte.
@@ -214,7 +222,7 @@ Detalhes, atalhos, medidas e limites do editor e do MCP: `docs/M7.md`.
 - UV começa no canto superior esquerdo. Cor base e emissão são texturas sRGB; normal, metálico e rugosidade são lineares.
 - Arquivos importados não são confiáveis: um arquivo ruim gera erro, nunca pânico.
 - Construa `Scene`, `Camera` e `MaterialData` com `..Default::default()`, pois ganham campos a cada marco.
-- Sem `unsafe`; sem `unwrap` fora de testes. Mensagens de erro dizem a causa e como corrigir.
+- Sem `unsafe`, salvo em `quilha-experimental`; sem `unwrap` fora de testes. Mensagens de erro dizem a causa e como corrigir.
 - Um recurso só entra quando a demo precisa dele.
 
 ## Divisão do trabalho
