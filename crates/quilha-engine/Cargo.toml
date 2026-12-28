@@ -18,6 +18,7 @@ ron.workspace = true
 serde.workspace = true
 glam.workspace = true
 kira.workspace = true
+rapier2d.workspace = true
 rapier3d.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
