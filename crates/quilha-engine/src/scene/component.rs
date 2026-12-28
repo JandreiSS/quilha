@@ -809,7 +809,7 @@ impl Default for BallCollider2d {
 #[require(Transform)]
 #[serde(default, deny_unknown_fields)]
 pub struct Hinge2d {
-    /// Degrees it can turn to each side; 180 turns freely.
+    /// Degrees it can turn to each side of the rotation 0; 180 turns freely.
     #[reflect(@0.0..=180.0_f32)]
     pub limit: f32,
 }

@@ -2,9 +2,30 @@
 
 use bevy_ecs::component::Component;
 use bevy_ecs::entity::Entity;
-use glam::Vec2;
+use bevy_ecs::world::World;
+use glam::{Vec2, Vec3};
+use quilha_core::FIXED_DT;
 
-use crate::{Input, Stage};
+use crate::physics::{GRAVITY, matrix_above};
+use crate::scene::{Transform, Walker2d};
+use crate::{Action, Input, Physics2d, Stage};
+
+/// Part of the way to the wanted speed, per second.
+const GRIP: f32 = 10.0;
+const GRIP_IN_AIR: f32 = 2.0;
+/// Meters per second below which it stands still.
+const STILL: f32 = 0.05;
+/// Meters per second of the fastest fall. Faster would look like being put
+/// elsewhere, and cross what is on the way.
+const MAX_FALL: f32 = 50.0;
+/// Times the gravity of the world: with it alone, a jump seems to float.
+const PULL: f32 = 2.0;
+/// Steps after walking off an edge in which it still jumps.
+const COYOTE_STEPS: u8 = 6;
+/// Steps a jump asked for in the air waits for the ground.
+const BUFFER_STEPS: u8 = 6;
+/// What is left of the way up when the key is let go during a jump.
+const CUT: f32 = 0.5;
 
 /// What a [`Walker2d`](crate::scene::Walker2d) is doing. [`Stage::walk2d`] adds
 /// and writes it; for the rules of a game it is only to read.
@@ -12,12 +33,546 @@ use crate::{Input, Stage};
 pub struct Walker2dState {
     /// Stands on something, not too steep.
     pub grounded: bool,
-    /// Meters per second it really moved at in the last step.
+    /// Meters per second it really moved at in the last step. `y` is 0 on the
+    /// ground, also on ramps.
     pub velocity: Vec2,
     pub facing_left: bool,
+    /// Grounded, but against an edge or a ramp that keeps it above the ground.
+    leaning: bool,
+    /// Horizontal speed it tries to have, also against a wall.
+    going: f32,
+    /// Vertical speed in the air.
+    rising: f32,
+    /// Steps since it stood on something.
+    air: u8,
+    /// Steps left of a jump asked for.
+    asked: u8,
+    /// Jumped since it last stood on something.
+    jumped: bool,
+    /// Letting the key go still shortens the jump.
+    cuttable: bool,
 }
 
 impl Stage<'_> {
-    /// Walks and jumps as `input` asks, for one step. Does nothing while paused.
-    pub fn walk2d(&mut self, _walker: Entity, _input: &Input) {}
+    /// Walks and jumps as `input` asks, for one step: `Left` and `Right` walk,
+    /// `Fast` runs, `Jump` or `Forward` jump, lower if let go on the way up. Does
+    /// nothing while paused.
+    pub fn walk2d(&mut self, walker: Entity, input: &Input) {
+        if !*self.paused {
+            walk(self.world, self.physics2d, walker, input);
+        }
+    }
+}
+
+fn walk(world: &mut World, physics: &mut Physics2d, entity: Entity, input: &Input) {
+    let Some(walker) = world.get::<Walker2d>(entity).cloned() else {
+        return;
+    };
+    let state = world.get::<Walker2dState>(entity);
+    let mut state = state.cloned().unwrap_or_default();
+    let above = matrix_above(world, entity);
+    if let Some(place) = world.get::<Transform>(entity) {
+        let feet = (above * place.matrix()).w_axis.truncate().truncate();
+        let moved = go(&mut state, physics, entity, &walker, input, feet);
+        // Not even a different rounding while it stands still.
+        let local = above.inverse().transform_vector3(moved.extend(0.0));
+        if local != Vec3::ZERO
+            && local.is_finite()
+            && let Some(mut place) = world.get_mut::<Transform>(entity)
+        {
+            place.position[0] += local.x;
+            place.position[1] += local.y;
+        }
+    }
+    world.entity_mut(entity).insert(state);
+}
+
+/// Moves for one step and returns the way, in world meters.
+fn go(
+    state: &mut Walker2dState,
+    physics: &mut Physics2d,
+    entity: Entity,
+    walker: &Walker2d,
+    input: &Input,
+    feet: Vec2,
+) -> Vec2 {
+    let way = f32::from(u8::from(input.is_down(Action::Right)))
+        - f32::from(u8::from(input.is_down(Action::Left)));
+    if way != 0.0 {
+        state.facing_left = way < 0.0;
+    }
+    let run = if input.is_down(Action::Fast) {
+        walker.run
+    } else {
+        1.0
+    };
+    let wanted = way * walker.speed * run;
+    let grip = if state.grounded { GRIP } else { GRIP_IN_AIR };
+    let mut going = state.going + (wanted - state.going) * grip * FIXED_DT;
+    if wanted == 0.0 && going.abs() < STILL {
+        going = 0.0;
+    }
+
+    if input.pressed(Action::Jump) || input.pressed(Action::Forward) {
+        state.asked = BUFFER_STEPS + 1;
+    }
+    let jumps = state.asked > 0 && !state.jumped && state.air <= COYOTE_STEPS && walker.jump > 0.0;
+    state.asked = state.asked.saturating_sub(1);
+    // Left leaning on something, it slides down to the ground.
+    let slides = state.leaning && going == 0.0;
+    let on_ground = state.grounded && !jumps && !slides;
+    let gravity = GRAVITY * PULL;
+    let mut rising = state.rising;
+    if jumps {
+        rising = (2.0 * gravity * walker.jump).sqrt();
+        (state.jumped, state.cuttable, state.asked) = (true, true, 0);
+    } else if state.cuttable
+        && rising > 0.0
+        && !input.is_down(Action::Jump)
+        && !input.is_down(Action::Forward)
+    {
+        rising *= CUT;
+        state.cuttable = false;
+    }
+    let mut desired = Vec2::new(going * FIXED_DT, 0.0);
+    if !on_ground {
+        let slower = (rising - gravity * FIXED_DT).max(-MAX_FALL);
+        // The mean of both, so that a jump rises exactly as much as asked.
+        desired.y = (rising + slower) / 2.0 * FIXED_DT;
+        rising = slower;
+    }
+    if !desired.is_finite() {
+        // A game wrote it.
+        return Vec2::ZERO;
+    }
+    let Some(mut done) = physics.walk(entity, walker, feet, desired, on_ground) else {
+        return Vec2::ZERO;
+    };
+    let hangs = !done.grounded && done.moved.y > desired.y / 10.0;
+    if !on_ground && desired.y < 0.0 && hangs {
+        // Walking against an edge would hold it up in the air: gravity wins.
+        let down = Vec2::new(0.0, desired.y);
+        done = physics
+            .walk(entity, walker, feet, down, on_ground)
+            .unwrap_or(done);
+    }
+    let moved = done.moved;
+
+    // On its way up, what it touches is not what it stands on.
+    let grounded = done.grounded && desired.y <= 0.0;
+    if on_ground || (grounded && !done.leaning) {
+        rising = 0.0;
+    } else if desired.y > 0.0 {
+        if moved.y < desired.y / 2.0 {
+            // The ceiling.
+            rising = rising.min(0.0);
+        }
+    } else if moved.y > desired.y / 10.0 {
+        // Stuck, as between two ramps too steep to stand on.
+        rising = 0.0;
+    }
+
+    if grounded {
+        (state.air, state.jumped, state.cuttable) = (0, false, false);
+    } else {
+        state.air = state.air.saturating_add(1);
+    }
+    state.grounded = grounded;
+    state.leaning = grounded && done.leaning;
+    state.going = going;
+    state.rising = rising;
+    state.velocity = moved / FIXED_DT;
+    state.velocity.y = if grounded { 0.0 } else { rising };
+    moved
+}
+
+#[cfg(test)]
+mod tests {
+    use quilha_render::{Overlay, View};
+
+    use super::*;
+    use crate::scene::Document;
+    use crate::{App, EngineError, Game, GameApp, simulate};
+
+    /// Walks with the walker, and pauses with [`Action::Pause`].
+    #[derive(Default)]
+    struct Walks(Option<Entity>);
+
+    impl Game for Walks {
+        fn start(&mut self, stage: &mut Stage) -> Result<(), EngineError> {
+            self.0 = Some(stage.entity("walker")?);
+            Ok(())
+        }
+
+        fn step(&mut self, stage: &mut Stage, input: &Input) {
+            if input.pressed(Action::Pause) {
+                *stage.paused = !*stage.paused;
+            }
+            stage.walk2d(self.0.unwrap(), input);
+        }
+
+        fn overlay(&self) -> Overlay {
+            Overlay::default()
+        }
+    }
+
+    /// A walker of the size of the one of the grove, its feet at `(x, y)`, on a
+    /// floor whose top is 0, with `others`.
+    fn app(x: f32, y: f32, others: &str) -> GameApp<Walks> {
+        let text = format!(
+            "(version: 1, entities: [{}, (id: \"walker\", components: [\
+             Transform(position: ({x:?}, {y:?}, 0.0)), \
+             Walker2d(height: 1.5, radius: 0.28)]), {others}])",
+            solid("floor", [0.0, -1.0], [80.0, 2.0])
+        );
+        let document = Document::from_ron(&text, "test.ron".as_ref()).unwrap();
+        GameApp::open("Test", &document, Walks::default()).unwrap()
+    }
+
+    fn solid(id: &str, [x, y]: [f32; 2], [width, height]: [f32; 2]) -> String {
+        format!(
+            "(id: \"{id}\", components: [Transform(position: ({x:?}, {y:?}, 0.0)), \
+             BoxCollider2d(width: {width:?}, height: {height:?})])"
+        )
+    }
+
+    fn loose(id: &str, [x, y]: [f32; 2], side: f32, mass: f32) -> String {
+        format!(
+            "(id: \"{id}\", components: [Transform(position: ({x:?}, {y:?}, 0.0)), \
+             Body2d(Dynamic), \
+             BoxCollider2d(width: {side:?}, height: {side:?}, friction: 0.5, mass: {mass:?})])"
+        )
+    }
+
+    fn hold(actions: &[Action], steps: usize) -> impl Iterator<Item = Input> {
+        let input = actions
+            .iter()
+            .fold(Input::default(), |input, &action| input.with_held(action));
+        std::iter::repeat_n(input, steps)
+    }
+
+    fn at(app: &GameApp<Walks>, id: &str) -> Vec2 {
+        let world = app.scene().world();
+        let entity = app.scene().entity(id).unwrap();
+        let place = world.get::<Transform>(entity).unwrap();
+        Vec2::new(place.position[0], place.position[1])
+    }
+
+    fn feet(app: &GameApp<Walks>) -> Vec2 {
+        at(app, "walker")
+    }
+
+    fn state(app: &GameApp<Walks>) -> Walker2dState {
+        let entity = app.game().0.unwrap();
+        let state = app.scene().world().get::<Walker2dState>(entity);
+        state.unwrap().clone()
+    }
+
+    fn press(action: Action) -> Input {
+        Input::default().with_pressed(action)
+    }
+
+    #[test]
+    fn it_walks_runs_stops_and_faces_where_it_goes() {
+        let mut app = app(0.0, 0.0, "");
+        simulate(&mut app, hold(&[Action::Right], 90));
+        let velocity = state(&app).velocity;
+        assert!(
+            (velocity.x - 4.0).abs() < 0.02 && velocity.y == 0.0,
+            "{velocity}"
+        );
+        assert!(!state(&app).facing_left && state(&app).grounded);
+        simulate(&mut app, hold(&[Action::Left, Action::Fast], 90));
+        let velocity = state(&app).velocity;
+        assert!((velocity.x + 6.4).abs() < 0.02, "{velocity}");
+        simulate(&mut app, hold(&[], 90));
+        assert_eq!(state(&app).velocity, Vec2::ZERO);
+        assert!(state(&app).facing_left);
+        let report = app.report().walker2d.unwrap();
+        assert!(report.grounded && report.facing_left, "{report:?}");
+        assert!((report.position[0] - feet(&app).x).abs() < 1e-3);
+    }
+
+    /// The highest the feet go after `first`, then `held` for a while.
+    fn top_of_jump(first: Action, held: &[Action]) -> f32 {
+        let mut app = app(0.0, 0.0, "");
+        simulate(&mut app, hold(&[], 20));
+        let start = feet(&app).y;
+        simulate(&mut app, [press(first)]);
+        let mut top = feet(&app).y;
+        for input in hold(held, 120) {
+            simulate(&mut app, [input]);
+            top = top.max(feet(&app).y);
+        }
+        assert!(state(&app).grounded);
+        top - start
+    }
+
+    #[test]
+    fn a_held_jump_rises_as_much_as_it_says_and_a_tap_much_less() {
+        for key in [Action::Jump, Action::Forward] {
+            let full = top_of_jump(key, &[key]);
+            assert!((full - 1.5).abs() < 0.01, "{full}");
+            let tap = top_of_jump(key, &[]);
+            assert!(tap > 0.2 && tap < 0.7 * 1.5, "{tap}");
+        }
+    }
+
+    /// Whether a jump asked `after` steps past the edge of a platform is taken.
+    fn jumps_past_the_edge(after: usize) -> bool {
+        let platform = solid("platform", [-2.0, 2.0], [4.0, 0.5]);
+        let mut app = app(-1.0, 2.25, &platform);
+        simulate(&mut app, hold(&[], 10));
+        let mut walked = 0;
+        while state(&app).grounded {
+            simulate(&mut app, hold(&[Action::Right], 1));
+            walked += 1;
+            assert!(walked < 100);
+        }
+        // The step that left it is the first in the air.
+        simulate(&mut app, hold(&[Action::Right], after - 1));
+        simulate(&mut app, [press(Action::Jump)]);
+        state(&app).velocity.y > 0.0
+    }
+
+    #[test]
+    fn it_jumps_shortly_after_walking_off_an_edge() {
+        assert!(jumps_past_the_edge(5));
+        assert!(!jumps_past_the_edge(8));
+    }
+
+    #[test]
+    fn a_jump_asked_just_before_landing_is_taken() {
+        // How many steps a fall from 2 m takes.
+        let falls = |app: &mut GameApp<Walks>| {
+            let mut steps = 0;
+            loop {
+                simulate(app, hold(&[], 1));
+                steps += 1;
+                if state(app).grounded {
+                    break steps;
+                }
+                assert!(steps < 100);
+            }
+        };
+        let total = falls(&mut app(0.0, 2.0, ""));
+        for (before, taken) in [(5, true), (8, false)] {
+            let mut app = app(0.0, 2.0, "");
+            simulate(&mut app, hold(&[], total - before));
+            simulate(&mut app, [press(Action::Jump)]);
+            simulate(&mut app, hold(&[Action::Jump], before + 2));
+            assert_eq!(!state(&app).grounded, taken, "{before} of {total}");
+        }
+    }
+
+    #[test]
+    fn a_wall_and_a_ceiling_stop_it() {
+        let wall = solid("wall", [2.0, 2.0], [0.1, 4.0]);
+        let mut walled = app(0.0, 0.0, &wall);
+        simulate(&mut walled, hold(&[Action::Right, Action::Fast], 120));
+        assert!((feet(&walled).x - 1.66).abs() < 0.02, "{}", feet(&walled));
+
+        let ceiling = solid("ceiling", [0.0, 2.5], [4.0, 1.0]);
+        let mut low = app(0.0, 0.0, &ceiling);
+        simulate(&mut low, hold(&[], 10));
+        simulate(&mut low, [press(Action::Jump)]);
+        let mut top = 0.0_f32;
+        for input in hold(&[Action::Jump], 30) {
+            simulate(&mut low, [input]);
+            top = top.max(feet(&low).y);
+        }
+        assert!(top < 0.52, "{top}");
+        assert!(state(&low).grounded, "it fell at once");
+    }
+
+    #[test]
+    fn it_climbs_a_step_of_15_cm_and_not_one_of_40() {
+        let climb = |height: f32| {
+            let step = solid("step", [3.0, height / 2.0], [3.0, height]);
+            let mut app = app(0.0, 0.0, &step);
+            simulate(&mut app, hold(&[Action::Right], 60));
+            assert!(state(&app).grounded);
+            feet(&app)
+        };
+        let up = climb(0.15);
+        assert!((up.y - 0.16).abs() < 0.02 && up.x > 2.0, "{up}");
+        let blocked = climb(0.4);
+        assert!(blocked.y < 0.02 && blocked.x < 1.3, "{blocked}");
+    }
+
+    #[test]
+    fn it_climbs_a_ramp_of_20_degrees_and_not_one_of_60() {
+        // A thick beam whose top goes up from (1, 0).
+        let ramp = |degrees: f32| {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let (x, y) = (1.0 + 3.0 * cos + 0.5 * sin, 3.0 * sin - 0.5 * cos);
+            format!(
+                "(id: \"ramp\", components: [Transform(position: ({x:?}, {y:?}, 0.0), \
+                 rotation: (0.0, 0.0, {degrees:?})), BoxCollider2d(width: 6.0, height: 1.0)])"
+            )
+        };
+        let mut up = app(0.0, 0.0, &ramp(20.0));
+        simulate(&mut up, hold(&[Action::Right], 60));
+        assert!(feet(&up).y > 0.6 && state(&up).grounded, "{}", feet(&up));
+        let rest = feet(&up);
+        simulate(&mut up, hold(&[], 60));
+        let still = feet(&up);
+        simulate(&mut up, hold(&[], 300));
+        assert!(
+            still.distance(feet(&up)) < 1e-3,
+            "{rest} {still} {}",
+            feet(&up)
+        );
+        // Down, it stays on the ground.
+        for _ in 0..30 {
+            simulate(&mut up, hold(&[Action::Left], 1));
+            assert!(state(&up).grounded, "{}", feet(&up));
+        }
+
+        let mut blocked = app(0.0, 0.0, &ramp(60.0));
+        let mut highest = 0.0_f32;
+        for input in hold(&[Action::Right], 90) {
+            simulate(&mut blocked, [input]);
+            highest = highest.max(feet(&blocked).y);
+        }
+        assert!(highest < 0.2, "{highest}");
+    }
+
+    /// How far a crate of `mass` goes while it is walked into for a second.
+    fn pushed(mass: f32) -> f32 {
+        let mut app = app(0.0, 0.0, &loose("crate", [0.7, 0.4], 0.8, mass));
+        simulate(&mut app, hold(&[], 20));
+        let start = at(&app, "crate").x;
+        simulate(&mut app, hold(&[Action::Right], 60));
+        let end = at(&app, "crate");
+        // It did not walk over it, nor through it.
+        assert!(feet(&app).y < 0.05 && feet(&app).x < end.x - 0.6, "{end}");
+        assert!((end.y - 0.4).abs() < 0.02, "{end}");
+        end.x - start
+    }
+
+    #[test]
+    fn it_pushes_a_light_crate_much_farther_than_a_heavy_one() {
+        let (light, heavy, huge) = (pushed(8.0), pushed(60.0), pushed(90.0));
+        println!("8 kg: {light} m, 60 kg: {heavy} m, 90 kg: {huge} m");
+        assert!(light > 2.5, "{light}");
+        assert!(heavy > 0.4 && light > 3.0 * heavy, "{light} {heavy}");
+        assert!(huge > 0.2 && huge < heavy, "{huge}");
+    }
+
+    #[test]
+    fn its_weight_tips_a_seesaw_to_the_side_it_is_on() {
+        let seesaw = "(id: \"seesaw\", components: [Transform(position: (0.0, 0.8, 0.0)), \
+             Body2d(Dynamic), BoxCollider2d(width: 5.0, height: 0.14, mass: 30.0), \
+             Hinge2d(limit: 17.0)])";
+        let turn = |app: &GameApp<Walks>| {
+            let world = app.scene().world();
+            let entity = app.scene().entity("seesaw").unwrap();
+            world.get::<Transform>(entity).unwrap().rotation[2]
+        };
+        let mut app = app(1.5, 0.9, seesaw);
+        simulate(&mut app, hold(&[], 120));
+        assert!(turn(&app) < -10.0, "{}", turn(&app));
+        assert!(state(&app).grounded, "{}", feet(&app));
+        // Walking to the other half.
+        simulate(&mut app, hold(&[Action::Left], 75));
+        simulate(&mut app, hold(&[], 120));
+        assert!(turn(&app) > 10.0, "{} at {}", turn(&app), feet(&app));
+        let center = at(&app, "seesaw");
+        assert!(center.distance(Vec2::new(0.0, 0.8)) < 0.01, "{center}");
+    }
+
+    #[test]
+    fn it_does_not_move_while_paused() {
+        let mut app = app(0.0, 1.0, "");
+        simulate(&mut app, [press(Action::Pause)]);
+        let before = (
+            feet(&app),
+            app.scene()
+                .world()
+                .get::<Walker2dState>(app.game().0.unwrap())
+                .cloned(),
+        );
+        simulate(&mut app, hold(&[Action::Right, Action::Jump], 60));
+        let after = (
+            feet(&app),
+            app.scene()
+                .world()
+                .get::<Walker2dState>(app.game().0.unwrap())
+                .cloned(),
+        );
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn what_walks_and_what_falls_is_drawn_between_two_steps() {
+        // A camera that rides on each one shows where it is drawn.
+        for (rider, rest) in [
+            ("walker", "Walker2d()"),
+            ("box", "Body2d(Dynamic), BoxCollider2d()"),
+        ] {
+            let text = format!(
+                "(version: 1, entities: [(id: \"{rider}\", components: [\
+                 Transform(position: (0.0, 5.0, 0.0)), {rest}]), \
+                 (id: \"eye\", parent: \"{rider}\", components: [Camera2d()])])"
+            );
+            let document = Document::from_ron(&text, "test.ron".as_ref()).unwrap();
+            let mut app = GameApp::open("Test", &document, Falls).unwrap();
+            let drawn = |app: &GameApp<Falls>| match app.view() {
+                View::Scene(scene) => scene.camera.position.y,
+                View::Triangle => panic!("a game shows a scene"),
+            };
+            let height = |app: &GameApp<Falls>| {
+                let world = app.scene().world();
+                let entity = app.scene().entity(rider).unwrap();
+                world.get::<Transform>(entity).unwrap().position[1]
+            };
+            simulate(&mut app, hold(&[], 20));
+            let before = height(&app);
+            app.update(&Input::default(), FIXED_DT / 4.0);
+            let after = height(&app);
+            assert!(before - after > 0.05, "{rider}: {before} {after}");
+            let quarter = before + (after - before) / 4.0;
+            assert!(
+                (drawn(&app) - quarter).abs() < 2e-3,
+                "{rider}: {}",
+                drawn(&app)
+            );
+        }
+    }
+
+    /// Lets everything fall.
+    struct Falls;
+
+    impl Game for Falls {
+        fn start(&mut self, _stage: &mut Stage) -> Result<(), EngineError> {
+            Ok(())
+        }
+
+        fn step(&mut self, stage: &mut Stage, input: &Input) {
+            if let Ok(walker) = stage.entity("walker") {
+                stage.walk2d(walker, input);
+            }
+        }
+
+        fn overlay(&self) -> Overlay {
+            Overlay::default()
+        }
+    }
+
+    #[test]
+    fn what_is_below_a_scaled_parent_walks_in_meters_of_the_world() {
+        let text = format!(
+            "(version: 1, entities: [{}, (id: \"rig\", components: [\
+             Transform(position: (1.0, 0.0, 0.0), scale: (2.0, 2.0, 2.0))]), \
+             (id: \"walker\", parent: \"rig\", components: [Walker2d()])])",
+            solid("floor", [0.0, -1.0], [80.0, 2.0])
+        );
+        let document = Document::from_ron(&text, "test.ron".as_ref()).unwrap();
+        let mut app = GameApp::open("Test", &document, Walks::default()).unwrap();
+        simulate(&mut app, hold(&[Action::Right], 90));
+        let report = app.report().walker2d.unwrap();
+        assert!((report.position[0] - 6.6).abs() < 0.5, "{report:?}");
+        assert!((feet(&app).x * 2.0 + 1.0 - report.position[0]).abs() < 2e-3);
+    }
 }
