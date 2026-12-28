@@ -1,8 +1,10 @@
 //! Looks for paths of this machine in the files of a package.
 //!
 //! Each file is read three ways, as UTF-8 and as UTF-16 from either of the two
-//! first bytes, and each way is searched with `\`, `/` and doubled ones taken
-//! for the same, without regard to upper and lower case.
+//! first bytes, and once more with the `%XX` of URIs decoded. Each way is
+//! searched with `\`, `/` and doubled ones taken for the same, without regard to
+//! upper and lower case. PNG images, also inside other files, may not bring
+//! blocks of metadata, which can be compressed or in another encoding.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,33 +16,87 @@ use crate::CliError;
 /// Shorter ones, such as `/` or `C:`, say nothing about anyone.
 const SHORTEST: usize = 4;
 
-/// What must not be in a package, each with what it is.
-pub(super) struct Needles(Vec<(Vec<u8>, &'static str)>);
+/// Names of users that are also everyday words in paths. Such a name is only
+/// looked for as part of the folder of the user.
+const COMMON_NAMES: &[&str] = &[
+    "admin",
+    "administrator",
+    "assets",
+    "build",
+    "code",
+    "crates",
+    "data",
+    "default",
+    "docker",
+    "game",
+    "guest",
+    "home",
+    "local",
+    "owner",
+    "player",
+    "public",
+    "root",
+    "runner",
+    "rust",
+    "target",
+    "temp",
+    "test",
+    "tests",
+    "ubuntu",
+    "user",
+    "users",
+    "work",
+];
+
+struct Needle {
+    text: Vec<u8>,
+    what: &'static str,
+    /// It only counts where a path can start, not in the middle of another.
+    starts: bool,
+}
+
+/// What must not be in a package.
+pub(super) struct Needles(Vec<Needle>);
 
 impl Needles {
     fn new(folders: &Folders, root: &Path) -> Self {
-        let mut needles = Vec::new();
-        let mut add = |text: String, what| {
-            let text = fold(text.chars().map(|c| (0, Ok(c)))).0;
-            let known = needles.iter().any(|(needle, _)| *needle == text);
-            if text.len() >= SHORTEST && !known {
-                needles.push((text, what));
+        let mut needles: Vec<Needle> = Vec::new();
+        let mut add = |text: Vec<u8>, what, starts| {
+            if !needles.iter().any(|needle| needle.text == text) {
+                needles.push(Needle { text, what, starts });
             }
         };
+        let folded = |text: &str| fold(text.chars().map(|c| (0, Ok(c)))).0;
         for (folder, what) in [
             (root, "the folder of the repository"),
             (&folders.cargo_home, "CARGO_HOME"),
             (&folders.rustup_home, "RUSTUP_HOME"),
             (&folders.home, "the folder of the user"),
         ] {
-            add(folder.to_string_lossy().into_owned(), what);
+            let mut text = folded(&folder.to_string_lossy());
+            if text.len() < SHORTEST {
+                continue;
+            }
+            // A folder right under the root, such as `/root`, is also the end of
+            // many a path that is nobody's.
+            let below = text.split(|&b| b == b'/');
+            let shallow = below
+                .filter(|p| !p.is_empty() && !p.ends_with(b":"))
+                .count()
+                < 2;
+            if shallow && text.last() != Some(&b'/') {
+                text.push(b'/');
+            }
+            add(text, what, shallow);
         }
         if let Some(user) = folders.home.file_name() {
+            let user = user.to_string_lossy();
+            let distinctive = user.chars().count() >= SHORTEST
+                && !COMMON_NAMES.contains(&user.to_lowercase().as_str());
             // Between separators: alone it could be any word.
-            add(
-                format!("/{}/", user.to_string_lossy()),
-                "the name of the user",
-            );
+            if distinctive {
+                add(folded(&format!("/{user}/")), "the name of the user", false);
+            }
         }
         Self(needles)
     }
@@ -111,39 +167,104 @@ fn utf16(bytes: &[u8], first: usize) -> impl Iterator<Item = Unit> + '_ {
     })
 }
 
-fn position(text: &[u8], needle: &[u8]) -> Option<usize> {
-    let &first = needle.first()?;
-    let last = text.len().checked_sub(needle.len())?;
-    (0..=last).find(|&at| text[at] == first && text[at..].starts_with(needle))
+/// The bytes with each `%XX` taken for the byte it stands for, and where each
+/// came from.
+fn percent_decoded(bytes: &[u8]) -> (Vec<u8>, Vec<usize>) {
+    let digit = |b: u8| char::from(b).to_digit(16);
+    let (mut text, mut offsets) = (Vec::new(), Vec::new());
+    let mut at = 0;
+    while at < bytes.len() {
+        let escaped = match bytes.get(at..at + 3) {
+            Some(&[b'%', high, low]) => digit(high).zip(digit(low)),
+            _ => None,
+        };
+        offsets.push(at);
+        match escaped {
+            Some((high, low)) => {
+                text.push((high * 16 + low) as u8);
+                at += 3;
+            }
+            None => {
+                text.push(bytes[at]);
+                at += 1;
+            }
+        }
+    }
+    (text, offsets)
+}
+
+fn position(text: &[u8], needle: &Needle) -> Option<usize> {
+    let &first = needle.text.first()?;
+    let last = text.len().checked_sub(needle.text.len())?;
+    let in_a_name = |b: u8| b.is_ascii_alphanumeric() || b"._-".contains(&b);
+    (0..=last).find(|&at| {
+        text[at] == first
+            && text[at..].starts_with(&needle.text)
+            && !(needle.starts && at > 0 && in_a_name(text[at - 1]))
+    })
 }
 
 /// The first of each needle in `bytes`, by where it is.
 fn search(bytes: &[u8], needles: &Needles) -> Vec<(usize, &'static str)> {
     let mut found: Vec<Option<usize>> = vec![None; needles.0.len()];
-    let views: [Box<dyn Iterator<Item = Unit> + '_>; 3] = [
-        Box::new(utf8(bytes)),
-        Box::new(utf16(bytes, 0)),
-        Box::new(utf16(bytes, 1)),
-    ];
-    for view in views {
-        let (text, offsets) = fold(view);
-        for ((needle, _), found) in needles.0.iter().zip(&mut found) {
+    let mut look = |(text, offsets): (Vec<u8>, Vec<usize>)| {
+        for (needle, found) in needles.0.iter().zip(&mut found) {
             if let Some(at) = position(&text, needle) {
                 let offset = offsets[at];
                 *found = Some(found.map_or(offset, |old| old.min(offset)));
             }
         }
+    };
+    look(fold(utf8(bytes)));
+    look(fold(utf16(bytes, 0)));
+    look(fold(utf16(bytes, 1)));
+    if bytes.contains(&b'%') {
+        let (decoded, from) = percent_decoded(bytes);
+        let (text, offsets) = fold(utf8(&decoded));
+        look((text, offsets.into_iter().map(|at| from[at]).collect()));
     }
     let mut all: Vec<_> = found
         .into_iter()
         .zip(&needles.0)
-        .filter_map(|(offset, (_, what))| Some((offset?, *what)))
+        .filter_map(|(offset, needle)| Some((offset?, needle.what)))
         .collect();
     all.sort_unstable();
     all
 }
 
-/// Every file below `folder` with a path of this machine in it.
+/// The blocks of metadata of the PNG images in `bytes`, which may be a PNG or a
+/// file that carries some, such as a GLB.
+fn png_metadata(bytes: &[u8]) -> Vec<(usize, &'static str)> {
+    // The signature and the start of the header, which every PNG has: the
+    // program has the signature alone, to know the files it reads.
+    const START: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR";
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(at) = bytes[from..].windows(START.len()).position(|w| w == START) {
+        let mut chunk = from + at + 8;
+        from += at + START.len();
+        while let Some(&[a, b, c, d, ref kind @ ..]) = bytes.get(chunk..chunk + 8) {
+            let what = match kind {
+                b"tEXt" => "a PNG with a tEXt block",
+                b"zTXt" => "a PNG with a zTXt block",
+                b"iTXt" => "a PNG with an iTXt block",
+                b"eXIf" => "a PNG with an eXIf block",
+                b"IEND" => break,
+                _ => "",
+            };
+            if !what.is_empty() {
+                found.push((chunk, what));
+            }
+            // Length, name, contents and checksum.
+            let length = u32::from_be_bytes([a, b, c, d]) as usize;
+            chunk = chunk.saturating_add(length).saturating_add(12);
+        }
+    }
+    found
+}
+
+/// Every file below `folder` with a path of this machine in it, or with a place
+/// where one could hide.
 pub(super) fn find_personal_paths(
     folder: &Path,
     needles: &Needles,
@@ -155,7 +276,8 @@ pub(super) fn find_personal_paths(
         // The names of the files travel too.
         let name = relative.to_string_lossy();
         let in_name = search(format!("/{name}/").as_bytes(), needles);
-        let in_bytes = search(&bytes, needles);
+        let mut in_bytes = search(&bytes, needles);
+        in_bytes.extend(png_metadata(&bytes));
         findings.extend(
             in_name
                 .into_iter()
@@ -184,8 +306,8 @@ pub(super) fn describe(found: &[Finding]) -> String {
         })
         .collect();
     format!(
-        "the package would carry paths of this machine, so it was not made:\n{}\nTake them out \
-         of the files, or report it if they are in the program",
+        "the package could carry paths of this machine, so it was not made:\n{}\nTake them out \
+         of the files (save a PNG without metadata), or report it if they are in the program",
         lines.join("\n")
     )
 }
@@ -250,6 +372,99 @@ mod tests {
                 assert_eq!(search(&binary(&bytes), &needles()), [], "{innocent}");
             }
         }
+    }
+
+    #[test]
+    fn paths_written_as_uris_are_found() {
+        for planted in [
+            "file:///C:/Users/Z%C3%A9%20Ningu%C3%A9m/a.png",
+            "file:///c%3a/users/z%c3%a9%20ningu%c3%a9m",
+            "D%3A%5Ctools%5Ccargo%5Cregistry",
+        ] {
+            let found = search(&binary(planted.as_bytes()), &needles());
+            assert!(!found.is_empty(), "{planted}");
+        }
+        // Where it is in the file, not in what it was decoded to.
+        let found = search(b"%41%41 D:/tools/c%61rgo", &needles());
+        assert_eq!(found, [(7, "CARGO_HOME")]);
+        assert_eq!(search(b"100% %zz %4", &needles()), []);
+    }
+
+    fn needles_of(home: &str, root: &str) -> Needles {
+        let folders = Folders {
+            home: home.into(),
+            cargo_home: format!("{home}/.cargo").into(),
+            rustup_home: format!("{home}/.rustup").into(),
+        };
+        Needles::new(&folders, Path::new(root))
+    }
+
+    #[test]
+    fn a_short_or_common_folder_of_the_user_does_not_accuse_everyone() {
+        let needles = needles_of("/root", "/srv/quilha");
+        for innocent in [
+            "crates/x/src/root.rs",
+            "crates/x/src/root/mod.rs",
+            "quilha/root/a",
+            "/rootfs/etc",
+            "the /root of the tree",
+        ] {
+            assert_eq!(
+                search(&binary(innocent.as_bytes()), &needles),
+                [],
+                "{innocent}"
+            );
+        }
+        for planted in ["/root/x.rs", "at /root/.cargo/registry", "file:///root/a"] {
+            let found = search(&binary(planted.as_bytes()), &needles);
+            assert!(!found.is_empty(), "{planted}");
+        }
+
+        let needles = needles_of("/home/lib", "/srv/quilha");
+        assert_eq!(search(b"crates/lib/x.rs /lib/ld.so", &needles), []);
+        assert!(!search(b"x/home/lib/a", &needles).is_empty());
+        // Short names are not looked for alone either, but distinctive ones are.
+        let needles = needles_of("/home/ana", "/srv/quilha");
+        assert_eq!(search(b"/ana/x", &needles), []);
+        let needles = needles_of("/home/joana", "/srv/quilha");
+        assert_eq!(
+            search(b"x/joana/y", &needles),
+            [(1, "the name of the user")]
+        );
+    }
+
+    fn png(kinds: &[&str]) -> Vec<u8> {
+        let mut file = b"\x89PNG\r\n\x1a\n".to_vec();
+        for kind in [&["IHDR"], kinds, &["IEND"]].concat() {
+            let length: u32 = if kind == "IHDR" { 13 } else { 3 };
+            file.extend_from_slice(&length.to_be_bytes());
+            file.extend_from_slice(kind.as_bytes());
+            file.resize(file.len() + length as usize + 4, 0);
+        }
+        file
+    }
+
+    #[test]
+    fn a_png_with_metadata_is_refused_wherever_it_is() {
+        for kind in ["tEXt", "zTXt", "iTXt", "eXIf"] {
+            let inside = binary(&[png(&["IDAT"]), png(&["IDAT", kind])].concat());
+            let found = png_metadata(&inside);
+            assert!(
+                matches!(found[..], [(_, what)] if what.contains(kind)),
+                "{kind}: {found:?}"
+            );
+        }
+        assert_eq!(png_metadata(&png(&["gAMA", "IDAT"])), []);
+        // The signature alone, as the decoder has it, and a length beyond the file.
+        assert_eq!(png_metadata(b"\x89PNG\r\n\x1a\n then tEXt"), []);
+        let mut broken = png(&["IDAT"]);
+        broken[33..37].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert_eq!(png_metadata(&broken), []);
+
+        let folder = TestFolder::new("png");
+        folder.file("data/a.png", png(&["zTXt"]));
+        let found = find_personal_paths(&folder.0, &needles()).unwrap();
+        assert_eq!(found[0].what, "a PNG with a zTXt block");
     }
 
     #[test]
