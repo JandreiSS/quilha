@@ -119,6 +119,9 @@ struct BodyRecord {
     /// nothing is written over what the scene says.
     rest: Pose,
     hinge: Option<Hinge>,
+    /// Meters per second a walker gave it since the last step, by pushing it or
+    /// standing on it: that is no hit.
+    given: Vector,
     seen: u64,
 }
 
@@ -368,23 +371,28 @@ impl Physics2d {
         if self.bodies.is_empty() {
             return;
         }
-        let before: Vec<(Entity, RigidBodyHandle, Vector)> = self
+        let before: Vec<(Entity, RigidBodyHandle, Vector, Vector)> = self
             .bodies
-            .iter()
+            .iter_mut()
             .filter(|(_, record)| record.mover == Mover::Dynamic)
             .filter_map(|(&entity, record)| {
+                let given = std::mem::take(&mut record.given);
                 let body = self.rapier.bodies.get(record.handle)?;
-                Some((entity, record.handle, body.linvel()))
+                Some((entity, record.handle, body.linvel(), given))
             })
             .collect();
         self.rapier.step();
 
-        for (entity, handle, before) in before {
+        for (entity, handle, before, given) in before {
             let Some(body) = self.rapier.bodies.get(handle) else {
                 continue;
             };
             let falling = self.rapier.gravity * FIXED_DT;
-            let speed = (body.linvel() - before - falling).length();
+            // With a free push it goes on at the speed it was given, and held by
+            // something it goes back to the one it had: neither is a hit, nor is
+            // anything in between.
+            let after = body.linvel() - falling;
+            let speed = distance_to_segment(after, before - given, before);
             if speed > IMPACT_SPEED {
                 let point = self
                     .touching(body)
@@ -568,6 +576,7 @@ impl Physics2d {
         }
         for (handle, way) in pushed {
             let body = &mut self.rapier.bodies[handle];
+            let had = body.linvel();
             let mass = body.mass();
             let speed = desired.x.abs() / FIXED_DT * (PUSH_MASS / mass).min(1.0);
             let short = (speed - body.linvel().x * way).max(0.0);
@@ -575,6 +584,8 @@ impl Physics2d {
             if impulse > 0.0 {
                 // At its center, so that a crate slides and does not tip.
                 body.apply_impulse(Vector::X * way * impulse, true);
+                let given = body.linvel() - had;
+                self.note_given(handle, given);
             }
         }
         if grounded
@@ -585,13 +596,23 @@ impl Physics2d {
             && body.is_dynamic()
         {
             let weight = Vector::NEG_Y * WALKER_MASS * GRAVITY * FIXED_DT;
+            let had = body.linvel();
             body.apply_impulse_at_point(weight, point, true);
+            let given = body.linvel() - had;
+            self.note_given(handle, given);
         }
         Some(Walked2d {
             moved: outward(end.translation - start.translation),
             grounded,
             leaning: footing == Footing::Leaning,
         })
+    }
+
+    fn note_given(&mut self, handle: RigidBodyHandle, given: Vector) {
+        let mut records = self.bodies.values_mut();
+        if let Some(record) = records.find(|record| record.handle == handle) {
+            record.given += given;
+        }
     }
 
     /// What `world` asks for, in the order of the scene.
@@ -734,6 +755,7 @@ impl Physics2d {
             stretch: wanted.stretch,
             rest: pose,
             hinge: None,
+            given: Vector::ZERO,
             seen: self.tick,
         };
         self.bodies.insert(entity, record);
@@ -986,6 +1008,18 @@ fn footing(
     }
 }
 
+/// From `point` to the nearest of the line from `from` to `to`.
+fn distance_to_segment(point: Vector, from: Vector, to: Vector) -> f32 {
+    let along = to - from;
+    let length = along.length_squared();
+    let part = if length > 0.0 {
+        ((point - from).dot(along) / length).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (point - (from + along * part)).length()
+}
+
 /// Puts a body somewhere, at rest.
 fn jump(body: &mut RigidBody, pose: Pose) {
     body.set_linvel(Vector::ZERO, true);
@@ -1128,6 +1162,10 @@ fn write_back(world: &mut World, entity: Entity, record: &mut BodyRecord, pose: 
     let center = outward(pose.translation).extend(z);
     let position = record.above.inverse().transform_point3(center);
     let turn = local_angle(record.above, pose.rotation.angle());
+    if !position.is_finite() || !turn.is_finite() {
+        // A parent without size has no inside to be in.
+        return;
+    }
     let mut place = record.known.clone();
     place.position[0] = position.x;
     place.position[1] = position.y;
@@ -1461,12 +1499,48 @@ mod tests {
         );
         let mut stage = Stage::new(&format!("{FLOOR}{gate}{}", crate_at("box", [1.2, 0.5], "")));
         stage.run(5);
+        // What a game may write, and a scene file may not.
+        for id in ["gate", "box"] {
+            let entity = stage.id(id);
+            let mut place = stage.world.get_mut::<Transform>(entity).unwrap();
+            place.position[2] = 7.0;
+            (place.rotation[0], place.rotation[1]) = (10.0, 20.0);
+        }
+        let mut moved = 0.0;
         for _ in 0..60 {
             let gate = stage.id("gate");
-            stage.world.get_mut::<Transform>(gate).unwrap().position[0] += 0.02;
+            moved += 0.02;
+            stage.world.get_mut::<Transform>(gate).unwrap().position[0] = moved;
             stage.run(1);
         }
         assert!(stage.at("box").x > 2.1, "{}", stage.at("box"));
+        assert!(
+            (stage.at("box").y - 0.5).abs() < 0.01,
+            "{}",
+            stage.at("box")
+        );
+        // The gate is where the game said, not where physics would put it.
+        assert_eq!(stage.transform("gate").position, [moved, 0.5, 7.0]);
+        for id in ["gate", "box"] {
+            let place = stage.transform(id);
+            assert_eq!(place.position[2], 7.0, "{id}");
+            assert_eq!(place.rotation[..2], [10.0, 20.0], "{id}");
+        }
+        assert_eq!(stage.transform("gate").rotation[2], 0.0);
+    }
+
+    #[test]
+    fn under_a_parent_without_size_nothing_that_is_not_a_number_is_written() {
+        let scene = "(id: \"rig\", components: [Transform()]),\
+                     (id: \"box\", parent: \"rig\", components: [\
+                     Transform(position: (1.0, 2.0, 0.0)), Body2d(Dynamic), BoxCollider2d()]),";
+        let mut stage = Stage::new(scene);
+        stage.run(5);
+        let rig = stage.id("rig");
+        stage.world.get_mut::<Transform>(rig).unwrap().scale = [0.0; 3];
+        let before = stage.transform("box");
+        stage.run(30);
+        assert_eq!(stage.transform("box"), before);
     }
 
     #[test]
