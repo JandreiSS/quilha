@@ -1,13 +1,14 @@
 //! Playing the game of a package, in a window or without one.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
+use clap::error::ErrorKind;
 use quilha_engine::render::{Lighting, RenderError};
-use quilha_engine::scene::{Document, SceneErrors};
+use quilha_engine::scene::{Document, SceneErrors, check_sprites};
 use quilha_engine::{
     CaptureLight, EngineError, Input, InputScript, RunOptions, ScriptError, capture_after, run,
     simulate,
@@ -22,7 +23,11 @@ pub const LOG_FILE: &str = "log.txt";
 const IDLE_STEPS: usize = 60;
 
 #[derive(Parser, Debug)]
-#[command(name = "quilha-player", about = "Plays the game beside this program")]
+#[command(
+    name = "quilha-player",
+    version,
+    about = "Plays the game beside this program"
+)]
 struct Args {
     /// Play without a window, from a script of inputs if given, and print where
     /// the game ended as JSON
@@ -37,6 +42,46 @@ struct Args {
     /// Size of that image, as WIDTHxHEIGHT
     #[arg(long, requires = "out", default_value = "1280x720", value_parser = parse_size)]
     size: (u32, u32),
+}
+
+/// Whether the arguments ask for a game without a window, however `--play` is
+/// written. Nothing is then shown to anyone.
+pub fn is_headless(args: &[OsString]) -> bool {
+    args.iter()
+        .filter_map(|arg| OsStr::to_str(arg))
+        .any(|arg| arg == "--play" || arg.starts_with("--play="))
+}
+
+/// What to do about arguments that cannot be read, such as a file dropped on the
+/// program. Without a console, `clap` would say it to nobody.
+fn refuse(
+    error: &clap::Error,
+    folder: &Path,
+    headless: bool,
+    console: bool,
+    open: &mut dyn FnMut(&Path),
+) -> u8 {
+    let asked = matches!(
+        error.kind(),
+        ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+    );
+    let code = u8::try_from(error.exit_code()).unwrap_or(2);
+    if asked || headless || console {
+        let _ = error.print();
+        return code;
+    }
+    if let Some((_, log)) = writable_place(folder, LOG_FILE) {
+        quilha_core::init_logging_to(log);
+    }
+    let said = error.to_string();
+    let first = said.lines().next().unwrap_or_default();
+    let cause = format!(
+        "o programa recebeu um argumento que não entende ({})",
+        first.trim_start_matches("error: ")
+    );
+    let advice = "Abra o jogo com dois cliques no programa, sem arrastar arquivos para cima dele.";
+    report_fatal(folder, &cause, advice, headless, console, open);
+    code
 }
 
 fn parse_size(text: &str) -> Result<(u32, u32), String> {
@@ -121,13 +166,11 @@ pub fn execute(
     console: bool,
     open: &mut dyn FnMut(&Path),
 ) -> u8 {
+    let args: Vec<OsString> = args.into_iter().collect();
+    let headless = is_headless(&args);
     let args = match Args::try_parse_from(args) {
         Ok(args) => args,
-        Err(error) => {
-            // Also `--help`, which is not an error.
-            let _ = error.print();
-            return u8::try_from(error.exit_code()).unwrap_or(2);
-        }
+        Err(error) => return refuse(&error, folder, headless, console, open),
     };
     if let Some((_, log)) = writable_place(folder, LOG_FILE) {
         quilha_core::init_logging_to(log);
@@ -148,6 +191,12 @@ pub fn execute(
 fn play(args: &Args, folder: &Path) -> Result<(), PlayerError> {
     let manifest = Manifest::read(folder)?;
     let document = Document::open(manifest.scene_path(folder)?)?;
+    // The engine only warns about an image it cannot read, and the game would
+    // open with holes in it.
+    let broken = check_sprites(&document);
+    if !broken.is_empty() {
+        return Err(SceneErrors(broken).into());
+    }
     let mut app = demo_catalog::open_game(&document)?;
     let Some(script) = &args.play else {
         let options = RunOptions {

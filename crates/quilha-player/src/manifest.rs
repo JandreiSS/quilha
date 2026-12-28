@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::PlayerError;
+use crate::{ERROR_FILE, LOG_FILE, PlayerError};
 
 pub const MANIFEST_FILE: &str = "game.ron";
 
@@ -104,6 +104,9 @@ pub fn check_name(name: &str) -> Result<(), String> {
         MANIFEST_FILE,
         "LEIA-ME.txt",
         "LICENCAS.txt",
+        // The program writes these beside itself, over whatever is there.
+        ERROR_FILE,
+        LOG_FILE,
     ];
     if taken.iter().any(|taken| taken.eq_ignore_ascii_case(name)) {
         return Err("the package has a file or folder with this name. Choose another".to_owned());
@@ -172,7 +175,7 @@ mod tests {
         let long = "a".repeat(61);
         for bad in [
             "", &long, "a/b", r"a\b", "a:b", "a?", "a\tb", " a", "a.", "..", "nul", "CON.txt",
-            "com1", "LPT9", "data", "Licencas",
+            "com1", "LPT9", "data", "Licencas", "erro.txt", "Log.TXT",
         ] {
             assert!(check_name(bad).is_err(), "{bad:?}");
         }

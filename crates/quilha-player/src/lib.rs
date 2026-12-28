@@ -10,4 +10,4 @@ mod play;
 
 pub use fatal::{ERROR_FILE, report_fatal, writable_place};
 pub use manifest::{DATA_FOLDER, MANIFEST_FILE, Manifest, check_name};
-pub use play::{LOG_FILE, PlayerError, execute, open_with_notepad};
+pub use play::{LOG_FILE, PlayerError, execute, is_headless, open_with_notepad};

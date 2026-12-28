@@ -11,12 +11,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::thread;
 
-use quilha_player::{execute, open_with_notepad, report_fatal};
+use quilha_player::{execute, is_headless, open_with_notepad, report_fatal};
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().collect();
     // Without a window there is nobody to open a file for.
-    let headless = args.iter().any(|arg| arg == "--play");
+    let headless = is_headless(&args);
     let console = std::io::stderr().is_terminal();
     let program = std::env::current_exe();
     let folder = program

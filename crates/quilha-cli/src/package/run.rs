@@ -7,6 +7,8 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use quilha_player::LOG_FILE;
+
 use super::{copy, fail, io_fail, walk};
 use crate::CliError;
 
@@ -49,16 +51,18 @@ pub(super) fn try_elsewhere(package: &Path, program: &str) -> Result<(), CliErro
         .args(["--size", "320x180", "--out"])
         .arg(&picture)
         .current_dir(&elsewhere)
+        // Whoever packages may have asked for a quieter log.
+        .env_remove("QUILHA_LOG")
         .stdin(Stdio::null())
         .stdout(create(&report)?)
         .stderr(create(&errors)?)
         .spawn()
         .map_err(|error| fail(format!("the packaged program did not start: {error}")))?;
     let status = wait(&mut child)?;
+    let log = || fs::read_to_string(copied.join(LOG_FILE)).unwrap_or_default();
     let said = || {
         let errors = fs::read_to_string(&errors).unwrap_or_default();
-        let log = fs::read_to_string(copied.join("log.txt")).unwrap_or_default();
-        format!("{}\n{}", errors.trim(), log.trim())
+        format!("{}\n{}", errors.trim(), log().trim())
             .trim()
             .to_owned()
     };
@@ -68,7 +72,7 @@ pub(super) fn try_elsewhere(package: &Path, program: &str) -> Result<(), CliErro
             said()
         )));
     }
-    check(&report, &picture).map_err(|why| {
+    check(&report, &picture, &log()).map_err(|why| {
         fail(format!(
             "the packaged game ran, but {why}. It said:\n{}",
             said()
@@ -98,9 +102,18 @@ fn wait(child: &mut Child) -> Result<ExitStatus, CliError> {
     }
 }
 
-/// The report says that all the steps were taken, and the picture has something
-/// in it.
-fn check(report: &Path, picture: &Path) -> Result<(), String> {
+/// The report says that all the steps were taken, the picture has something in
+/// it, and the log does not tell of anything of the scene that was left out.
+fn check(report: &Path, picture: &Path, log: &str) -> Result<(), String> {
+    // What the engine only warns about, such as a missing image or light, is a
+    // hole in a package.
+    let complaint = log.lines().map(str::trim_start).find(|line| {
+        (line.starts_with("WARN ") || line.starts_with("ERROR "))
+            && line.contains(" quilha_engine::scene")
+    });
+    if let Some(line) = complaint {
+        return Err(format!("it could not use all of the scene: {line}"));
+    }
     let text = fs::read_to_string(report).map_err(|e| format!("its report was lost: {e}"))?;
     let report: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("its report is not JSON: {e}"))?;
@@ -149,18 +162,23 @@ mod tests {
             image.put_pixel(1, 0, image::Rgba([second, 0, 0, 0]));
             image.save(&picture).unwrap();
         };
-        assert!(check(&report, &picture).unwrap_err().contains("picture"));
+        let checked = |log: &str| check(&report, &picture, log);
+        assert!(checked("").unwrap_err().contains("picture"));
         save(0);
-        assert!(
-            check(&report, &picture)
-                .unwrap_err()
-                .contains("single color")
-        );
+        assert!(checked("").unwrap_err().contains("single color"));
         save(9);
-        assert_eq!(check(&report, &picture), Ok(()));
+        let fine = " INFO quilha_engine::scene::player: loaded\n WARN quilha_render::gpu: slow";
+        assert_eq!(checked(fine), Ok(()));
+        for line in [
+            " WARN quilha_engine::scene::sprites: a sprite is not drawn: x",
+            "ERROR quilha_engine::scene::player: broken",
+        ] {
+            let error = checked(&format!("{fine}\n{line}")).unwrap_err();
+            assert!(error.contains(line.trim()), "{error}");
+        }
         for bad in ["", r#"{"step": 59}"#] {
             folder.file("report.json", bad);
-            assert!(check(&report, &picture).unwrap_err().contains("report"));
+            assert!(checked("").unwrap_err().contains("report"));
         }
     }
 }

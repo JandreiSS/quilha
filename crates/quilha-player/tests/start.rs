@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use quilha_player::{ERROR_FILE, MANIFEST_FILE, execute};
+use quilha_player::{ERROR_FILE, MANIFEST_FILE, execute, is_headless};
 
 struct Folder(PathBuf);
 
@@ -55,6 +55,66 @@ fn a_broken_package_leaves_the_cause_in_a_file() {
         assert_eq!((code, shown), (1, 1), "{manifest}");
         assert!(text.contains(cause), "{manifest}: {text}");
     }
+}
+
+#[test]
+fn an_image_that_cannot_be_read_stops_the_game() {
+    let folder = Folder::new("images");
+    let data = folder.0.join("data");
+    fs::create_dir_all(&data).expect("a folder for the test");
+    fs::write(
+        data.join("s.ron"),
+        r#"(version: 1, entities: [(id: "a", components: [Sprite(image: "ball.png")])])"#,
+    )
+    .unwrap();
+    let manifest = "(name: \"a\", scene: \"s.ron\")";
+    fs::write(folder.0.join(MANIFEST_FILE), manifest).unwrap();
+    // Missing, then broken.
+    for contents in [None, Some("not a picture")] {
+        if let Some(contents) = contents {
+            fs::write(data.join("ball.png"), contents).unwrap();
+        }
+        let (code, text, shown) = double_click(&folder.0);
+        assert_eq!((code, shown), (1, 1), "{contents:?}");
+        assert!(text.contains("ball.png"), "{text}");
+    }
+}
+
+/// The exit code, what was shown and whether `erro.txt` was left.
+fn start_with(folder: &Path, args: &[&str], console: bool) -> (u8, usize, bool) {
+    let _ = fs::remove_file(folder.join(ERROR_FILE));
+    let mut shown = 0;
+    let args = ["game"].iter().chain(args).map(OsString::from);
+    let code = execute(args, folder, console, &mut |_| shown += 1);
+    (code, shown, folder.join(ERROR_FILE).exists())
+}
+
+#[test]
+fn an_argument_that_is_not_understood_is_told_without_a_console() {
+    let folder = Folder::new("arguments");
+    // As a file dropped on the program.
+    let dropped = ["C:/photos/a.jpg"];
+    assert_eq!(start_with(&folder.0, &dropped, false), (2, 1, true));
+    let text = fs::read_to_string(folder.0.join(ERROR_FILE)).unwrap();
+    assert!(text.contains("a.jpg"), "{text}");
+    assert_eq!(start_with(&folder.0, &dropped, true), (2, 0, false));
+    for args in [
+        &["--help"][..],
+        &["--version"],
+        &["--play", "--steps", "x"],
+        &["--play=a.ron", "extra"],
+    ] {
+        let (_, shown, written) = start_with(&folder.0, args, false);
+        assert_eq!((shown, written), (0, false), "{args:?}");
+    }
+    // Nor does `--play=` open anything when the game itself fails.
+    assert_eq!(
+        start_with(&folder.0, &["--play=a.ron"], false),
+        (1, 0, false)
+    );
+    let headless = |arg: &str| is_headless(&[OsString::from(arg)]);
+    assert!(headless("--play") && headless("--play=a.ron"));
+    assert!(!headless("--player") && !headless("play"));
 }
 
 #[test]
