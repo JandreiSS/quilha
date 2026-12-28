@@ -141,7 +141,7 @@ impl InputScript {
         let mut script = Self::default();
         for raw in parsed.steps {
             let piece = raw.trim().get_ron();
-            let run: Run = options.from_str(piece).map_err(|e| ron_fail(piece, e))?;
+            let mut run: Run = options.from_str(piece).map_err(|e| ron_fail(piece, e))?;
             let numbers = run.look.iter().chain(run.cursor.iter().flatten());
             if !numbers.into_iter().all(|number| number.is_finite()) {
                 let problem = "look and cursor must be finite. Write an ordinary number";
@@ -151,6 +151,8 @@ impl InputScript {
                 let problem = "count must be at least 1. Remove the step or raise it";
                 return Err(fail(line_of(piece), problem.to_owned()));
             }
+            run.hold = distinct(&run.hold);
+            run.press = distinct(&run.press);
             script.steps += u64::from(run.count);
             if script.steps > MAX_STEPS {
                 let problem = format!("more than {MAX_STEPS} steps. Lower a count");
@@ -223,12 +225,34 @@ impl InputScript {
         }
     }
 
+    /// How many steps it has. Does not go through them.
+    pub fn len(&self) -> usize {
+        // `push` counts one past the limit to warn only once.
+        self.steps.min(MAX_STEPS) as usize
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.steps == 0
+    }
+
     /// One input per step.
     pub fn inputs(&self) -> impl Iterator<Item = Input> + '_ {
         self.runs
             .iter()
             .flat_map(|run| (0..run.count).map(|step| run.input(step == 0)))
     }
+}
+
+/// Without the repeated ones, which mean nothing and would cost time in every
+/// step.
+fn distinct(actions: &[Action]) -> Vec<Action> {
+    let mut once = Vec::new();
+    for &action in actions {
+        if !once.contains(&action) {
+            once.push(action);
+        }
+    }
+    once
 }
 
 #[cfg(test)]
@@ -273,6 +297,33 @@ mod tests {
         assert_eq!(inputs[5].look_delta(), Vec2::new(15.0, 0.0));
         assert_eq!(inputs[6].cursor(), Some(Vec2::new(0.0, 40.0)));
         assert_eq!(inputs[7], Input::default());
+    }
+
+    #[test]
+    fn repeated_actions_are_read_once_and_the_length_needs_no_walk() {
+        let many = |action: &str| [action; 1000].join(", ");
+        let script = read(&format!(
+            "(version: 1, steps: [(count: 1000000, hold: [Jump, {}], press: [{}]), ()])",
+            many("Forward"),
+            many("Interact"),
+        ))
+        .unwrap();
+        assert_eq!(script.runs[0].hold, [Action::Jump, Action::Forward]);
+        assert_eq!(script.runs[0].press, [Action::Interact]);
+        assert_eq!(script.len(), 1_000_001);
+        let first = Input::default()
+            .with_held(Action::Jump)
+            .with_held(Action::Forward)
+            .with_pressed(Action::Interact);
+        assert_eq!(seen(&script.inputs().next().unwrap()), seen(&first));
+
+        assert!(!script.is_empty() && InputScript::default().is_empty());
+        let mut full = InputScript {
+            steps: MAX_STEPS,
+            ..Default::default()
+        };
+        full.push(&Input::default());
+        assert_eq!(full.len() as u64, MAX_STEPS);
     }
 
     #[test]
