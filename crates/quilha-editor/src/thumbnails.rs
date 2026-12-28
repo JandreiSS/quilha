@@ -381,7 +381,7 @@ fn needs(project: &Project, job: &Job) -> Vec<Need> {
             let Ok(document) = Document::open(&job.file) else {
                 return Vec::new();
             };
-            // Nothing outside of the project is looked at.
+            // A scene does not make it look outside of the project.
             let outside = |error: &SceneError| matches!(error.problem, Problem::OutsideProject(_));
             let checked = project.check_references(&document);
             if checked.is_err_and(|errors| errors.0.iter().any(outside)) {

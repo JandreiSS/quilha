@@ -77,7 +77,14 @@ fn contents(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets) {
     ui.add_space(theme::S5);
     if notices::worst(pass.editor).0 > 0 {
         // There is no list of notices here to tell why a scene did not open.
-        notices::cards(ui, pass);
+        let cards = ui.scope(|ui| notices::cards(ui, pass)).response;
+        // The scene that did not open may be far below.
+        let known = salted(&["start", "notice"]);
+        let newest = pass.editor.notices().last().map(|notice| notice.id);
+        if newest.is_some() && ui.data(|data| data.get_temp(known)) != newest {
+            ui.data_mut(|data| data.insert_temp(known, newest.unwrap_or_default()));
+            cards.scroll_to_me_animation(Some(Align::Min), egui::style::ScrollAnimation::none());
+        }
         ui.add_space(theme::S4);
     }
     let whole = ui.available_width();

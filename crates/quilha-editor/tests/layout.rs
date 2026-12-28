@@ -320,6 +320,29 @@ fn the_first_screen_tells_why_a_scene_did_not_open() {
     assert!(!told(&editor) && sees(&editor, "start/new"));
 }
 
+/// A click far down in a long list must not look as if nothing happened.
+#[test]
+fn an_error_comes_into_sight_on_a_first_screen_that_scrolls() {
+    let folder = Folder::new("far", "models");
+    for index in 0..12 {
+        let scene = folder.0.join(format!("b{index}.ron"));
+        fs::write(scene, "(version: 1, entities: [])").unwrap();
+    }
+    fs::write(folder.0.join("z.ron"), "(version: 1, entities: [").unwrap();
+    let Some(mut editor) = open(&folder, None, (960, 600)) else {
+        return;
+    };
+    // Twice: the second error is as much news as the first.
+    for _ in 0..2 {
+        editor.click("start/scene/z.ron").unwrap();
+        editor.settle().unwrap();
+        let id = editor.editor().notices().last().unwrap().id;
+        let mark = format!("notices/{id}/close");
+        let mark = *editor.bench().marks().get(&mark).unwrap();
+        assert_eq!(mark.visible, mark.rect);
+    }
+}
+
 #[test]
 fn a_model_waits_for_the_scene_to_have_a_file() {
     let folder = Folder::new("early", "models");
