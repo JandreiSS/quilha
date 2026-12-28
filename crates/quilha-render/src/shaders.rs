@@ -41,6 +41,7 @@ pub(crate) struct ShaderSources {
     indirect_baked: Cow<'static, str>,
     indirect_traced: Cow<'static, str>,
     ray_probes: Cow<'static, str>,
+    ray_diffuse: Cow<'static, str>,
     ray_pixels: Cow<'static, str>,
     ray_mirror: Cow<'static, str>,
     path_sum: Cow<'static, str>,
@@ -80,6 +81,7 @@ impl ShaderSources {
         indirect_baked: Cow::Borrowed(include_str!("shaders/indirect_baked.wgsl")),
         indirect_traced: Cow::Borrowed(include_str!("shaders/indirect_traced.wgsl")),
         ray_probes: Cow::Borrowed(include_str!("shaders/ray_probes.wgsl")),
+        ray_diffuse: Cow::Borrowed(include_str!("shaders/ray_diffuse.wgsl")),
         ray_pixels: Cow::Borrowed(include_str!("shaders/ray_pixels.wgsl")),
         ray_mirror: Cow::Borrowed(include_str!("shaders/ray_mirror.wgsl")),
         path_sum: Cow::Borrowed(include_str!("shaders/path_sum.wgsl")),
@@ -127,6 +129,7 @@ impl ShaderSources {
             indirect_baked: file("indirect_baked.wgsl")?,
             indirect_traced: file("indirect_traced.wgsl")?,
             ray_probes: file("ray_probes.wgsl")?,
+            ray_diffuse: file("ray_diffuse.wgsl")?,
             ray_pixels: file("ray_pixels.wgsl")?,
             ray_mirror: file("ray_mirror.wgsl")?,
             path_sum: file("path_sum.wgsl")?,
@@ -350,6 +353,14 @@ impl ShaderSources {
         module
     }
 
+    /// Light from everywhere on surfaces.
+    pub fn ray_diffuse(&self) -> ShaderModule<'_> {
+        let mut module = self.ray_pixels();
+        module.label = "ray diffuse";
+        module.files.push(("ray_diffuse.wgsl", &self.ray_diffuse));
+        module
+    }
+
     /// What surfaces reflect.
     pub fn ray_mirror(&self) -> ShaderModule<'_> {
         let mut module = self.ray_pixels();
@@ -406,6 +417,7 @@ impl ShaderSources {
             self.bend(),
             self.traced_scene(),
             self.ray_probes(),
+            self.ray_diffuse(),
             self.ray_mirror(),
             self.path_scene(),
             self.path_sum(),
@@ -522,6 +534,6 @@ mod tests {
             assert!(guide.contains(&format!("{name} at line ")), "{name}");
             files += 1;
         }
-        assert!(files > 33, "{files}");
+        assert!(files > 34, "{files}");
     }
 }

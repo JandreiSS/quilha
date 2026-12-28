@@ -12,9 +12,16 @@ use crate::texture::texture_binding;
 
 const DISTANCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 
-/// The pipelines of `ray_mirror.wgsl`.
+/// The pipelines of `ray_diffuse.wgsl` and `ray_mirror.wgsl`.
 pub(crate) struct PixelPipelines {
+    diffuse: wgpu::RenderPipeline,
+    diffuse_history: wgpu::RenderPipeline,
+    /// In the order they run.
+    diffuse_spread: [wgpu::RenderPipeline; 3],
+    diffuse_full: wgpu::RenderPipeline,
     mirror: wgpu::RenderPipeline,
+    /// In the order they run.
+    mirror_blur: [wgpu::RenderPipeline; 2],
     mirror_history: wgpu::RenderPipeline,
 }
 
@@ -57,7 +64,14 @@ impl PixelPipelines {
             filling_pipeline(device, &layout, shader, ("vs_main", entry), formats)
         };
         let mirror = sources.ray_mirror().compile(device);
+        let diffuse = sources.ray_diffuse().compile(device);
+        let light = [HDR_FORMAT];
         Self {
+            diffuse: pipeline(&diffuse, "fs_diffuse", 1, true, &light),
+            diffuse_history: pipeline(&diffuse, "fs_diffuse_history", 6, false, &[HDR_FORMAT; 3]),
+            diffuse_spread: ["fs_spread_1", "fs_spread_2", "fs_spread_4"]
+                .map(|entry| pipeline(&diffuse, entry, 2, false, &light)),
+            diffuse_full: pipeline(&diffuse, "fs_diffuse_full", 3, false, &light),
             mirror: pipeline(
                 &mirror,
                 "fs_mirror",
@@ -65,7 +79,9 @@ impl PixelPipelines {
                 true,
                 &[HDR_FORMAT, DISTANCE_FORMAT],
             ),
-            mirror_history: pipeline(&mirror, "fs_mirror_history", 5, false, &[HDR_FORMAT]),
+            mirror_blur: ["fs_mirror_blur", "fs_mirror_spread"]
+                .map(|entry| pipeline(&mirror, entry, 2, false, &light)),
+            mirror_history: pipeline(&mirror, "fs_mirror_history", 5, false, &light),
         }
     }
 }
@@ -75,6 +91,8 @@ impl PixelPipelines {
 pub(super) struct Histories {
     size: (u32, u32),
     mirror: [wgpu::TextureView; 2],
+    /// The light, the same of fewer pictures, and what it is on.
+    diffuse: [[wgpu::TextureView; 3]; 2],
 }
 
 impl Histories {
@@ -87,6 +105,10 @@ impl Histories {
         Self {
             size,
             mirror: [(); 2].map(|()| texture("last reflections", size)),
+            diffuse: [(); 2].map(|()| {
+                ["last light", "last quick light", "last guide"]
+                    .map(|label| texture(label, half(size)))
+            }),
         }
     }
 
@@ -97,7 +119,12 @@ impl Histories {
     /// A picture was drawn.
     pub fn advance(&mut self) {
         self.mirror.swap(0, 1);
+        self.diffuse.swap(0, 1);
     }
+}
+
+fn half(size: (u32, u32)) -> (u32, u32) {
+    (size.0.div_ceil(2), size.1.div_ceil(2))
 }
 
 /// What all the passes read.
@@ -178,13 +205,51 @@ impl<'f> Tracer<'f> {
         })
     }
 
-    /// What each pixel reflects, with how much to trust it in alpha. `blur` gets
-    /// the reflections of single rays and joins those of the pixels around.
-    pub fn mirror(
-        self,
-        graph: &mut Graph<'f>,
-        blur: impl FnOnce(&mut Graph<'f>, TextureId) -> TextureId,
-    ) -> TextureId {
+    /// Light from everywhere on each pixel, with how much to trust it in alpha.
+    pub fn diffuse(self, graph: &mut Graph<'f>) -> TextureId {
+        let Seen {
+            size,
+            normals,
+            motion,
+            ..
+        } = self.seen;
+        let pipelines = &self.pipelines.pixels;
+        let noisy = self.texture(graph, "noisy light", half(size), HDR_FORMAT);
+        self.pass(
+            graph,
+            "diffuse rays",
+            &pipelines.diffuse,
+            &[normals],
+            &[noisy],
+        );
+        let [last, next] = &self.histories.diffuse;
+        let last = last
+            .each_ref()
+            .map(|view| graph.import_filled("last light", view));
+        let next = next.each_ref().map(|view| graph.import("light", view));
+        let inputs = [&[normals, motion, noisy][..], &last].concat();
+        let history = &pipelines.diffuse_history;
+        self.pass(graph, "diffuse history", history, &inputs, &next);
+        let [mut light, _, guide] = next;
+        for pipeline in &pipelines.diffuse_spread {
+            let wider = self.texture(graph, "smooth light", half(size), HDR_FORMAT);
+            self.pass(graph, "diffuse filter", pipeline, &[light, guide], &[wider]);
+            light = wider;
+        }
+        let full = self.texture(graph, "diffuse light", size, HDR_FORMAT);
+        let inputs = [normals, light, guide];
+        self.pass(
+            graph,
+            "diffuse full",
+            &pipelines.diffuse_full,
+            &inputs,
+            &[full],
+        );
+        full
+    }
+
+    /// What each pixel reflects, with how much to trust it in alpha.
+    pub fn mirror(self, graph: &mut Graph<'f>) -> TextureId {
         let Seen {
             size,
             normals,
@@ -202,7 +267,12 @@ impl<'f> Tracer<'f> {
             &[normals],
             &targets,
         );
-        let smooth = blur(graph, noisy);
+        let mut smooth = noisy;
+        for pipeline in &pipelines.mirror_blur {
+            let wider = self.texture(graph, "smooth reflections", size, HDR_FORMAT);
+            self.pass(graph, "mirror blur", pipeline, &[normals, smooth], &[wider]);
+            smooth = wider;
+        }
         let [last, next] = &self.histories.mirror;
         let last = graph.import_filled("last reflections", last);
         let next = graph.import("reflections", next);

@@ -35,7 +35,7 @@ use crate::shaders::{ShaderSources, ShaderWatch};
 use crate::shadows::{
     CASCADES, LOCAL_MAPS, MapArray, ShadowMaps, ShadowView, cascades, local_views,
 };
-use crate::temporal::{STILL_SAMPLES, Step, Temporal, Viewpoint, WARM_UP};
+use crate::temporal::{STILL_SAMPLES, Step, TRACED_WARM_UP, Temporal, Viewpoint, WARM_UP};
 use crate::texture::{MipmapGenerator, Texture};
 use crate::uniforms::{Globals, GpuLight, Instance, is_mirrored};
 use crate::{
@@ -762,7 +762,7 @@ impl Renderer {
         if !traces {
             self.rays = None;
         }
-        let pictures = pictures_of(view, purpose, size);
+        let pictures = pictures_of(view, purpose, size, self.is_traced);
         for (index, &(step, order)) in pictures.iter().enumerate() {
             if let Some((globals, viewpoint)) = &prepared {
                 let moment = self.temporal.moment(step, viewpoint);
@@ -997,10 +997,6 @@ impl Renderer {
         } = surfaces;
         let traced = self.traced();
         let pipelines = &self.pipelines;
-        let occlusion = effects
-            .ambient_occlusion
-            .then(|| occlusion::passes(graph, screen, pipelines, size, [depth, normals]));
-        reads.extend(occlusion);
         let tracer = traced.and_then(|(rays, pipelines)| {
             let seen = Seen {
                 gpu: screen.gpu,
@@ -1013,11 +1009,15 @@ impl Renderer {
             };
             rays.tracer(pipelines, seen)
         });
+        // Rays also find what is near, and how bright it is.
+        let occlusion = effects.ambient_occlusion.then(|| match tracer {
+            Some(tracer) => tracer.diffuse(graph),
+            None => occlusion::passes(graph, screen, pipelines, size, [depth, normals]),
+        });
+        reads.extend(occlusion);
         let reflections = effects.reflections.then(|| {
             if let Some(tracer) = tracer {
-                return tracer.mirror(graph, |graph, noisy| {
-                    reflections::blur(graph, screen, pipelines, size, [depth, normals, noisy])
-                });
+                return tracer.mirror(graph);
             }
             let pyramid = self.temporal.whole_pyramid();
             let inputs = reflections::Inputs {
@@ -1042,7 +1042,8 @@ impl Renderer {
                     let view = id.map_or(&self.textures[nothing].view, |id| views.get(id));
                     wgpu::BindingResource::TextureView(view)
                 };
-                let found = [found(occlusion, WHITE), found(reflections, CLEAR)];
+                let nothing = if tracer.is_some() { CLEAR } else { WHITE };
+                let found = [found(occlusion, nothing), found(reflections, CLEAR)];
                 let device = &screen.gpu.device;
                 let found = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("found"),
@@ -1480,15 +1481,21 @@ impl Renderer {
 }
 
 /// What is drawn, one after the other, for a single picture of `size`.
-fn pictures_of(view: View<'_>, purpose: Purpose, size: (u32, u32)) -> Vec<(Step, Order)> {
+fn pictures_of(
+    view: View<'_>,
+    purpose: Purpose,
+    size: (u32, u32),
+    is_traced: bool,
+) -> Vec<(Step, Order)> {
     let still = |sample, has_last| Step::Still { sample, has_last };
     let steps: Vec<_> = match (view, purpose) {
         (View::Triangle, _) | (_, Purpose::Frame) => vec![(Step::Frame, None)],
         (View::Scene(scene), Purpose::Still) => {
-            let warm_up = if scene.effects.reflections {
-                WARM_UP
-            } else {
-                0
+            let effects = scene.effects;
+            let warm_up = match is_traced {
+                true if effects.ambient_occlusion => TRACED_WARM_UP,
+                false if effects.reflections => WARM_UP,
+                _ => 0,
             };
             let first = (0..warm_up).map(|picture| (picture, picture > 0));
             let rest = (0..STILL_SAMPLES).map(|sample| (sample, warm_up + sample > 0));
@@ -1762,6 +1769,7 @@ mod tests {
                 ),
                 ("ray_probes.wgsl", include_str!("shaders/ray_probes.wgsl")),
                 ("ray_pixels.wgsl", include_str!("shaders/ray_pixels.wgsl")),
+                ("ray_diffuse.wgsl", include_str!("shaders/ray_diffuse.wgsl")),
                 ("ray_mirror.wgsl", include_str!("shaders/ray_mirror.wgsl")),
                 ("paths.wgsl", include_str!("shaders/paths.wgsl")),
                 ("path_scene.wgsl", include_str!("shaders/path_scene.wgsl")),
@@ -2223,6 +2231,8 @@ mod tests {
                 transform: Mat4::from_scale(Vec3::splat(8.0)),
                 spacing: 2.0,
             }),
+            // The rays of the pixels would only see the sky.
+            effects: Effects::NONE,
             ..Default::default()
         };
         let view = View::Scene(&scene);

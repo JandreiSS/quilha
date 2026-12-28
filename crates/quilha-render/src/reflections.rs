@@ -24,11 +24,13 @@ pub(crate) fn passes<'f>(
     size: (u32, u32),
     inputs: Inputs,
 ) -> TextureId {
-    let noisy = graph.texture(TextureSpec {
-        label: "noisy reflections",
-        size,
-        format: HDR_FORMAT,
-        samples: 1,
+    let [noisy, smooth] = ["noisy reflections", "reflections"].map(|label| {
+        graph.texture(TextureSpec {
+            label,
+            size,
+            format: HDR_FORMAT,
+            samples: 1,
+        })
     });
     let Inputs {
         depth,
@@ -40,25 +42,8 @@ pub(crate) fn passes<'f>(
     let inputs = [depth, normals, motion, history, pyramid];
     let found = &pipelines.reflections;
     screen.pass(graph, "reflections", found, &inputs, noisy);
-    blur(graph, screen, pipelines, size, [depth, normals, noisy])
-}
-
-/// Joins the reflections of the pixels around. `inputs` are the depth, the normals
-/// and one reflection for each pixel.
-pub(crate) fn blur<'f>(
-    graph: &mut Graph<'f>,
-    screen: Screen<'f>,
-    pipelines: &'f Pipelines,
-    size: (u32, u32),
-    inputs: [TextureId; 3],
-) -> TextureId {
-    let smooth = graph.texture(TextureSpec {
-        label: "reflections",
-        size,
-        format: HDR_FORMAT,
-        samples: 1,
-    });
     let blur = &pipelines.reflections_blur;
+    let inputs = [depth, normals, noisy];
     screen.pass(graph, "reflections blur", blur, &inputs, smooth);
     smooth
 }

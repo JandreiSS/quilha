@@ -132,7 +132,8 @@ fn fs_rays(in: Round) -> @location(0) vec4f {
     var around = volume.normal * volume.part;
     if volume.part < 1.0 {
         let random = vec2f(first_dice, dice(probe, ray + 7919u, batch));
-        around += light_beyond(surface, place.position, random, CONE) * (1.0 - volume.part);
+        // Without the probes there, which would only make changes take longer.
+        around += light_beyond(surface, place.position, random, CONE, false) * (1.0 - volume.part);
     }
     let light = paint.emissive
         + surface.diffuse * around

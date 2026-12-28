@@ -64,19 +64,21 @@ fn even_dice(pixel: vec2u, other: u32) -> vec3f {
 }
 
 // Light that something met by a ray sends back, if all of it is matte.
-fn matte_light(paint: Paint, place: Place, direction: vec3f, dice: vec3f) -> vec3f {
+fn matte_light(paint: Paint, place: Place, direction: vec3f, is_near: bool, dice: vec3f) -> vec3f {
     let surface = matte_surface(paint, place, direction);
-    return paint.emissive + surface.diffuse * light_at(surface, place, dice)
+    return paint.emissive + surface.diffuse * light_at(surface, place, is_near, dice)
         + direct_light(surface, place.position, CLOSEST_LAMP, dice.z);
 }
 
-// Light from everywhere at a place, divided by pi.
-fn light_at(surface: Surface, place: Place, dice: vec3f) -> vec3f {
+// Light from everywhere at a place, divided by pi. With `is_near`, the volume does
+// not know it.
+fn light_at(surface: Surface, place: Place, is_near: bool, dice: vec3f) -> vec3f {
     let volume = volume_light(place.position, place.face, surface.to_camera, surface.normal, surface.normal, false);
-    if volume.part >= 1.0 {
+    if volume.part >= 1.0 && !is_near {
         return volume.normal;
     }
-    return mix(light_beyond(surface, place.position, dice.xy, 0.1), volume.normal, volume.part);
+    let beyond = light_beyond(surface, place.position, dice.xy, 0.1, true);
+    return select(mix(beyond, volume.normal, volume.part), beyond, is_near);
 }
 
 // Smooth things that a mirror shows are mirrors too, up to this roughness.
@@ -85,8 +87,9 @@ const MIRROR_ROUGHNESS = 0.5;
 const LEAST_ALPHA = 0.04;
 
 // Light from the direction of a ray, and in a the meters to where it comes from.
-// `width` is how wide the ray starts, and `cone` how much it widens per meter.
-fn seen_light(start: vec3f, direction: vec3f, width: f32, cone: f32, dice: vec3f) -> vec4f {
+// `width` is how wide the ray starts, and `cone` how much it widens per meter. One
+// that `is_wide` stands for many directions, so what it meets needs no mirrors.
+fn seen_light(start: vec3f, direction: vec3f, width: f32, cone: f32, is_wide: bool, dice: vec3f) -> vec4f {
     let hit = closest(start, direction, FARTHEST, cone);
     if hit.distance < 0.0 {
         return vec4f(sky_color(direction), FARTHEST);
@@ -109,9 +112,12 @@ fn seen_light(start: vec3f, direction: vec3f, width: f32, cone: f32, dice: vec3f
         response.bounces,
         response.diffuse,
     );
-    let around = light_at(surface, place, dice);
+    // Probes know nothing about places smaller than the gaps between them, as a
+    // shelf: from there, the light is followed once more.
+    let is_near = is_wide && hit.distance < max(baked.spacing.x, max(baked.spacing.y, baked.spacing.z));
+    let around = light_at(surface, place, is_near, dice);
     var mirrored = around;
-    if paint.roughness < MIRROR_ROUGHNESS {
+    if paint.roughness < MIRROR_ROUGHNESS && !is_wide {
         mirrored = mirrored_light(place, paint, direction, dice);
     }
     let light = paint.emissive + surface.diffuse * around + response.specular * mirrored
@@ -134,7 +140,7 @@ fn mirrored_light(place: Place, paint: Paint, direction: vec3f, dice: vec3f) -> 
     if is_inside(hit, next) {
         return vec3f(0.0);
     }
-    let light = matte_light(paint_at(hit, next), next, turned, dice.yzx);
+    let light = matte_light(paint_at(hit, next), next, turned, false, dice.yzx);
     return mix(light, globals.horizon.rgb, haze_part(hit.distance));
 }
 

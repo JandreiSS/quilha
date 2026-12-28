@@ -19,6 +19,8 @@ pub(crate) const STILL_SAMPLES: u32 = 16;
 /// Drawn before them if there are reflections, which show the last picture:
 /// each one adds a reflection inside of the others.
 pub(crate) const WARM_UP: u32 = 4;
+/// The same for the light that rays find around surfaces, which takes many of them.
+pub(crate) const TRACED_WARM_UP: u32 = 16;
 
 /// How a picture goes on from the ones before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -242,7 +242,10 @@ fn nothing_changes_where_nothing_moves() {
     let Some(mut studio) = Studio::new() else {
         return;
     };
-    let scene = room(1.0);
+    let scene = Scene {
+        effects: Effects::default(),
+        ..room(1.0)
+    };
     let first = brightness(&studio.frame(&scene));
     let settled = studio.wait(120, &scene);
     // A window does not start dark.
@@ -269,6 +272,8 @@ fn a_still_picture_only_depends_on_the_scene() {
         effects: Effects::default(),
         ..room(1.0)
     };
+    let plain = studio.still(&room(1.0));
+    assert!(studio.still(&room(1.0)) == plain);
     let picture = studio.still(&scene);
     assert!(studio.still(&scene) == picture);
     studio.wait(5, &room(0.0));
@@ -340,4 +345,81 @@ fn a_mirror_shows_what_is_behind_the_camera() {
     assert!(is_red(&studio.wait(8, &scene), 1.5));
     studio.renderer.set_lighting(Lighting::Baked);
     assert!(!is_red(&studio.still(&scene), 1.5));
+}
+
+/// Outdoors, without a volume: a box on a white floor, next to a red wall in the sun.
+fn yard(place: Vec3) -> Scene {
+    let object = |transform, color| Object {
+        shape: Shape::Cube,
+        transform,
+        material: Material {
+            color,
+            roughness: 1.0,
+            ..Default::default()
+        },
+        key: 0,
+    };
+    let floor =
+        Mat4::from_translation(Vec3::Y * -0.5) * Mat4::from_scale(Vec3::new(40.0, 1.0, 40.0));
+    let wall = Mat4::from_translation(Vec3::new(-2.5, 1.5, 0.0))
+        * Mat4::from_scale(Vec3::new(1.0, 3.0, 8.0));
+    Scene {
+        camera: Camera {
+            position: Vec3::new(0.0, 3.0, 4.0),
+            pitch: -0.6,
+            ..Default::default()
+        },
+        sun: Sun {
+            direction: Vec3::new(-1.0, -0.4, 0.0),
+            color: Vec3::splat(3.0),
+            ..Default::default()
+        },
+        objects: vec![
+            object(floor, Vec3::splat(0.8)),
+            object(wall, Vec3::new(0.9, 0.05, 0.05)),
+            Object {
+                key: 1,
+                ..object(Mat4::from_translation(place), Vec3::splat(0.5))
+            },
+        ],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn light_bounces_outdoors_without_a_volume() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let scene = yard(Vec3::new(1.0, 0.5, 0.0));
+    // How much redder than green the floor by the wall is.
+    let red = |picture: &RgbaImage| {
+        let [red, green, ..] = picture.get_pixel(SIZE * 3 / 10, SIZE * 6 / 10).0;
+        i32::from(red) - i32::from(green)
+    };
+    let traced = red(&studio.still(&scene));
+    studio.renderer.set_lighting(Lighting::Baked);
+    let baked = red(&studio.still(&scene));
+    assert!(traced > baked + 8, "{baked} {traced}");
+}
+
+#[test]
+fn what_moves_leaves_no_trail() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let place = |frame: u32| Vec3::new(1.5, 0.5, -2.0 + 0.05 * frame as f32);
+    studio.wait(60, &yard(place(0)));
+    for frame in 1..=40 {
+        studio.frame(&yard(place(frame)));
+    }
+    let moved = studio.frame(&yard(place(40)));
+    let expected = studio.still(&yard(place(40)));
+    let far = moved
+        .pixels()
+        .zip(expected.pixels())
+        .filter(|(a, b)| a.0.iter().zip(b.0).any(|(a, b)| a.abs_diff(b) > 12));
+    // Edges are not smooth yet.
+    let count = far.count();
+    assert!(count < (SIZE * SIZE / 50) as usize, "{count}");
 }

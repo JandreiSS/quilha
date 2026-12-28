@@ -432,8 +432,9 @@ fn matte_surface(paint: Paint, place: Place, direction: vec3f) -> Surface {
 }
 
 // Light of the sky at a surface out of the volume, or of what is in its way.
-// Nothing knows what is around it, so this looks. `cone` is as in `closest`.
-fn light_beyond(surface: Surface, position: vec3f, random: vec2f, cone: f32) -> vec3f {
+// Nothing knows what is around it, so this looks. `cone` is as in `closest`, and
+// `has_probes` tells whether to count what the volume knows there.
+fn light_beyond(surface: Surface, position: vec3f, random: vec2f, cone: f32, has_probes: bool) -> vec3f {
     // More often towards the normal, as it matters more there.
     let direction = normalize(surface.normal * 1.001 + any_direction(random));
     let hit = closest(off_surface(position, surface.own_normal), direction, FARTHEST, cone);
@@ -443,5 +444,10 @@ fn light_beyond(surface: Surface, position: vec3f, random: vec2f, cone: f32) -> 
     let place = place_at(hit, direction, cone);
     let paint = paint_at(hit, place);
     let other = matte_surface(paint, place, direction);
-    return paint.emissive + direct_light(other, place.position, CLOSEST_LAMP, random.x);
+    var light = paint.emissive + direct_light(other, place.position, CLOSEST_LAMP, random.x);
+    if has_probes {
+        let volume = volume_light(place.position, place.face, -direction, paint.normal, paint.normal, false);
+        light += other.diffuse * volume.normal * volume.part;
+    }
+    return light;
 }
