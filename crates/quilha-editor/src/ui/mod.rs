@@ -1,0 +1,439 @@
+//! The interface: panels around the picture of the scene.
+//!
+//! It reads the [`Editor`] and gives back the edits a person asks for. The only
+//! things it changes by itself are the camera, the options and what is being
+//! dragged in the picture, so that the lines over the picture never lag behind
+//! the mouse.
+
+mod assets;
+mod dialogs;
+mod hierarchy;
+mod inspector;
+mod notices;
+mod theme;
+mod toolbar;
+mod viewport;
+mod widgets;
+
+use std::collections::BTreeMap;
+
+use egui::{Align, Context, Id, Key, Rect, Response, TextureId, Ui};
+use quilha_engine::scene::{Command, LightStatus};
+
+use crate::gizmo::Tool;
+use crate::pt;
+use crate::state::{Edit, Editor};
+
+/// What a frame of the interface asks for.
+#[derive(Debug, Default)]
+pub struct UiOutput {
+    /// Hold the mouse, which is turning the camera.
+    pub look: bool,
+    /// Size of the picture of the scene, in pixels. `None` if there is no room.
+    pub viewport: Option<(u32, u32)>,
+    /// To [`Editor::perform`], in order.
+    pub edits: Vec<Edit>,
+}
+
+/// The picture of the scene, as egui knows it.
+#[derive(Debug, Clone, Copy)]
+pub struct Picture {
+    pub texture: TextureId,
+    pub size: (u32, u32),
+}
+
+/// Where a control was in the last frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mark {
+    pub rect: Rect,
+    /// The part of it that can be seen. Negative if it is scrolled away.
+    pub visible: Rect,
+    pub enabled: bool,
+}
+
+/// The controls by stable names, such as `inspector/Transform/position/x`.
+#[derive(Debug, Default)]
+pub struct Marks {
+    known: BTreeMap<String, Mark>,
+    /// Scrolls to this one as soon as it is seen.
+    reveal: Option<String>,
+}
+
+impl Marks {
+    pub fn get(&self, name: &str) -> Option<&Mark> {
+        self.known.get(name)
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.known.keys().map(String::as_str)
+    }
+}
+
+/// What the panels remember between frames.
+pub struct Interface {
+    marks: Marks,
+    panels: Panels,
+    /// A text or a number was being typed at the end of the last frame.
+    typing: bool,
+    seen: Seen,
+}
+
+#[derive(Default)]
+struct Panels {
+    hierarchy: hierarchy::Hierarchy,
+    inspector: inspector::Inspector,
+    assets: assets::Assets,
+    viewport: viewport::Viewport,
+    dialog: Option<dialogs::Dialog>,
+}
+
+/// What takes long to find out, until something changes.
+#[derive(Default)]
+struct Seen {
+    key: Option<(u64, Option<std::path::PathBuf>)>,
+    /// The scene was never written.
+    no_file: bool,
+    light: Option<LightStatus>,
+}
+
+/// What the panels work on during a frame.
+pub(crate) struct Pass<'a> {
+    pub editor: &'a mut Editor,
+    pub marks: &'a mut Marks,
+    pub edits: Vec<Edit>,
+    /// Asked for by a button, a menu or a key.
+    pub acts: Vec<Act>,
+    /// A model to put in the middle of the picture, from the list of files.
+    pub place: Option<String>,
+    pub no_file: bool,
+    pub light: LightStatus,
+}
+
+impl Pass<'_> {
+    /// Gives a control its name.
+    pub fn mark(&mut self, ui: &Ui, name: &str, response: &Response) {
+        self.mark_rect(ui, name, response.rect, response.enabled());
+    }
+
+    pub fn mark_rect(&mut self, ui: &Ui, name: &str, rect: Rect, enabled: bool) {
+        if self.marks.reveal.as_deref() == Some(name) {
+            self.marks.reveal = None;
+            let animation = egui::style::ScrollAnimation::none();
+            ui.scroll_to_rect_animation(rect, Some(Align::Center), animation);
+        }
+        let mark = Mark {
+            rect,
+            visible: rect.intersect(ui.clip_rect()),
+            enabled,
+        };
+        self.marks.known.insert(name.to_owned(), mark);
+    }
+
+    pub fn command(&mut self, command: Command) {
+        self.edits.push(Edit::Command(command));
+    }
+}
+
+/// What a button and a key both do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Act {
+    New,
+    Open,
+    Save,
+    SaveAs,
+    Undo,
+    Redo,
+    Create,
+    Duplicate,
+    Delete,
+    Rename,
+    Frame,
+    Tool(Tool),
+    Play,
+    Escape,
+    Shortcuts,
+}
+
+struct Shortcut {
+    act: Act,
+    key: Key,
+    ctrl: bool,
+    shift: bool,
+    /// As written in the tips and in the list.
+    text: &'static str,
+}
+
+const fn shortcut(act: Act, key: Key, ctrl: bool, shift: bool, text: &'static str) -> Shortcut {
+    Shortcut {
+        act,
+        key,
+        ctrl,
+        shift,
+        text,
+    }
+}
+
+/// The first of each act is the one to teach.
+const SHORTCUTS: [Shortcut; 18] = [
+    shortcut(Act::New, Key::N, true, false, "Ctrl+N"),
+    shortcut(Act::Open, Key::O, true, false, "Ctrl+O"),
+    shortcut(Act::Save, Key::S, true, false, "Ctrl+S"),
+    shortcut(Act::SaveAs, Key::S, true, true, "Ctrl+Shift+S"),
+    shortcut(Act::Undo, Key::Z, true, false, "Ctrl+Z"),
+    shortcut(Act::Redo, Key::Y, true, false, "Ctrl+Y"),
+    shortcut(Act::Redo, Key::Z, true, true, "Ctrl+Shift+Z"),
+    shortcut(Act::Duplicate, Key::D, true, false, "Ctrl+D"),
+    shortcut(Act::Delete, Key::Delete, false, false, "Delete"),
+    shortcut(Act::Rename, Key::F2, false, false, "F2"),
+    shortcut(Act::Frame, Key::F, false, false, "F"),
+    shortcut(Act::Tool(Tool::Move), Key::W, false, false, "W"),
+    shortcut(Act::Tool(Tool::Turn), Key::E, false, false, "E"),
+    shortcut(Act::Tool(Tool::Scale), Key::R, false, false, "R"),
+    shortcut(Act::Escape, Key::Escape, false, false, "Esc"),
+    shortcut(Act::Play, Key::F5, false, false, "F5"),
+    shortcut(Act::Shortcuts, Key::F1, false, false, "F1"),
+    shortcut(Act::Create, Key::A, false, true, "Shift+A"),
+];
+
+impl Act {
+    fn keys(self) -> impl Iterator<Item = &'static str> {
+        SHORTCUTS
+            .iter()
+            .filter(move |shortcut| shortcut.act == self)
+            .map(|shortcut| shortcut.text)
+    }
+
+    /// What it does, and the key that does it.
+    fn tip(self) -> String {
+        let text = pt::act(self);
+        match self.keys().next() {
+            Some(keys) => format!("{text} ({keys})"),
+            None => text.to_owned(),
+        }
+    }
+
+    /// Whether it would do something now.
+    fn applies(self, pass: &Pass<'_>) -> bool {
+        let editor = &pass.editor;
+        match self {
+            Self::Save => editor.has_unsaved() || pass.no_file,
+            Self::Undo => editor.document().can_undo() || editor.draft().is_some(),
+            Self::Redo => editor.document().can_redo(),
+            Self::Duplicate | Self::Delete | Self::Rename => editor.selection().is_some(),
+            Self::Frame => !editor.document().entities().is_empty(),
+            Self::Play => !editor.is_playing(),
+            _ => true,
+        }
+    }
+}
+
+impl Interface {
+    /// Also sets the colors and the font of `ctx`.
+    pub fn new(ctx: &Context) -> Self {
+        theme::apply(ctx);
+        // The camera moves once per frame, whatever the panels need to settle.
+        ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+        Self {
+            marks: Marks::default(),
+            panels: Panels::default(),
+            typing: false,
+            seen: Seen::default(),
+        }
+    }
+
+    /// Where each control was in the last frame.
+    pub fn marks(&self) -> &Marks {
+        &self.marks
+    }
+
+    /// Scrolls to a control in the next frame.
+    pub fn reveal(&mut self, name: &str) {
+        self.marks.reveal = Some(name.to_owned());
+    }
+
+    /// Draws everything. `picture` is the last one of the scene.
+    pub fn show(&mut self, ui: &mut Ui, editor: &mut Editor, picture: Option<Picture>) -> UiOutput {
+        self.look_again(editor);
+        self.marks.known.clear();
+        let mut pass = Pass {
+            editor,
+            marks: &mut self.marks,
+            edits: Vec::new(),
+            acts: Vec::new(),
+            place: None,
+            no_file: self.seen.no_file,
+            light: self.seen.light.unwrap_or(LightStatus::NotUsed),
+        };
+        let panels = &mut self.panels;
+        let asking = panels.dialog.is_some() || pass.editor.question().is_some();
+        let menu = egui::Popup::is_any_open(ui.ctx());
+        let busy = self.typing || asking || menu || panels.viewport.is_flying();
+        if !busy {
+            pass.acts.extend(pressed(ui.ctx()));
+        }
+
+        toolbar::show(ui, &mut pass);
+        notices::conflict(ui, &mut pass);
+        egui::Panel::bottom("bottom")
+            .default_size(230.0)
+            .min_size(110.0)
+            .frame(egui::Frame::new().fill(theme::PANEL))
+            .show(ui, |ui| {
+                egui::Panel::right("notices")
+                    .default_size((ui.available_width() * 0.4).max(300.0))
+                    .min_size(220.0)
+                    .frame(theme::panel())
+                    .show(ui, |ui| notices::show(ui, &mut pass));
+                egui::CentralPanel::no_frame()
+                    .frame(theme::panel())
+                    .show(ui, |ui| panels.assets.show(ui, &mut pass));
+            });
+        egui::Panel::left("hierarchy")
+            .default_size(300.0)
+            .size_range(200.0..=700.0)
+            .frame(theme::panel())
+            .show(ui, |ui| {
+                panels.hierarchy.show(ui, &mut pass, &mut panels.dialog);
+            });
+        egui::Panel::right("inspector")
+            .default_size(410.0)
+            .size_range(320.0..=800.0)
+            .frame(theme::panel())
+            .show(ui, |ui| {
+                panels.inspector.show(ui, &mut pass, &panels.assets)
+            });
+        let mut output = UiOutput::default();
+        egui::CentralPanel::no_frame()
+            .frame(egui::Frame::new().fill(theme::DEEP))
+            .show(ui, |ui| {
+                panels.viewport.show(ui, &mut pass, picture, &mut output);
+            });
+
+        for act in std::mem::take(&mut pass.acts) {
+            if act.applies(&pass) {
+                panels.act(act, &mut pass);
+            }
+        }
+        let size = panels.viewport.size();
+        dialogs::show(
+            ui.ctx(),
+            &mut pass,
+            &mut panels.dialog,
+            &panels.assets,
+            size,
+        );
+        output.edits = pass.edits;
+        self.typing = ui.ctx().text_edit_focused();
+        output
+    }
+
+    fn look_again(&mut self, editor: &Editor) {
+        let path = editor.document().path().map(std::path::Path::to_owned);
+        let key = Some((editor.revision(), path));
+        // Saving does not change the picture, so this is not only for that key.
+        if self.seen.key == key && !self.seen.no_file {
+            return;
+        }
+        self.seen.no_file =
+            editor.document().disk_state() == quilha_engine::scene::DiskState::NoFile;
+        // It is about the document, which a draft is not in yet.
+        let settled = editor.draft().is_none() && self.seen.key != key;
+        if settled || self.seen.light.is_none() {
+            self.seen.light = Some(editor.light_status());
+            self.seen.key = key;
+        }
+    }
+}
+
+impl Panels {
+    fn act(&mut self, act: Act, pass: &mut Pass<'_>) {
+        use dialogs::Dialog;
+
+        let selection = pass.editor.selection().map(str::to_owned);
+        match act {
+            Act::New => self.dialog = Some(Dialog::new_scene(pass.editor)),
+            Act::Open => {
+                self.assets.refresh();
+                self.dialog = Some(Dialog::open());
+            }
+            Act::Save if pass.editor.document().path().is_none() => {
+                self.dialog = Some(Dialog::save_as(pass.editor));
+            }
+            Act::Save => pass.edits.push(Edit::Save { overwrite: false }),
+            Act::SaveAs => self.dialog = Some(Dialog::save_as(pass.editor)),
+            Act::Undo => pass.command(Command::Undo),
+            Act::Redo => pass.command(Command::Redo),
+            Act::Create => self.dialog = Some(Dialog::create(None)),
+            Act::Duplicate => {
+                if let Some(entity) = selection {
+                    pass.command(Command::Duplicate {
+                        entity,
+                        id: None,
+                        name: None,
+                    });
+                }
+            }
+            Act::Delete => {
+                if let Some(entity) = selection {
+                    pass.command(Command::Delete { entity });
+                }
+            }
+            Act::Rename => self.hierarchy.rename(pass.editor),
+            Act::Frame => {
+                let size = self.viewport.size();
+                pass.editor.frame(size.x / size.y);
+            }
+            Act::Tool(tool) => pass.editor.options.tool = tool,
+            Act::Play => pass.edits.push(Edit::Play),
+            Act::Escape => {
+                let pulling = self.viewport.cancel();
+                let dragging = pulling || pass.editor.draft().is_some();
+                pass.edits.push(if dragging {
+                    Edit::Cancel
+                } else {
+                    Edit::Select(None)
+                });
+            }
+            Act::Shortcuts => self.dialog = Some(Dialog::Shortcuts),
+        }
+    }
+}
+
+/// What the keys of this frame ask for.
+fn pressed(ctx: &Context) -> Vec<Act> {
+    ctx.input(|input| {
+        let events = input.events.iter().filter_map(|event| {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                repeat,
+                modifiers,
+                ..
+            } = event
+            else {
+                return None;
+            };
+            let act = SHORTCUTS.iter().find(|shortcut| {
+                shortcut.key == *key
+                    && shortcut.ctrl == modifiers.command
+                    && shortcut.shift == modifiers.shift
+                    && !modifiers.alt
+            })?;
+            let again = matches!(act.act, Act::Undo | Act::Redo);
+            (!repeat || again).then_some(act.act)
+        });
+        events.collect()
+    })
+}
+
+/// The name of an entity, or its id if it is gone.
+fn name_of<'a>(editor: &'a Editor, entity: &'a str) -> &'a str {
+    editor
+        .document()
+        .entity(entity)
+        .map_or(entity, |record| record.name.as_str())
+}
+
+fn salted(parts: &[&str]) -> Id {
+    Id::unique(parts)
+}

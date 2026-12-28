@@ -177,6 +177,8 @@ pub struct Options {
     pub snapping: bool,
     pub snap: Snap,
     pub colliders: Colliders,
+    /// Lines on the floor, one meter apart.
+    pub grid: bool,
 }
 
 impl Default for Options {
@@ -186,6 +188,7 @@ impl Default for Options {
             snapping: true,
             snap: Snap::default(),
             colliders: Colliders::Selection,
+            grid: false,
         }
     }
 }
@@ -223,6 +226,21 @@ impl Template {
         Self::Sun,
         Self::Sky,
     ];
+
+    /// Stable, for the names of controls.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Empty => "empty",
+            Self::Cube => "cube",
+            Self::Sphere => "sphere",
+            Self::Plane => "plane",
+            Self::PointLight => "point-light",
+            Self::SpotLight => "spot-light",
+            Self::Camera => "camera",
+            Self::Sun => "sun",
+            Self::Sky => "sky",
+        }
+    }
 
     /// For `Command::Create`, with `at` on the floor: shapes rest on it, and
     /// lamps and cameras are above.
@@ -366,6 +384,11 @@ impl Editor {
 
     pub fn is_playing(&self) -> bool {
         self.playing
+    }
+
+    /// Whether models are still on their way.
+    pub fn is_loading(&self) -> bool {
+        self.loading
     }
 
     /// Another number means that the scene has to be drawn again. It does not
@@ -609,7 +632,7 @@ impl Editor {
     }
 
     /// The ids of an entity and of everything below it.
-    fn below(&self, entity: &str) -> Vec<String> {
+    pub(crate) fn below(&self, entity: &str) -> Vec<String> {
         // The document has parents before their children.
         let mut found = HashSet::from([entity]);
         let mut ids = vec![entity.to_owned()];
@@ -1241,7 +1264,7 @@ fn light_stamp(document: &Document) -> Option<(u64, SystemTime)> {
     Some((found.len(), found.modified().ok()?))
 }
 
-fn with_extension(path: String) -> String {
+pub(crate) fn with_extension(path: String) -> String {
     if Path::new(&path).extension().is_none() && !path.is_empty() {
         path + ".ron"
     } else {
