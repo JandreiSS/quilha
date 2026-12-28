@@ -442,6 +442,9 @@ fn light_beyond(surface: Surface, position: vec3f, random: vec2f, cone: f32, has
         return sky_color(direction);
     }
     let place = place_at(hit, direction, cone);
+    if is_inside(hit, place) {
+        return vec3f(0.0);
+    }
     let paint = paint_at(hit, place);
     let other = matte_surface(paint, place, direction);
     var light = paint.emissive + direct_light(other, place.position, CLOSEST_LAMP, random.x);

@@ -403,6 +403,71 @@ fn light_bounces_outdoors_without_a_volume() {
     assert!(traced > baked + 8, "{baked} {traced}");
 }
 
+/// A lamp that shines up has nothing to give to what is under it.
+#[test]
+fn no_light_comes_from_the_back_of_things() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let object = |shape, transform, material| Object {
+        shape,
+        transform,
+        material,
+        ..Default::default()
+    };
+    let matte = Material {
+        color: Vec3::splat(0.8),
+        roughness: 1.0,
+        ..Default::default()
+    };
+    let glow = Material {
+        emissive: Vec3::splat(50.0),
+        ..matte
+    };
+    let wide = Mat4::from_scale(Vec3::splat(12.0));
+    let wall = Mat4::from_translation(Vec3::new(0.0, 1.5, -2.0))
+        * Mat4::from_scale(Vec3::new(12.0, 3.0, 0.5));
+    let scene = Scene {
+        camera: Camera {
+            position: Vec3::new(0.0, 1.5, 4.0),
+            pitch: -0.3,
+            ..Default::default()
+        },
+        sun: Sun {
+            color: Vec3::ZERO,
+            ..Default::default()
+        },
+        sky: Sky {
+            zenith: Vec3::ZERO,
+            horizon: Vec3::ZERO,
+            ground: Vec3::ZERO,
+        },
+        objects: vec![
+            object(Shape::Plane, wide, matte),
+            object(Shape::Cube, wall, matte),
+            object(
+                Shape::Plane,
+                Mat4::from_translation(Vec3::Y * 3.5) * wide,
+                glow,
+            ),
+        ],
+        ..Default::default()
+    };
+    let most = |image: RgbaImage| {
+        let channels = image.pixels().flat_map(|pixel| &pixel.0[..3]);
+        channels.copied().max().unwrap()
+    };
+    let view = View::Scene(&scene);
+    let Studio {
+        gpu,
+        renderer,
+        target,
+    } = &mut studio;
+    let reference = most(target.capture_reference(gpu, renderer, view, 64).unwrap());
+    let traced = most(studio.still(&scene));
+    assert!(reference <= 2 && traced <= 2, "{reference} {traced}");
+}
+
 #[test]
 fn what_moves_leaves_no_trail() {
     let Some(mut studio) = Studio::new() else {
