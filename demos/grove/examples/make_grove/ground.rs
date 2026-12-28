@@ -28,7 +28,7 @@ const TOP: [Vec2; 12] = [
 const BOTTOM: f32 = -2.0;
 /// Where the pieces are cut: x, and the top of what is between it and the next.
 const CUTS: [(f32, f32); 6] = [
-    (-4.0, 0.6),
+    (-4.25, 0.6),
     (13.5, 2.6),
     (30.0, 0.6),
     (39.0, 1.8),
@@ -109,7 +109,9 @@ pub fn ground() -> Vec<(String, Canvas)> {
     let mut rng = Rng::new(213);
     // Touches of the brush, fewer where it is dark.
     for _ in 0..52_000 {
-        let at = vec2(rng.within(left..=right), rng.within(BOTTOM..=3.0));
+        // The strip left of the start is only for wide screens, and painting it
+        // apart leaves the strokes of the rest as they were.
+        let at = vec2(rng.within(-4.0..=right), rng.within(BOTTOM..=3.0));
         let depth = deep(at);
         if depth < 0.0 || rng.unit() < smooth(0.3, 1.7, depth) * 0.93 {
             continue;
@@ -298,35 +300,48 @@ fn turf(canvas: &mut Canvas, rng: &mut Rng) {
     for (line, (tall, count, sink)) in lines.into_iter().enumerate() {
         for _ in 0..count {
             let x = rng.within(-4.0..=58.0);
-            let (top, along) = surface(x);
-            let grown =
-                (lush(x).max(0.0).powf(1.4) * 1.15).max(0.38) * smooth(-0.05, 0.12, cliff(x));
-            let tuft = 0.65 + 0.6 * noise(vec2(x * 6.5, line as f32), 233).abs();
-            let height = tall * grown * tuft * rng.within(0.55..=1.35);
-            let lean = noise(vec2(x * 1.8, 4.0), 239) * 0.4 + rng.within(-0.35..=0.4);
-            let root = vec2(x, top + sink + rng.within(-0.025..=0.015));
-            let up = along.perp();
-            let tip = root + up * height + along * lean * height;
-            let sunny = 0.62 + noise(vec2(x * 0.8, 6.0), 241) * 0.4 + rng.within(-0.25..=0.35);
-            let tone = ramp(
-                &[
-                    (0.0, hex(0x2f6058)),
-                    (0.4, hex(0x5f8a50)),
-                    (0.75, hex(0xb9a851)),
-                    (1.0, hex(0xf7cf7c)),
-                ],
-                sunny - 0.16 * line as f32,
-            );
-            canvas.blade(
-                root,
-                tip,
-                rng.within(0.014..=0.026),
-                mix(dark, wet, 0.6),
-                tone,
-            );
+            tuft(canvas, rng, x, line, tall, sink);
+        }
+    }
+    // The strip left of the start, with draws of its own.
+    let mut strip = Rng::new(243);
+    for (line, (tall, count, sink)) in lines.into_iter().enumerate() {
+        for _ in 0..count / 200 {
+            let x = strip.within(-4.25..=-3.95);
+            tuft(canvas, &mut strip, x, line, tall, sink);
         }
     }
     litter(canvas, rng);
+}
+
+/// A blade of grass at `x`, of one of the three lines.
+fn tuft(canvas: &mut Canvas, rng: &mut Rng, x: f32, line: usize, tall: f32, sink: f32) {
+    let (dark, wet) = (hex(0x17333c), hex(0x245050));
+    let (top, along) = surface(x);
+    let grown = (lush(x).max(0.0).powf(1.4) * 1.15).max(0.38) * smooth(-0.05, 0.12, cliff(x));
+    let clump = 0.65 + 0.6 * noise(vec2(x * 6.5, line as f32), 233).abs();
+    let height = tall * grown * clump * rng.within(0.55..=1.35);
+    let lean = noise(vec2(x * 1.8, 4.0), 239) * 0.4 + rng.within(-0.35..=0.4);
+    let root = vec2(x, top + sink + rng.within(-0.025..=0.015));
+    let up = along.perp();
+    let tip = root + up * height + along * lean * height;
+    let sunny = 0.62 + noise(vec2(x * 0.8, 6.0), 241) * 0.4 + rng.within(-0.25..=0.35);
+    let tone = ramp(
+        &[
+            (0.0, hex(0x2f6058)),
+            (0.4, hex(0x5f8a50)),
+            (0.75, hex(0xb9a851)),
+            (1.0, hex(0xf7cf7c)),
+        ],
+        sunny - 0.16 * line as f32,
+    );
+    canvas.blade(
+        root,
+        tip,
+        rng.within(0.014..=0.026),
+        mix(dark, wet, 0.6),
+        tone,
+    );
 }
 
 /// Small flowers and fallen leaves.

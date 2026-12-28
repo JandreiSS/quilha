@@ -763,13 +763,13 @@
             parent: "ground",
             components: [
                 Transform(
-                    position: (4.75, -0.7, 0.0),
+                    position: (4.625, -0.7, 0.0),
                     rotation: (0.0, 0.0, 0.0),
                     scale: (1.0, 1.0, 1.0),
                 ),
                 Sprite(
                     image: "../assets/ground-1.png",
-                    width: 17.5,
+                    width: 17.75,
                     height: 2.6,
                     columns: 1.0,
                     rows: 1.0,
@@ -790,13 +790,13 @@
             parent: "ground",
             components: [
                 Transform(
-                    position: (4.75, 0.15, 0.0),
+                    position: (4.625, 0.15, 0.0),
                     rotation: (0.0, 0.0, 0.0),
                     scale: (1.0, 1.0, 1.0),
                 ),
                 Sprite(
                     image: "../assets/grass-1.png",
-                    width: 17.5,
+                    width: 17.75,
                     height: 0.9,
                     columns: 1.0,
                     rows: 1.0,
