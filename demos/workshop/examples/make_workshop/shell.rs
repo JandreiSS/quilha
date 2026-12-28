@@ -282,6 +282,14 @@ pub fn details(glb: &mut Glb) -> Result<Parts, Box<dyn Error>> {
             [from - 0.004, to + 0.004],
         );
     }
+    // What the door closes against, on the side it does not open to.
+    let mut stop = |y: [f32; 2], z: [f32; 2]| {
+        let (low, high) = (Vec3::new(3.585, y[0], z[0]), Vec3::new(3.622, y[1], z[1]));
+        put(&mut casing, (low + high) * 0.5, high - low, 0.003);
+    };
+    stop([-0.01, DOORWAY_TOP], [from, from + 0.045]);
+    stop([-0.01, DOORWAY_TOP], [to - 0.04, to]);
+    stop([DOORWAY_TOP - 0.035, DOORWAY_TOP], [from, to]);
 
     // Angles on the edges that feet wear out.
     const ABOVE: f32 = 0.0015;
@@ -464,7 +472,7 @@ pub fn window(glb: &mut Glb) -> Result<Parts, Box<dyn Error>> {
     Ok(vec![(paint, frame), (stone, sill), (brass, handle)])
 }
 
-/// Opens both ways around a post at the origin, and is along `+Z` when closed.
+/// Opens to `+X` around a post at the origin, and is along `+Z` when closed.
 /// What passes in front of the frame stays inside of 0.915 m.
 pub fn door(glb: &mut Glb) -> Result<Parts, Box<dyn Error>> {
     let paint = wood(
