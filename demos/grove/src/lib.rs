@@ -6,6 +6,7 @@ mod level;
 mod menu;
 mod sense;
 mod sounds;
+mod stray;
 #[cfg(test)]
 mod tests;
 

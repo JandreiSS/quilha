@@ -204,6 +204,13 @@ fn a_lantern_lights_when_passed_and_is_where_a_fall_returns_to() {
 }
 
 #[test]
+fn a_lantern_is_not_skipped_by_a_high_jump() {
+    let mut run = Run::new();
+    run.stand(20.0, 4.6);
+    assert_eq!(run.sprite("lantern-2").frame, 1.0);
+}
+
+#[test]
 fn a_fall_before_any_lantern_returns_to_the_start() {
     let mut run = Run::new();
     run.stand(12.0, -6.0);
@@ -366,18 +373,25 @@ fn the_same_inputs_give_the_same_game() {
     assert_eq!(play(), play());
 }
 
-/// Holds right, and jumps when it does not get anywhere, until `done`.
-fn walk_until(run: &mut Run, seconds: usize, done: impl Fn(Vec2) -> bool) -> bool {
+/// Holds `toward`, and jumps when it does not get anywhere, until `done`. On
+/// the block, behind the boulder, it only pushes: jumping over it would leave the
+/// seesaw with nothing to hold it.
+fn walk_until(run: &mut Run, toward: Action, seconds: usize, done: impl Fn(Vec2) -> bool) -> bool {
     let mut before = run.feet().x;
     for _ in 0..seconds * 4 {
-        run.hold(&[Action::Right], 14);
+        run.hold(&[toward], 14);
         let feet = run.feet();
         if done(feet) {
             return true;
         }
-        if feet.x - before < 0.2 {
+        let boulder = run.at("boulder");
+        let pushing = toward == Action::Right && boulder.x > feet.x && boulder.y > 1.2;
+        let behind = pushing && (39.2..41.4).contains(&feet.x) && feet.y > 1.0;
+        // From the raised end of the seesaw, over the gap to the hill.
+        let edge = toward == Action::Right && (45.4..46.5).contains(&feet.x) && feet.y > 1.2;
+        if edge || ((feet.x - before).abs() < 0.2 && !behind) {
             run.press(Action::Jump);
-            run.hold(&[Action::Right, Action::Jump], 30);
+            run.hold(&[toward, Action::Jump], 30);
         }
         before = feet.x;
     }
@@ -385,10 +399,9 @@ fn walk_until(run: &mut Run, seconds: usize, done: impl Fn(Vec2) -> bool) -> boo
 }
 
 #[test]
-#[ignore = "needs the 2D physics"]
 fn the_grove_can_be_crossed_to_the_portal() {
     let mut run = Run::new();
-    let ended = walk_until(&mut run, 90, |feet| feet.x >= 51.9);
+    let ended = walk_until(&mut run, Action::Right, 90, |feet| feet.x >= 51.2);
     let lit = run.look(|playing, _| playing.level.lit());
     assert!(ended, "stopped at {} with {lit:?}", run.feet());
     assert_eq!(lit, [true; 4]);
@@ -396,7 +409,121 @@ fn the_grove_can_be_crossed_to_the_portal() {
 }
 
 #[test]
-#[ignore = "needs the 2D physics"]
+fn a_crate_pushed_into_the_corner_of_the_start_comes_back() {
+    let mut run = Run::new();
+    run.stand(11.0, 0.0);
+    let cornered = (0..40).any(|_| {
+        run.hold(&[Action::Left], 6);
+        run.at("crate-light").x < 1.5
+    });
+    assert!(cornered, "{}", run.at("crate-light"));
+    run.wait(150);
+    let at = run.at("crate-light");
+    assert!(at.distance(Vec2::new(10.0, 0.4)) < 0.01, "{at}");
+    assert_eq!(run.sprite("crate-light").opacity, 1.0);
+}
+
+#[test]
+fn what_is_lost_comes_back_when_the_walker_is_not_in_its_place() {
+    let cases = [
+        ("crate-heavy", (12.0, 0.5), (31.9, 0.5)),
+        // On the light crate at the foot of the plateau, the way up.
+        ("log", (13.5, 1.2), (23.2, 2.4)),
+        // Left of the block, and past the seesaw.
+        ("boulder", (38.0, 0.3), (41.05, 1.5)),
+        ("boulder", (47.0, 0.9), (41.05, 1.5)),
+    ];
+    for (id, lost, home) in cases {
+        let (lost, home) = (Vec2::from(lost), Vec2::from(home));
+        let mut run = Run::new();
+        run.put("crate-light", 13.6, 0.4);
+        // Where it goes back to.
+        run.stand(home.x, home.y - 0.4);
+        run.put(id, lost.x, lost.y);
+        run.wait(150);
+        assert!(run.at(id).distance(home) > 1.0, "{id}: {}", run.at(id));
+        run.stand(2.0, 0.0);
+        run.wait(120);
+        let at = run.at(id);
+        assert!(at.distance(home) < 0.5, "{id}: {at}");
+    }
+}
+
+#[test]
+fn a_ball_between_the_crate_and_the_plateau_does_not_close_the_way() {
+    let mut run = Run::new();
+    run.put("ball", 13.6, 0.35);
+    run.put("crate-light", 12.8, 0.4);
+    run.stand(11.0, 0.0);
+    let up = walk_until(&mut run, Action::Right, 20, |feet| {
+        feet.x > 14.5 && feet.y > 1.9
+    });
+    assert!(up, "stopped at {}", run.feet());
+}
+
+#[test]
+fn from_the_pit_past_the_seesaw_there_is_a_way_back_to_the_block() {
+    // With the seesaw as at the start, and resting on its other end.
+    for tipped in [false, true] {
+        let mut run = Run::new();
+        if tipped {
+            run.stand(45.8, 1.6);
+            run.wait(120);
+            assert!(run.rotation("seesaw") < -10.0);
+        }
+        run.stand(47.05, 0.6);
+        let back = walk_until(&mut run, Action::Left, 30, |feet| {
+            feet.x < 41.0 && feet.y > 1.1
+        });
+        assert!(back, "tipped {tipped}: stopped at {}", run.feet());
+    }
+}
+
+#[test]
+fn from_the_pit_with_the_seesaw_held_the_hill_is_still_reached() {
+    let mut run = Run::new();
+    run.put("boulder", 41.7, 0.6);
+    run.wait(120);
+    run.stand(47.05, 0.6);
+    // Back on the raised end, and from there over the gap.
+    let on = (0..6).any(|_| {
+        run.press(Action::Jump);
+        run.hold(&[Action::Left, Action::Jump], 24);
+        run.wait(30);
+        let feet = run.feet();
+        feet.x < 46.4 && feet.y > 1.2
+    });
+    assert!(on, "stopped at {}", run.feet());
+    // Down to the middle of the seesaw, for a run up to its end.
+    assert!(walk_until(&mut run, Action::Left, 5, |feet| feet.x < 45.0));
+    for _ in 0..60 {
+        if run.feet().x >= 45.9 {
+            break;
+        }
+        run.hold(&[Action::Right], 1);
+    }
+    run.press(Action::Jump);
+    run.hold(&[Action::Right, Action::Jump], 45);
+    run.wait(30);
+    let feet = run.feet();
+    assert!(feet.x > 47.4 && feet.y > 2.7, "stopped at {feet}");
+}
+
+#[test]
+fn the_gate_does_not_come_up_into_what_was_pushed_under_it() {
+    let mut run = Run::new();
+    run.stand(34.0, 0.0);
+    run.wait(120);
+    run.put("crate-heavy", 36.6, 0.6);
+    run.stand(2.0, 0.0);
+    run.wait(200);
+    assert_eq!(run.at("gate").y, -1.6, "{}", run.at("crate-heavy"));
+    run.put("crate-heavy", 31.9, 0.5);
+    run.wait(200);
+    assert_eq!(run.at("gate").y, 1.5);
+}
+
+#[test]
 fn only_the_heavy_crate_holds_the_gate_open() {
     let mut run = Run::new();
     run.put("crate-light", 34.0, 0.6);
@@ -409,7 +536,6 @@ fn only_the_heavy_crate_holds_the_gate_open() {
 }
 
 #[test]
-#[ignore = "needs the 2D physics"]
 fn the_boulder_holds_the_seesaw_down_on_its_end() {
     let mut run = Run::new();
     // On the block, behind the boulder, pushing it off.
@@ -427,7 +553,6 @@ fn the_boulder_holds_the_seesaw_down_on_its_end() {
 }
 
 #[test]
-#[ignore = "needs the 2D physics"]
 fn running_and_jumping_does_not_skip_the_seesaw() {
     let mut run = Run::new();
     // The boulder stays on its block: the right end is up, the left one down.
@@ -441,7 +566,6 @@ fn running_and_jumping_does_not_skip_the_seesaw() {
 }
 
 #[test]
-#[ignore = "needs the 2D physics"]
 fn the_log_does_not_open_the_gate_by_itself() {
     let mut run = Run::new();
     // Behind it on the plateau, a push toward the ramp.

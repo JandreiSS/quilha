@@ -1,9 +1,11 @@
-//! The lanterns, the plate and its gate, the portal and the fireflies.
+//! The lanterns, the plate and its gate, the portal, the fireflies and what
+//! comes back to its place.
 
 use quilha_engine::ecs::entity::Entity;
 use quilha_engine::glam::Vec2;
 use quilha_engine::{EngineError, Stage};
 
+use crate::stray::Strays;
 use crate::{DT, position, sense, set_frame, set_opacity, set_position};
 
 const LANTERNS: usize = 4;
@@ -13,7 +15,7 @@ const FIREFLIES: usize = 16;
 const LANTERN_UP: f32 = 1.15;
 /// Meters to a side of a lantern that light it, and below and above its ground.
 const NEAR: f32 = 0.9;
-const NEAR_UP: (f32, f32) = (-0.5, 1.6);
+const NEAR_UP: (f32, f32) = (-0.5, 2.9);
 /// Opacity of the lights, when lit.
 const LANTERN_GLOW: f32 = 0.4;
 const SWIRL: f32 = 0.55;
@@ -31,7 +33,8 @@ const SHUT: f32 = 1.5;
 const OPEN: f32 = -1.6;
 /// Meters per second of the gate.
 const SPEED: f32 = 2.0;
-/// Meters to a side of the gate where it does not come up, not to crush.
+/// Meters to a side of the gate where it does not come up, not to crush the
+/// walker or what was pushed there.
 const UNDER: f32 = 0.7;
 
 /// The portal is reached within these of its ring.
@@ -56,6 +59,9 @@ pub struct Level {
     portal: Entity,
     swirl: Entity,
     portal_glow: Entity,
+    strays: Strays,
+    /// The ball, which the strays do not have.
+    ball: Entity,
     /// Each with the place it wanders around.
     fireflies: Vec<(Entity, Vec2)>,
     /// Where a walker that falls comes back to.
@@ -106,6 +112,8 @@ impl Level {
             portal: stage.entity("portal")?,
             swirl: stage.entity("portal-swirl")?,
             portal_glow: stage.entity("portal-glow")?,
+            strays: Strays::new(stage)?,
+            ball: stage.entity("ball")?,
             fireflies,
             safe: start,
             awake: false,
@@ -150,6 +158,7 @@ impl Level {
         self.step_gate(stage, feet, load, &mut events);
         self.step_portal(stage, feet, &mut events);
         self.wander(stage);
+        self.strays.step(stage, feet);
         events
     }
 
@@ -176,7 +185,9 @@ impl Level {
         let gate = position(stage, self.gate);
         let opens = load >= HEAVY;
         set_frame(stage, self.plate, u32::from(opens));
-        let under = (feet.x - gate.x).abs() < UNDER && feet.y < SHUT * 2.0;
+        let below = |at: Vec2| (at.x - gate.x).abs() < UNDER && at.y < SHUT * 2.0;
+        let mut loose = self.strays.entities().chain([self.ball]);
+        let under = below(feet) || loose.any(|entity| below(position(stage, entity)));
         let to = if opens {
             OPEN
         } else if under {
@@ -244,6 +255,7 @@ impl Level {
         for &(firefly, home) in &self.fireflies {
             set_position(stage, firefly, home);
         }
+        self.strays.restart(stage);
         self.safe = start;
         (self.awake, self.reached, self.moving, self.time) = (false, false, 0.0, 0);
     }
