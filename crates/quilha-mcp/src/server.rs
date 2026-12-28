@@ -266,9 +266,9 @@ impl Server {
 
     #[tool(
         description = "Opens a scene file, for the other tools to work on. It takes the place of \
-                       the scene that is open. If someone else changes the file later, the next call \
-                       of any tool loads it again, unless you have unsaved changes, and says so in a \
-                       note.",
+                       the scene that is open. If someone else changes the file later, the next \
+                       tool that uses the scene loads it again, unless you have unsaved changes, and \
+                       says so in a note.",
         annotations(
             title = "Open scene",
             read_only_hint = false,
