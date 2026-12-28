@@ -7,8 +7,8 @@ use quilha_engine::scene::{Command, ComponentData};
 
 use super::assets::Assets;
 use super::{Pass, SHORTCUTS, inspector, salted, theme, widgets};
-use crate::pt;
 use crate::state::{Answer, Edit, Editor, Question, Template, with_extension};
+use crate::texts::{self, Language, fold, label, note};
 
 pub enum Dialog {
     New(PathField),
@@ -59,7 +59,7 @@ impl Dialog {
         let template = Template::Empty;
         Self::Create(Create {
             template,
-            name: pt::template(template).to_owned(),
+            name: String::new(),
             named: false,
             parent,
             started: false,
@@ -143,6 +143,7 @@ type Closing = Option<Option<Edit>>;
 
 /// Buttons at the right end, the one that goes on last. Returns what was chosen.
 fn buttons(ui: &mut Ui, pass: &mut Pass<'_>, go_on: &str, enabled: bool) -> Option<bool> {
+    let language = pass.language;
     let mut answer = None;
     ui.add_space(10.0);
     ui.allocate_ui_with_layout(
@@ -156,7 +157,7 @@ fn buttons(ui: &mut Ui, pass: &mut Pass<'_>, go_on: &str, enabled: bool) -> Opti
             if ok.clicked() || entered {
                 answer = Some(true);
             }
-            let cancel = ui.button(pt::label::CANCEL);
+            let cancel = ui.button(label::CANCEL.get(language));
             pass.mark(ui, "dialog/cancel", &cancel);
             if cancel.clicked() {
                 answer = Some(false);
@@ -198,11 +199,11 @@ fn caption_field(
 }
 
 /// Why there cannot be a scene at `path`.
-fn refused(editor: &Editor, path: &str, is_new: bool) -> Option<String> {
+fn refused(language: Language, editor: &Editor, path: &str, is_new: bool) -> Option<String> {
     let path = with_extension(path.to_owned());
     match editor.project().writable(&path, "ron") {
-        Err(error) => Some(pt::project_error(&error)),
-        Ok(file) => (is_new && file.exists()).then(|| pt::already_there(&path)),
+        Err(error) => Some(texts::project_error(language, &error)),
+        Ok(file) => (is_new && file.exists()).then(|| texts::already_there(language, &path)),
     }
 }
 
@@ -212,10 +213,11 @@ fn path_dialog(
     field: &mut PathField,
     is_new: bool,
 ) -> Option<Option<String>> {
+    let language = pass.language;
     let (title, go_on) = if is_new {
-        (pt::label::NEW_SCENE, pt::label::CREATE)
+        (label::NEW_SCENE.get(language), label::CREATE.get(language))
     } else {
-        (pt::label::SAVE_AS, pt::label::SAVE)
+        (label::SAVE_AS.get(language), label::SAVE.get(language))
     };
     ui.label(theme::title(title));
     ui.add_space(4.0);
@@ -224,17 +226,17 @@ fn path_dialog(
         ui,
         pass,
         "dialog/path",
-        pt::label::PATH,
+        label::PATH.get(language),
         path,
         started,
         false,
     );
-    ui.label(theme::small(pt::text::PATH_HELP));
+    ui.label(theme::small(note::PATH_HELP.get(language)));
     let name = path.trim();
     let whole = !name.is_empty() && !name.ends_with('/');
     // Told now, while it can still be corrected here.
     let refused = if whole {
-        refused(pass.editor, name, is_new)
+        refused(language, pass.editor, name, is_new)
     } else {
         None
     };
@@ -253,16 +255,17 @@ fn open_dialog(
     assets: &Assets,
     height: f32,
 ) -> Closing {
-    ui.label(theme::title(pt::label::OPEN_SCENE));
+    let language = pass.language;
+    ui.label(theme::title(label::OPEN_SCENE.get(language)));
     ui.add_space(4.0);
     let PathField { path, started } = field;
-    let caption = pt::text::SEARCH_OR_TYPE;
+    let caption = note::SEARCH_OR_TYPE.get(language);
     caption_field(ui, pass, "dialog/path", caption, path, started, false);
-    let search = path.trim().to_lowercase();
+    let search = fold(path.trim());
     let scenes = assets.of(AssetKind::Scene);
     let mut found = scenes
         .into_iter()
-        .filter(|scene| scene.path.to_lowercase().contains(&search))
+        .filter(|scene| fold(&scene.path).contains(&search))
         .peekable();
     // Enter takes the only one that is left to choose from, or what was typed.
     let first = found.peek().map(|scene| scene.path.clone());
@@ -274,12 +277,12 @@ fn open_dialog(
         .auto_shrink(false)
         .show(ui, |ui| {
             if first.is_none() {
-                ui.weak(pt::text::NOTHING_FOUND);
+                ui.weak(note::NOTHING_FOUND.get(language));
             }
             for scene in found {
                 let button = Button::selectable(false, scene.path.as_str())
                     .truncate()
-                    .right_text(theme::small(pt::size(scene.bytes)))
+                    .right_text(theme::small(texts::size(language, scene.bytes)))
                     .min_size(theme::field(ui.available_width()));
                 let response = ui.add(button);
                 pass.mark(ui, &format!("dialog/scene/{}", scene.path), &response);
@@ -288,7 +291,7 @@ fn open_dialog(
                 }
             }
         });
-    let answer = buttons(ui, pass, pt::label::OPEN, !search.is_empty());
+    let answer = buttons(ui, pass, label::OPEN.get(language), !search.is_empty());
     let open = |path| {
         Some(Some(Edit::Open {
             path,
@@ -306,26 +309,26 @@ fn open_dialog(
 
 impl Create {
     fn show(&mut self, ui: &mut Ui, pass: &mut Pass<'_>, viewport: Vec2) -> Closing {
-        ui.label(theme::title(pt::label::CREATE_ENTITY));
+        let language = pass.language;
+        ui.label(theme::title(label::CREATE_ENTITY.get(language)));
         ui.add_space(4.0);
-        ui.label(theme::small(pt::label::START_FROM));
+        ui.label(theme::small(label::START_FROM.get(language)));
         let gap = ui.spacing().item_spacing.x;
         let width = ((ui.available_width() - 2.0 * gap) / 3.0).floor();
         for line in Template::ALL.chunks(3) {
             ui.horizontal(|ui| {
                 for &template in line {
-                    let label = pt::template(template);
+                    let label = texts::template(template).get(language);
                     let chosen = self.template == template;
                     let button = Button::new(label)
                         .selected(chosen)
                         .min_size(vec2(width, 34.0));
-                    let response = ui.add(button).on_hover_text(pt::template_help(template));
+                    let response = ui
+                        .add(button)
+                        .on_hover_text(texts::template_help(template).get(language));
                     pass.mark(ui, &format!("create/{}", template.name()), &response);
                     if response.clicked() {
                         self.template = template;
-                        if !self.named {
-                            label.clone_into(&mut self.name);
-                        }
                         // Back to the name, to go on typing.
                         self.started = false;
                     }
@@ -333,8 +336,14 @@ impl Create {
             });
         }
         ui.add_space(4.0);
+        if !self.named {
+            // It follows the template and the language.
+            texts::template(self.template)
+                .get(language)
+                .clone_into(&mut self.name);
+        }
         let Self { name, started, .. } = self;
-        let caption = pt::label::NAME;
+        let caption = label::NAME.get(language);
         if caption_field(ui, pass, "create/name", caption, name, started, true) {
             self.named = true;
         }
@@ -367,11 +376,14 @@ impl Create {
         match &tried {
             Ok(outcome) => {
                 let id = outcome.changed.first().map_or("", String::as_str);
-                let label = ui.label(theme::small(pt::future_id(id)));
+                let label = ui.label(theme::small(texts::future_id(language, id)));
                 pass.mark(ui, "create/id", &label);
             }
             Err(errors) => {
-                let texts = errors.0.iter().map(|error| pt::problem(&error.problem));
+                let texts = errors
+                    .0
+                    .iter()
+                    .map(|error| texts::problem(language, &error.problem));
                 let texts: Vec<String> = texts.collect();
                 let text = RichText::new(texts.join("\n"))
                     .size(13.0)
@@ -381,20 +393,21 @@ impl Create {
             }
         }
         ui.add_space(4.0);
-        ui.label(theme::small(pt::label::PARENT));
+        ui.label(theme::small(label::PARENT.get(language)));
         let parent = self.parent.as_deref();
         let width = ui.available_width();
         let chosen = inspector::choose_parent(ui, pass, "create/parent", parent, None, width);
         if let Some(parent) = chosen {
             self.parent = parent;
         }
-        let answer = buttons(ui, pass, pt::label::CREATE, tried.is_ok())?;
+        let answer = buttons(ui, pass, label::CREATE.get(language), tried.is_ok())?;
         Some(answer.then_some(Edit::Command(command)))
     }
 }
 
 fn shortcuts(ui: &mut Ui, pass: &mut Pass<'_>) -> Closing {
-    let title = ui.label(theme::title(pt::label::SHORTCUTS));
+    let language = pass.language;
+    let title = ui.label(theme::title(label::SHORTCUTS.get(language)));
     pass.mark(ui, "dialog/title", &title);
     ui.add_space(6.0);
     let line = |ui: &mut Ui, keys: &str, text: &str| {
@@ -422,13 +435,17 @@ fn shortcuts(ui: &mut Ui, pass: &mut Pass<'_>) -> Closing {
                 if !told.contains(&shortcut.act) {
                     told.push(shortcut.act);
                     let keys: Vec<&str> = shortcut.act.keys().collect();
-                    line(ui, &keys.join(pt::text::OR), pt::act(shortcut.act));
+                    line(
+                        ui,
+                        &keys.join(note::OR.get(language)),
+                        texts::act(shortcut.act).get(language),
+                    );
                 }
             }
             ui.add_space(8.0);
-            let mut last = ui.label(theme::small(pt::label::IN_THE_VIEW));
-            for (keys, text) in pt::VIEW_KEYS {
-                last = line(ui, keys, text);
+            let mut last = ui.label(theme::small(label::IN_THE_VIEW.get(language)));
+            for (keys, text) in texts::VIEW_KEYS {
+                last = line(ui, keys.get(language), text.get(language));
             }
             pass.mark(ui, "dialog/last", &last);
         });
@@ -438,7 +455,7 @@ fn shortcuts(ui: &mut Ui, pass: &mut Pass<'_>) -> Closing {
         vec2(ui.available_width(), theme::ROW),
         Layout::right_to_left(Align::Center),
         |ui| {
-            let close = ui.button(pt::label::CLOSE);
+            let close = ui.button(label::CLOSE.get(language));
             pass.mark(ui, "dialog/cancel", &close);
             if close.clicked() {
                 closing = Some(None);
@@ -449,16 +466,17 @@ fn shortcuts(ui: &mut Ui, pass: &mut Pass<'_>) -> Closing {
 }
 
 fn ask(ctx: &egui::Context, pass: &mut Pass<'_>, dialog: &mut Option<Dialog>, question: &Question) {
+    let language = pass.language;
     let title = match question {
-        Question::Unsaved { .. } => pt::label::UNSAVED_TITLE,
-        Question::Replace { .. } => pt::label::REPLACE_TITLE,
-        Question::Comments { .. } => pt::label::COMMENTS_TITLE,
+        Question::Unsaved { .. } => label::UNSAVED_TITLE.get(language),
+        Question::Replace { .. } => label::REPLACE_TITLE.get(language),
+        Question::Comments { .. } => label::COMMENTS_TITLE.get(language),
     };
     let shown = modal(ctx, "question").show(ctx, |ui| {
         ui.set_width(500.0);
         ui.label(theme::title(title));
         ui.add_space(4.0);
-        ui.label(pt::question(question));
+        ui.label(texts::question(language, question));
         ui.add_space(12.0);
         ui.allocate_ui_with_layout(
             vec2(ui.available_width(), theme::ROW),
@@ -473,6 +491,7 @@ fn ask(ctx: &egui::Context, pass: &mut Pass<'_>, dialog: &mut Option<Dialog>, qu
 
 /// From the right: what loses nothing comes first.
 fn answers(ui: &mut Ui, pass: &mut Pass<'_>, dialog: &mut Option<Dialog>, question: &Question) {
+    let language = pass.language;
     let has_file = pass.editor.document().path().is_some();
     let mut option = |ui: &mut Ui, name: &str, button: Button<'_>| {
         let response = ui.add(button);
@@ -483,22 +502,22 @@ fn answers(ui: &mut Ui, pass: &mut Pass<'_>, dialog: &mut Option<Dialog>, questi
     let mut answer = None;
     let mut save_as = false;
     let lose = match question {
-        Question::Unsaved { .. } => pt::label::DISCARD,
-        Question::Replace { .. } => pt::label::REPLACE,
-        Question::Comments { .. } => pt::label::SAVE_ANYWAY,
+        Question::Unsaved { .. } => label::DISCARD.get(language),
+        Question::Replace { .. } => label::REPLACE.get(language),
+        Question::Comments { .. } => label::SAVE_ANYWAY.get(language),
     };
     if matches!(question, Question::Unsaved { .. }) {
         // Without a file there is a path to give before.
         if !has_file {
-            save_as = option(ui, "save-as", main_button(pt::label::SAVE_AS));
-        } else if option(ui, "save", main_button(pt::label::SAVE)) {
+            save_as = option(ui, "save-as", main_button(label::SAVE_AS.get(language)));
+        } else if option(ui, "save", main_button(label::SAVE.get(language))) {
             answer = Some(Answer::Save);
         }
     }
     if option(ui, "yes", losing(lose)) {
         answer = Some(Answer::Yes);
     }
-    if option(ui, "no", Button::new(pt::label::CANCEL)) || save_as {
+    if option(ui, "no", Button::new(label::CANCEL.get(language))) || save_as {
         answer = Some(Answer::No);
     }
     if save_as {

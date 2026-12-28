@@ -1,0 +1,950 @@
+//! Everything the editor says, in every language.
+//!
+//! A fixed text is a [`Text`], and one with values in it is a function with
+//! [`say!`]. Both take the languages side by side, so one that lacks a language
+//! does not compile. What is told now and read later, when the language may be
+//! another, is a [`Message`].
+//!
+//! The file of the scene, the commands and the MCP server only know the
+//! technical names, which the tips of the interface show too.
+
+mod problem;
+mod schema;
+
+use std::fmt::Write;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use quilha_engine::AssetKind;
+use quilha_engine::scene::LightStatus;
+use serde::{Deserialize, Serialize};
+
+use crate::gizmo::{Snap, Tool};
+use crate::state::{Colliders, Question, Template};
+use crate::ui::Act;
+
+pub use problem::{engine_error, error, errors, field_of, problem, project_error, render_error};
+pub use schema::{
+    about_component, about_field, about_variant, component, field, finds_component, finds_field,
+    unit, variant,
+};
+
+/// A formatted text: `say!(language, "in English {x}", "em português {x}")`.
+macro_rules! say {
+    ($language:expr, $english:literal, $portuguese:literal $(,)?) => {
+        match $language {
+            $crate::texts::Language::English => format!($english),
+            $crate::texts::Language::Portuguese => format!($portuguese),
+        }
+    };
+}
+pub(crate) use say;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+pub enum Language {
+    #[serde(rename = "en")]
+    #[value(name = "en")]
+    English,
+    #[serde(rename = "pt")]
+    #[value(name = "pt")]
+    Portuguese,
+}
+
+impl Language {
+    pub const ALL: [Self; 2] = [Self::English, Self::Portuguese];
+
+    /// As in the options of the program and in the names of controls.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::English => "en",
+            Self::Portuguese => "pt",
+        }
+    }
+
+    /// In itself, for who can read no other.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::English => "English",
+            Self::Portuguese => "Português",
+        }
+    }
+
+    /// The one of the system.
+    pub fn system() -> Self {
+        Self::of_locale(&sys_locale::get_locale().unwrap_or_default())
+    }
+
+    /// Of a name such as `pt-BR` or `pt_PT.UTF-8`.
+    fn of_locale(name: &str) -> Self {
+        let first = name.split(['-', '_', '.']).next().unwrap_or_default();
+        if first.eq_ignore_ascii_case("pt") {
+            Self::Portuguese
+        } else {
+            Self::English
+        }
+    }
+}
+
+/// A text that never changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Text {
+    english: &'static str,
+    portuguese: &'static str,
+}
+
+const fn text(english: &'static str, portuguese: &'static str) -> Text {
+    Text {
+        english,
+        portuguese,
+    }
+}
+
+impl Text {
+    pub const fn get(self, language: Language) -> &'static str {
+        match language {
+            Language::English => self.english,
+            Language::Portuguese => self.portuguese,
+        }
+    }
+}
+
+/// A text with values, kept in every language to follow the one of the interface.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Message {
+    english: String,
+    portuguese: String,
+}
+
+impl Message {
+    pub fn of(text: impl Fn(Language) -> String) -> Self {
+        Self {
+            english: text(Language::English),
+            portuguese: text(Language::Portuguese),
+        }
+    }
+
+    pub fn get(&self, language: Language) -> &str {
+        match language {
+            Language::English => &self.english,
+            Language::Portuguese => &self.portuguese,
+        }
+    }
+}
+
+impl From<Text> for Message {
+    fn from(text: Text) -> Self {
+        Self::of(|language| text.get(language).to_owned())
+    }
+}
+
+/// Lowercase and without accents, to search: many people type without them.
+pub fn fold(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .map(|letter| match letter {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            other => other,
+        })
+        .collect()
+}
+
+/// Labels of buttons and panels.
+pub mod label {
+    use super::{Text, text};
+
+    pub const OPEN: Text = text("Open", "Abrir");
+    pub const NEW: Text = text("New", "Nova");
+    pub const SAVE: Text = text("Save", "Salvar");
+    pub const SAVE_AS: Text = text("Save as", "Salvar como");
+    pub const UNDO: Text = text("Undo", "Desfazer");
+    pub const REDO: Text = text("Redo", "Refazer");
+    pub const SNAP: Text = text("Snap", "Encaixe");
+    pub const COLLIDERS: Text = text("Colliders", "Colisores");
+    pub const PLAY: Text = text("Play", "Testar");
+    pub const STOP: Text = text("Stop", "Parar");
+    pub const BAKE: Text = text("Bake light", "Refazer luz");
+    pub const SAVE_AND_BAKE: Text = text("Save and bake light", "Salvar e refazer luz");
+    pub const BAKING: Text = text("Baking the light...", "Refazendo a luz...");
+
+    pub const HIERARCHY: Text = text("Hierarchy", "Hierarquia");
+    pub const INSPECTOR: Text = text("Inspector", "Inspetor");
+    pub const ASSETS: Text = text("Files", "Arquivos");
+    pub const NOTICES: Text = text("Messages", "Avisos");
+
+    pub const CREATE: Text = text("Create", "Criar");
+    pub const DUPLICATE: Text = text("Duplicate", "Duplicar");
+    pub const DELETE: Text = text("Delete", "Apagar");
+    pub const RENAME: Text = text("Rename", "Renomear");
+    pub const FRAME: Text = text("Frame", "Enquadrar");
+    pub const NAME: Text = text("Name", "Nome");
+    pub const ID: Text = text("Id", "Id");
+    pub const PARENT: Text = text("Parent", "Pai");
+    pub const NO_PARENT: Text = text("None", "Nenhum");
+    pub const KEEP_PLACE: Text = text("Keep in place", "Manter no lugar");
+    pub const ADD_COMPONENT: Text = text("Add component", "Acrescentar componente");
+    pub const PLACE: Text = text("Place in scene", "Colocar na cena");
+    pub const PATH: Text = text("Path", "Caminho");
+    pub const TRY_AGAIN: Text = text("Try again", "Tentar de novo");
+    pub const FIRST_CLIP: Text = text("(the first one)", "(o primeiro)");
+    pub const NO_SELECTION: Text = text("Nothing selected", "Nada selecionado");
+    pub const UNSAVED: Text = text("not saved", "não salva");
+    pub const NO_FILE: Text = text("scene without a file", "cena sem arquivo");
+
+    pub const CANCEL: Text = text("Cancel", "Cancelar");
+    pub const CLOSE: Text = text("Close", "Fechar");
+    pub const DISCARD: Text = text("Discard changes", "Descartar mudanças");
+    pub const REPLACE: Text = text("Replace", "Substituir");
+    pub const SAVE_ANYWAY: Text = text("Save anyway", "Salvar assim mesmo");
+    pub const RELOAD_AND_LOSE: Text = text("Reload (loses mine)", "Recarregar (perde as minhas)");
+    pub const KEEP_MINE: Text = text("Keep mine", "Manter as minhas");
+
+    pub const SHORTCUTS: Text = text("Shortcuts", "Atalhos");
+    pub const GRID: Text = text("Grid", "Grade");
+    pub const SELECT: Text = text("Select", "Selecionar");
+    pub const SEARCH: Text = text("Search", "Buscar");
+    pub const SEARCH_FIELD: Text = text("Search properties", "Buscar propriedades");
+    pub const SEARCH_COMPONENT: Text = text("Search components", "Buscar componentes");
+    pub const NEW_SCENE: Text = text("New scene", "Nova cena");
+    pub const OPEN_SCENE: Text = text("Open scene", "Abrir cena");
+    pub const CREATE_ENTITY: Text = text("Create entity", "Criar entidade");
+    pub const CREATE_BELOW: Text = text("Create below this one", "Criar abaixo desta");
+    pub const TO_ROOT: Text = text("Move to the root", "Mover para a raiz");
+    pub const OPEN_ALL: Text = text("Expand all", "Expandir tudo");
+    pub const CLOSE_ALL: Text = text("Collapse all", "Recolher tudo");
+    pub const KIND: Text = text("Type", "Tipo");
+    pub const START_FROM: Text = text("Start from", "Começar de");
+    pub const IN_THE_VIEW: Text = text("In the view", "Na vista");
+    pub const CHOOSE: Text = text("Choose", "Escolher");
+    pub const CHOOSE_MODEL: Text = text("Choose the model", "Escolha o modelo");
+    pub const BACK: Text = text("Back", "Voltar");
+    pub const STRENGTH: Text = text("Strength", "Intensidade");
+    pub const ALL: Text = text("All", "Tudo");
+    pub const SCENES: Text = text("Scenes", "Cenas");
+    pub const MODELS: Text = text("Models", "Modelos");
+    pub const CLEAR: Text = text("Clear", "Limpar");
+    pub const EMPTY_SCENE: Text = text("The scene is empty", "A cena está vazia");
+    pub const UNSAVED_TITLE: Text = text("Unsaved changes", "Mudanças não salvas");
+    pub const REPLACE_TITLE: Text = text("Replace the file?", "Substituir o arquivo?");
+    pub const COMMENTS_TITLE: Text = text("Comments in the file", "Comentários no arquivo");
+
+    pub const FIXED: Text = text("Fixed", "Fixo");
+    pub const DYNAMIC: Text = text("Dynamic", "Dinâmico");
+    pub const KINEMATIC: Text = text("Kinematic", "Cinemático");
+    pub const SENSOR: Text = text("Sensor", "Sensor");
+    pub const WALKER: Text = text("Character", "Personagem");
+}
+
+/// What the editor tells about itself.
+pub mod note {
+    use super::{Text, text};
+
+    pub const CONFLICT: Text = text(
+        "The file changed on disk and you have changes that were not saved. Choose between \
+         reloading, keeping yours or saving under another name",
+        "O arquivo mudou no disco e você tem mudanças que não foram salvas. Escolha entre \
+         recarregar, manter as suas ou salvar com outro nome",
+    );
+    pub const CONFLICT_REDO: Text = text(
+        "The file changed on disk. Reloading drops what you can still redo",
+        "O arquivo mudou no disco. Recarregar apaga o que você ainda pode refazer",
+    );
+    pub const MISSING: Text = text(
+        "The file of the scene is not on the disk anymore. Save to write it again",
+        "O arquivo da cena não está mais no disco. Salve para gravá-lo de novo",
+    );
+    pub const RELOADED: Text = text(
+        "The scene was reloaded from the disk",
+        "A cena foi recarregada do disco",
+    );
+    pub const NOTHING_TO_RELOAD: Text = text(
+        "This scene is not in a file yet, so there is nothing to reload",
+        "Esta cena ainda não está em um arquivo, então não há o que recarregar",
+    );
+    pub const NOTHING_TO_SAVE: Text = text("The scene is already saved", "A cena já está salva");
+    pub const NO_PATH: Text = text(
+        "This scene has no file yet. Use Save as and give a path, such as scenes/room.ron",
+        "Esta cena ainda não tem arquivo. Use Salvar como e dê um caminho, como cenas/sala.ron",
+    );
+    pub const MODEL_NEEDS_FILE: Text = text(
+        "This scene has no file yet, and the path of a model starts at the folder of the scene. \
+         Use Save as first, or start with New, which asks for the path",
+        "Esta cena ainda não tem arquivo, e o caminho de um modelo parte da pasta da cena. Use \
+         Salvar como antes, ou comece com Nova, que já pede o caminho",
+    );
+    pub const NOT_A_COMMAND: Text = text(
+        "To open and save, use the Open and Save buttons, which protect what was not saved",
+        "Para abrir e salvar, use os botões Abrir e Salvar, que protegem o que não foi salvo",
+    );
+    pub const BAKED: Text = text("The light was baked", "A luz foi refeita");
+    pub const ALREADY_BAKING: Text = text(
+        "The light is already being baked. Wait for it to end",
+        "A luz já está sendo refeita. Espere terminar",
+    );
+    pub const NOTHING_TO_BAKE: Text = text(
+        "This scene does not use baked light. Add a Light volume to an entity, with the Scale of \
+         its Transform as large as the room",
+        "Esta cena não usa luz pré-calculada. Acrescente um Volume de luz a uma entidade, com a \
+         Escala da Transformação do tamanho da sala",
+    );
+    pub const NO_WALKER: Text = text(
+        "This scene has no Character, so it is played with a free camera and without physics. \
+         Fly with the right button and W A S D, and leave with Esc. Add a Character to walk in it",
+        "Esta cena não tem um Personagem, então o teste abre com a câmera livre e sem física. Voe \
+         com o botão direito e W A S D, e saia com Esc. Acrescente um Personagem para andar por \
+         ela",
+    );
+
+    pub const PLAYING: Text = text("The game is running", "Jogo em andamento");
+    pub const PLAYING_MORE: Text = text(
+        "The scene stands still here until it ends",
+        "A cena fica parada aqui até o teste terminar",
+    );
+    pub const FLY_HINT: Text = text(
+        "Right button + W A S D to fly",
+        "Botão direito + W A S D para voar",
+    );
+    pub const FLYING_HINT: Text = text(
+        "W A S D flies, Q goes down, E goes up, Shift is faster",
+        "W A S D voa, Q desce, E sobe, Shift acelera",
+    );
+    pub const DRAG_HINT: Text = text(
+        "Ctrl inverts the snap, Esc cancels",
+        "Ctrl inverte o encaixe, Esc cancela",
+    );
+    pub const LOADING: Text = text("Loading models...", "Carregando modelos...");
+    pub const LIGHT_OLD: Text = text("The light is out of date", "Luz desatualizada");
+    pub const LIGHT_MISSING: Text = text("The light is not baked", "Luz não calculada");
+    pub const EMPTY_VIEW: Text = text(
+        "Use Create to add the first entity, or drag a model here from the list of files",
+        "Use Criar para acrescentar a primeira entidade, ou arraste um modelo da lista de \
+         arquivos até aqui",
+    );
+    pub const NOTHING_FOUND: Text = text("Nothing found", "Nada encontrado");
+    pub const NO_ASSETS: Text = text(
+        "There are no scenes or models in the folder of the project",
+        "Não há cenas nem modelos na pasta do projeto",
+    );
+    pub const NO_NOTICES: Text = text("No messages", "Nenhum aviso");
+    pub const PICK_SOMETHING: Text = text(
+        "Click something in the view or in the hierarchy to see and change its components",
+        "Clique em algo na vista ou na hierarquia para ver e mudar seus componentes",
+    );
+    pub const COLOR: Text = text("Choose the color", "Escolher a cor");
+    pub const ID_FIXED: Text = text(
+        "The id comes from the first name and stays when the entity is renamed",
+        "O id nasce do nome e não muda ao renomear",
+    );
+    pub const REFUSED_HELP: Text = text(
+        "Correct the text, or press Esc to give it up",
+        "Corrija o texto, ou tecle Esc para desistir dele",
+    );
+    pub const PATH_HELP: Text = text(
+        "From the folder of the project, such as scenes/room.ron. The .ron may be left out, and \
+         the folder is made if it is missing",
+        "A partir da pasta do projeto, como cenas/sala.ron. Pode ficar sem o .ron, e a pasta é \
+         criada se faltar",
+    );
+    pub const PLACE_HELP: Text = text(
+        "Puts the model in the scene, on the floor, in the middle of the view. The line can also \
+         be dragged to the view",
+        "Põe o modelo na cena, no chão, no meio da vista. Também dá para arrastar a linha até a \
+         vista",
+    );
+    pub const KEEP_PLACE_HELP: Text = text(
+        "When the parent changes, adjusts the Transform so that the entity does not move. When \
+         off, the numbers stay and it moves with the new parent",
+        "Ao mudar de pai, ajusta a Transformação para a entidade não sair do lugar. Desligado, os \
+         números ficam e ela se move com o novo pai",
+    );
+    pub const NOTHING_TO_CHOOSE: Text = text(
+        "There are no models in the folder of the project. Copy a .glb or .gltf into it",
+        "Não há modelos na pasta do projeto. Copie um .glb ou .gltf para ela",
+    );
+    pub const COLLIDERS_HELP: Text = text(
+        "Shows the shapes that the physics uses",
+        "Mostra as formas que a física usa",
+    );
+    pub const SEARCH_OR_TYPE: Text = text(
+        "Search by name, or type the path",
+        "Busque pelo nome, ou digite o caminho",
+    );
+    pub const OR: Text = text(" or ", " ou ");
+    pub const GRID_HELP: Text = text(
+        "Shows the floor in squares of 1 meter",
+        "Mostra o chão em quadrados de 1 metro",
+    );
+    /// In both, for who chose the wrong one.
+    pub const LANGUAGE_HELP: Text = text("Language / Idioma", "Idioma / Language");
+
+    pub(crate) const NO_SIZE: Text = text(
+        "the size did not come in the first line",
+        "o tamanho não veio na primeira linha",
+    );
+    pub(crate) const HALF_SCENE: Text =
+        text("the text stopped in the middle", "o texto parou no meio");
+}
+
+/// The options of the program.
+pub mod cli {
+    use std::io;
+    use std::path::Path;
+
+    use super::{Language, Text, text};
+
+    pub const ABOUT: Text = text(
+        "Visual editor of scenes of Quilha",
+        "Editor visual de cenas da Quilha",
+    );
+    pub const SCENE: Text = text(
+        "Scene to open, from the folder of the project",
+        "Cena a abrir, a partir da pasta do projeto",
+    );
+    pub const PROJECT: Text = text(
+        "Folder with the scenes and the models",
+        "Pasta com as cenas e os modelos",
+    );
+    pub const SHOT: Text = text(
+        "Saves a picture of the editor, without opening a window",
+        "Salva uma imagem do editor, sem abrir janela",
+    );
+    pub const SIZE: Text = text(
+        "Size of the picture in pixels, as WIDTHxHEIGHT",
+        "Tamanho da imagem em pixels, como LARGURAxALTURA",
+    );
+    pub const SELECT: Text = text(
+        "Selects this entity before the picture",
+        "Seleciona esta entidade antes da imagem",
+    );
+    pub const LANGUAGE: Text = text(
+        "Language of the interface, only for this time. Without it, the one chosen in the editor \
+         or the one of the system; with --shot, always the one of the system",
+        "Idioma da interface, só desta vez. Sem ela, vale o escolhido no editor ou o do sistema; \
+         com --shot, sempre o do sistema",
+    );
+    pub const SCENE_VALUE: Text = text("SCENE", "CENA");
+    pub const FOLDER_VALUE: Text = text("FOLDER", "PASTA");
+    pub const SHOT_VALUE: Text = text("FILE.png", "ARQUIVO.png");
+    pub const LANGUAGE_VALUE: Text = text("LANGUAGE", "IDIOMA");
+    pub const BAD_PNG: Text = text(
+        "use a name that ends in .png, such as out/editor.png",
+        "use um nome que termine em .png, como out/editor.png",
+    );
+    pub const BAD_SIZE: Text = text(
+        "use WIDTHxHEIGHT in pixels, such as 2560x1440",
+        "use LARGURAxALTURA em pixels, como 2560x1440",
+    );
+
+    pub fn too_small(language: Language, (width, height): (u32, u32)) -> String {
+        say!(
+            language,
+            "the editor needs at least {width}x{height}",
+            "o editor precisa de pelo menos {width}x{height}",
+        )
+    }
+
+    pub fn bad_folder(language: Language, path: &Path, error: &io::Error) -> String {
+        let path = path.display();
+        say!(
+            language,
+            "could not use the folder {path}: {error}. Check the path of --project",
+            "não foi possível usar a pasta {path}: {error}. Confira o caminho de --project",
+        )
+    }
+
+    pub fn no_entity(language: Language, id: &str, known: &str) -> String {
+        say!(
+            language,
+            "there is no entity {id:?} in the scene. There are: {known}",
+            "não há uma entidade {id:?} na cena. Há: {known}",
+        )
+    }
+
+    pub fn cannot_save(language: Language, path: &Path, error: &str) -> String {
+        let path = path.display();
+        say!(
+            language,
+            "could not save {path}: {error}. Check the folder and the permissions",
+            "não foi possível salvar {path}: {error}. Confira a pasta e as permissões",
+        )
+    }
+}
+
+/// Files that the editor names by itself.
+pub(crate) const NEW_FILE: Text = text("scene.ron", "cena.ron");
+pub(crate) const RECOVERED: Text = text("recovered", "recuperada");
+
+/// Starts what the program tells last, if it fails.
+pub const ERROR_MARK: Text = text("error: ", "erro: ");
+
+/// What the mouse and the keys do over the picture.
+pub(crate) const VIEW_KEYS: [(Text, Text); 7] = [
+    (text("Click", "Clique"), text("Select", "Selecionar")),
+    (
+        text("Right button + mouse", "Botão direito + mouse"),
+        text("Look around", "Olhar em volta"),
+    ),
+    (
+        text("Right button + W A S D", "Botão direito + W A S D"),
+        text("Fly", "Voar"),
+    ),
+    (
+        text("Right button + Q or E", "Botão direito + Q ou E"),
+        text("Go down or up", "Descer ou subir"),
+    ),
+    (
+        text("Shift while flying", "Shift ao voar"),
+        text("Go faster", "Ir mais rápido"),
+    ),
+    (
+        text("Mouse wheel", "Roda do mouse"),
+        text("Go closer or farther", "Aproximar ou afastar"),
+    ),
+    (
+        text("Ctrl while dragging", "Ctrl ao arrastar"),
+        text("Invert the snap", "Inverter o encaixe"),
+    ),
+];
+
+pub(crate) fn template_help(template: Template) -> Text {
+    match template {
+        Template::Empty => text(
+            "Only a place: it holds other entities below it",
+            "Só um lugar: serve para juntar outras entidades abaixo dela",
+        ),
+        Template::Cube => text("A cube of 1 meter", "Um cubo de 1 metro"),
+        Template::Sphere => text("A sphere of 1 meter", "Uma esfera de 1 metro"),
+        Template::Plane => text(
+            "A square of 1 meter on the floor",
+            "Um quadrado de 1 metro no chão",
+        ),
+        Template::PointLight => text(
+            "A lamp that shines in every direction",
+            "Uma lâmpada que ilumina em todas as direções",
+        ),
+        Template::SpotLight => text(
+            "A lamp that shines in a cone",
+            "Uma lâmpada que ilumina em cone",
+        ),
+        Template::Camera => text(
+            "The point of view of the scene. There can only be one",
+            "O ponto de vista da cena. Só pode haver uma",
+        ),
+        Template::Sun => text(
+            "The light of the sun. There can only be one",
+            "A luz do sol. Só pode haver um",
+        ),
+        Template::Sky => text(
+            "The colors of the sky. There can only be one",
+            "As cores do céu. Só pode haver um",
+        ),
+    }
+}
+
+pub(crate) fn act(act: Act) -> Text {
+    match act {
+        Act::New => text("Start a new scene", "Começar uma cena nova"),
+        Act::Open => text("Open a scene of the project", "Abrir uma cena do projeto"),
+        Act::Save => text(
+            "Save the scene in its file",
+            "Salvar a cena no arquivo dela",
+        ),
+        Act::SaveAs => text(
+            "Save the scene in another file",
+            "Salvar a cena em outro arquivo",
+        ),
+        Act::Undo => text("Undo the last change", "Desfazer a última mudança"),
+        Act::Redo => text("Redo what was undone", "Refazer o que foi desfeito"),
+        Act::Create => text("Create an entity", "Criar uma entidade"),
+        Act::Duplicate => text(
+            "Duplicate the selection, with what is below it",
+            "Duplicar a seleção, com o que está abaixo dela",
+        ),
+        Act::Delete => text(
+            "Delete the selection, with what is below it",
+            "Apagar a seleção, com o que está abaixo dela",
+        ),
+        Act::Rename => text("Rename the selection", "Renomear a seleção"),
+        Act::Frame => text(
+            "Frame the selection, or the whole scene",
+            "Enquadrar a seleção, ou a cena toda",
+        ),
+        Act::Tool(Tool::Move) => text("Move the selection", "Mover a seleção"),
+        Act::Tool(Tool::Turn) => text("Turn the selection", "Girar a seleção"),
+        Act::Tool(Tool::Scale) => text("Scale the selection", "Escalar a seleção"),
+        Act::Play => text(
+            "Play the game with the scene as it is now",
+            "Testar o jogo com a cena como está agora",
+        ),
+        Act::Escape => text(
+            "Cancel the drag, or clear the selection",
+            "Cancelar o arrasto, ou tirar a seleção",
+        ),
+        Act::Shortcuts => text("Show the shortcuts", "Mostrar os atalhos"),
+    }
+}
+
+/// What the entity will be called in the file, while its name is typed.
+pub fn future_id(language: Language, id: &str) -> String {
+    say!(language, "Id: {id}", "Id: {id}")
+}
+
+pub fn snap(language: Language, snap: Snap) -> String {
+    let Snap {
+        meters,
+        degrees,
+        scale,
+    } = snap;
+    say!(
+        language,
+        "Rounds what is dragged in the view: {meters} m, {degrees} degrees and {scale} in scale. \
+         Ctrl inverts it",
+        "Arredonda ao arrastar na vista: {meters} m, {degrees} graus e {scale} na escala. Ctrl \
+         inverte",
+    )
+}
+
+pub fn remove_component(language: Language, name: &str) -> String {
+    say!(language, "Remove {name}", "Remover {name}")
+}
+
+pub fn limits(language: Language, min: &str, max: &str) -> String {
+    say!(language, "From {min} to {max}", "De {min} a {max}")
+}
+
+/// The name of something in the file and in the commands.
+pub fn technical(language: Language, name: &str) -> String {
+    say!(language, "In the file: {name}", "No arquivo: {name}")
+}
+
+/// How large a file is.
+pub fn size(language: Language, bytes: u64) -> String {
+    match bytes {
+        0..1_000 => format!("{bytes} B"),
+        1_000..1_000_000 => format!("{} KB", bytes / 1_000),
+        _ => {
+            let size = format!("{:.1} MB", bytes as f64 / 1e6);
+            match language {
+                Language::English => size,
+                Language::Portuguese => size.replace('.', ","),
+            }
+        }
+    }
+}
+
+pub fn tool(tool: Tool) -> Text {
+    match tool {
+        Tool::Move => text("Move", "Mover"),
+        Tool::Turn => text("Turn", "Girar"),
+        Tool::Scale => text("Scale", "Escalar"),
+    }
+}
+
+pub fn colliders(colliders: Colliders) -> Text {
+    match colliders {
+        Colliders::None => text("None", "Nenhum"),
+        Colliders::Selection => text("Of the selection", "Da seleção"),
+        Colliders::All => text("All", "Todos"),
+    }
+}
+
+/// Also the name suggested for what is created.
+pub fn template(template: Template) -> Text {
+    match template {
+        Template::Empty => text("Empty", "Vazio"),
+        Template::Cube => text("Cube", "Cubo"),
+        Template::Sphere => text("Sphere", "Esfera"),
+        Template::Plane => text("Plane", "Plano"),
+        Template::PointLight => text("Point light", "Luz pontual"),
+        Template::SpotLight => text("Spot light", "Refletor"),
+        Template::Camera => text("Camera", "Câmera"),
+        Template::Sun => text("Sun", "Sol"),
+        Template::Sky => text("Sky", "Céu"),
+    }
+}
+
+pub fn asset(kind: AssetKind) -> Text {
+    match kind {
+        AssetKind::Scene => text("Scene", "Cena"),
+        AssetKind::Model => text("Model", "Modelo"),
+        AssetKind::Script => text("Script", "Roteiro"),
+    }
+}
+
+pub fn light(status: LightStatus) -> Text {
+    match status {
+        LightStatus::NotUsed => text("Without baked light", "Sem luz pré-calculada"),
+        LightStatus::Missing => text(
+            "The light was not baked yet: the sky lights the scene",
+            "A luz ainda não foi calculada: o céu ilumina a cena",
+        ),
+        LightStatus::Outdated => text(
+            "The light is from before the last changes",
+            "A luz é de antes das últimas mudanças",
+        ),
+        LightStatus::Current => text("The light is up to date", "A luz está atual"),
+        LightStatus::Unknown => text(
+            "Waiting for the models to check the light",
+            "Esperando os modelos para conferir a luz",
+        ),
+    }
+}
+
+pub fn question(language: Language, question: &Question) -> String {
+    match question {
+        Question::Unsaved { .. } => say!(
+            language,
+            "There are changes that are not in the file of the scene. What should be done with \
+             them?",
+            "Há mudanças que não estão no arquivo da cena. O que fazer com elas?",
+        ),
+        Question::Replace { path, .. } => {
+            let path = path.display();
+            say!(
+                language,
+                "The file {path} already exists. If you replace it, what it has is lost",
+                "O arquivo {path} já existe. Se você o substituir, o que há nele se perde",
+            )
+        }
+        Question::Comments { .. } => say!(
+            language,
+            "The file has comments, and they are lost when the editor saves it. To keep them, \
+             cancel and use Save as",
+            "O arquivo tem comentários, e eles se perdem ao salvar pelo editor. Para ficar com \
+             eles, cancele e use Salvar como",
+        ),
+    }
+}
+
+pub(crate) fn saved(language: Language, path: &Path) -> String {
+    let path = path.display();
+    say!(language, "Scene saved in {path}", "Cena salva em {path}")
+}
+
+pub(crate) fn already_there(language: Language, path: &str) -> String {
+    say!(
+        language,
+        "{path} already exists. Use Open, or give the new scene another name",
+        "{path} já existe. Use Abrir, ou dê outro nome à cena nova",
+    )
+}
+
+pub(crate) fn unreadable(language: Language, path: &Path, error: &io::Error) -> String {
+    let path = path.display();
+    say!(
+        language,
+        "Could not read {path} to check whether it changed ({error}), so nothing was saved. See \
+         if another program is using the file, or use Save as",
+        "Não foi possível ler {path} para conferir se ele mudou ({error}), então nada foi salvo. \
+         Veja se outro programa está usando o arquivo, ou use Salvar como",
+    )
+}
+
+pub(crate) fn cannot_create_folder(language: Language, folder: &Path, error: &io::Error) -> String {
+    let folder = folder.display();
+    say!(
+        language,
+        "Could not create the folder {folder} ({error}). Check the permissions or save in another",
+        "Não foi possível criar a pasta {folder} ({error}). Confira as permissões ou salve em \
+         outra",
+    )
+}
+
+pub(crate) fn model_left_behind(language: Language, path: &str, users: usize) -> String {
+    let users = match (language, users) {
+        (Language::English, 1) => "1 entity".to_owned(),
+        (Language::English, _) => format!("{users} entities"),
+        (Language::Portuguese, 1) => "1 entidade".to_owned(),
+        (Language::Portuguese, _) => format!("{users} entidades"),
+    };
+    say!(
+        language,
+        "The path of a model starts at the folder of the scene, and now there is no model in \
+         {path:?}, used by {users}. Correct the File of the Model in the inspector, or save the \
+         scene in the folder it was in",
+        "O caminho de um modelo parte da pasta da cena, e agora não há modelo em {path:?}, usado \
+         por {users}. Corrija o Arquivo do Modelo no inspetor, ou salve a cena na pasta de antes",
+    )
+}
+
+/// Of [`Preview::model_errors`](quilha_engine::scene::Preview::model_errors).
+pub fn model_error(language: Language, path: &str, error: &str) -> String {
+    say!(
+        language,
+        "The model {path:?} did not open. Correct the file and use Try again. Detail: {error}",
+        "O modelo {path:?} não abriu. Corrija o arquivo e use Tentar de novo. Detalhe: {error}",
+    )
+}
+
+/// Of a model that has no file.
+pub fn model_missing(language: Language, path: &str) -> String {
+    say!(
+        language,
+        "The file {path} does not exist. Copy it there and use Try again, or choose another model \
+         in the inspector",
+        "O arquivo {path} não existe. Copie-o para lá e use Tentar de novo, ou escolha outro \
+         modelo no inspetor",
+    )
+}
+
+pub(crate) fn bake_failed(language: Language, error: &quilha_engine::EngineError) -> String {
+    let error = engine_error(language, error);
+    say!(
+        language,
+        "The light was not baked. {error}",
+        "A luz não foi refeita. {error}",
+    )
+}
+
+/// Of a panic.
+pub(crate) fn broken(language: Language, detail: Option<&str>) -> String {
+    let detail = detail.unwrap_or(text("no details", "sem detalhes").get(language));
+    say!(
+        language,
+        "Something broke because of a defect of Quilha. Report it with this detail: {detail}",
+        "Algo quebrou por um defeito da Quilha. Relate com este detalhe: {detail}",
+    )
+}
+
+pub(crate) fn cannot_play(language: Language, error: &io::Error) -> String {
+    say!(
+        language,
+        "The game did not open ({error}). Check that the program quilha-editor is still where it \
+         was opened and try again",
+        "O teste não abriu ({error}). Confira se o programa quilha-editor ainda está onde foi \
+         aberto e tente de novo",
+    )
+}
+
+pub(crate) fn play_failed(language: Language, detail: &str) -> String {
+    say!(
+        language,
+        "The game stopped: {detail}",
+        "O teste parou: {detail}",
+    )
+}
+
+pub(crate) fn play_crashed(language: Language, code: Option<i32>, detail: &str) -> String {
+    let none = text("none", "nenhum").get(language);
+    let code = code.map_or_else(|| none.to_owned(), |code| format!("{code:#x}"));
+    let mut said = say!(
+        language,
+        "The game closed because of a defect (code {code}). The scene in the editor did not \
+         change. Report how to repeat it",
+        "O teste fechou por um defeito (código {code}). A cena do editor não mudou. Relate como \
+         repetir",
+    );
+    if !detail.is_empty() {
+        // Writing to a `String` does not fail.
+        let _ = write!(
+            said,
+            "{}{detail}",
+            text(". Detail: ", ". Detalhe: ").get(language)
+        );
+    }
+    said
+}
+
+const NEW_SCENE: Text = text("new scene", "cena nova");
+
+/// Of a game without rules. The frame rate comes after it.
+pub(crate) fn free_camera_title(language: Language, file: Option<&str>) -> String {
+    let file = file.unwrap_or(NEW_SCENE.get(language));
+    say!(
+        language,
+        "Quilha - {file} | Right button + W A S D flies, Esc closes",
+        "Quilha - {file} | Botão direito + W A S D voa, Esc fecha",
+    )
+}
+
+pub(crate) fn window_title(language: Language, path: Option<&Path>, unsaved: bool) -> String {
+    // As in the list of files, on any system.
+    let scene = path.map(|path| path.display().to_string().replace('\\', "/"));
+    let scene = scene.unwrap_or_else(|| NEW_SCENE.get(language).to_owned());
+    let mark = if unsaved {
+        text(" (not saved)", " (não salva)").get(language)
+    } else {
+        ""
+    };
+    say!(
+        language,
+        "{scene}{mark} - Quilha Editor",
+        "{scene}{mark} - Editor da Quilha",
+    )
+}
+
+/// How [`recover`](crate::recover::recover) went.
+pub(crate) fn recovered(language: Language, kept: Option<&Result<PathBuf, Message>>) -> String {
+    match kept {
+        None => say!(
+            language,
+            "There were no changes to save.",
+            "Não havia mudanças por salvar.",
+        ),
+        Some(Ok(path)) => {
+            let path = std::path::absolute(path).unwrap_or_else(|_| path.clone());
+            let path = path.display();
+            say!(
+                language,
+                "The changes that were not saved are in {path}. Open that file in the editor and \
+                 use Save as to go on.",
+                "As mudanças que não estavam salvas ficaram em {path}. Abra esse arquivo no editor \
+                 e use Salvar como para continuar.",
+            )
+        }
+        Some(Err(error)) => {
+            let error = error.get(language);
+            say!(
+                language,
+                "The changes that were not saved are lost: {error}.",
+                "As mudanças que não estavam salvas se perderam: {error}.",
+            )
+        }
+    }
+}
+
+pub(crate) fn bad_light(language: Language, error: &quilha_engine::EngineError) -> String {
+    say!(
+        language,
+        "Could not use the baked light, so the sky lights the scene. Use Bake light. Detail: \
+         {error}",
+        "Não foi possível usar a luz pré-calculada, então o céu ilumina a cena. Use Refazer luz. \
+         Detalhe: {error}",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_portuguese_systems_start_in_portuguese() {
+        for name in ["pt-BR", "pt_PT.UTF-8", "PT", "pt"] {
+            assert_eq!(Language::of_locale(name), Language::Portuguese, "{name}");
+        }
+        for name in ["en-US", "es-ES", "pti", "", "C", "\u{0}"] {
+            assert_eq!(Language::of_locale(name), Language::English, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_search_needs_no_accents() {
+        assert_eq!(fold("Posição À Ângulo Õ"), "posicao a angulo o");
+    }
+
+    /// The code is the same in the file of preferences and in `--language`.
+    #[test]
+    fn a_language_has_one_code() {
+        use clap::ValueEnum;
+        for language in Language::ALL {
+            let code = language.code();
+            assert_eq!(ron::to_string(&language).unwrap(), code);
+            assert_eq!(Language::from_str(code, false), Ok(language));
+        }
+    }
+}

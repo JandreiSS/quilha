@@ -10,9 +10,9 @@ use std::thread;
 
 use quilha_engine::scene::Document;
 
-use crate::play::Playing;
-use crate::pt;
+use crate::play::{Playing, cannot_play};
 use crate::state::{Editor, Request};
+use crate::texts::{self, Language, Message};
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -25,7 +25,7 @@ pub struct Jobs {
     wake: Wake,
     /// The program that plays, given another one by tests.
     program: fn() -> io::Result<Command>,
-    baking: Option<Receiver<Result<(), String>>>,
+    baking: Option<Receiver<Result<(), Message>>>,
     playing: Option<Playing>,
 }
 
@@ -52,7 +52,7 @@ impl Jobs {
             match request {
                 Request::Bake(document) => self.bake(document),
                 Request::Play(document) => {
-                    if let Err(error) = self.play(&document) {
+                    if let Err(error) = self.play(&document, editor.language) {
                         editor.play_ended(Err(error));
                     }
                 }
@@ -79,10 +79,12 @@ impl Jobs {
         }
     }
 
-    fn play(&mut self, document: &Document) -> Result<(), String> {
-        let program = (self.program)().map_err(|error| pt::cannot_play(&error))?;
+    fn play(&mut self, document: &Document, language: Language) -> Result<(), Message> {
+        let program = (self.program)().map_err(|error| cannot_play(&error))?;
         let wake = Arc::clone(&self.wake);
-        self.playing = Some(Playing::start(program, document, move || wake())?);
+        self.playing = Some(Playing::start(program, document, language, move || {
+            wake();
+        })?);
         Ok(())
     }
 
@@ -90,7 +92,9 @@ impl Jobs {
         self.baking = Some(run(Arc::clone(&self.wake), move || {
             // It opens the GPU by itself, apart from the one of the interface.
             let baked = quilha_engine::bake(&document);
-            baked.map(drop).map_err(|error| pt::bake_failed(&error))
+            baked
+                .map(drop)
+                .map_err(|error| Message::of(|language| texts::bake_failed(language, &error)))
         }));
     }
 }
@@ -98,12 +102,12 @@ impl Jobs {
 /// Runs `work` in a thread. Whatever happens, there is a result, and then `wake`.
 fn run(
     wake: Wake,
-    work: impl FnOnce() -> Result<(), String> + Send + 'static,
-) -> Receiver<Result<(), String>> {
+    work: impl FnOnce() -> Result<(), Message> + Send + 'static,
+) -> Receiver<Result<(), Message>> {
     let (sender, end) = channel();
     thread::spawn(move || {
         let result = catch_unwind(AssertUnwindSafe(work));
-        let result = result.unwrap_or_else(|panic| Err(pt::broken(panic_text(&*panic))));
+        let result = result.unwrap_or_else(|panic| Err(broken(&*panic)));
         // Nobody waits for it if the editor was closed.
         let _ = sender.send(result);
         wake();
@@ -111,11 +115,11 @@ fn run(
     end
 }
 
-/// What a panic says.
-pub fn panic_text(panic: &(dyn Any + Send)) -> &str {
-    let text = panic.downcast_ref::<String>().map(String::as_str);
-    text.or_else(|| panic.downcast_ref::<&str>().copied())
-        .unwrap_or("sem detalhes")
+/// What a panic is told as.
+pub fn broken(panic: &(dyn Any + Send)) -> Message {
+    let detail = panic.downcast_ref::<String>().map(String::as_str);
+    let detail = detail.or_else(|| panic.downcast_ref::<&str>().copied());
+    Message::of(|language| texts::broken(language, detail))
 }
 
 #[cfg(test)]
@@ -130,6 +134,9 @@ mod tests {
         });
         woken.recv().unwrap();
         let error = end.try_recv().unwrap().unwrap_err();
-        assert!(error.contains("the light broke"), "{error}");
+        for language in Language::ALL {
+            let error = error.get(language);
+            assert!(error.contains("the light broke"), "{error}");
+        }
     }
 }

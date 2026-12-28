@@ -9,7 +9,7 @@ use std::fs;
 
 use common::{Folder, harness};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
-use quilha_editor::{Answer, Edit, EditorError, Harness, Request, recover};
+use quilha_editor::{Answer, Edit, EditorError, Harness, Language, Request, recover};
 use quilha_engine::scene::{Command, ComponentKind, DiskState, Document, FieldValue};
 
 const SIZE: (u32, u32) = (1600, 900);
@@ -116,9 +116,7 @@ impl Desk {
     }
 
     fn told(&self) -> String {
-        let notices = self.editor.editor().notices().iter();
-        let texts: Vec<&str> = notices.map(|notice| notice.text.as_str()).collect();
-        texts.join("\n")
+        self.editor.editor().told().join("\n")
     }
 
     fn rect(&self, mark: &str) -> Rect {
@@ -425,10 +423,15 @@ fn a_text_being_typed_is_a_change_for_the_disk() {
 /// All of it, with the buttons, or a person could not go on.
 #[test]
 fn every_dialog_fits_in_a_small_window() {
-    for size in [(1280, 720), (960, 600)] {
+    let sizes = [(1280, 720), (960, 600)];
+    for (size, language) in sizes
+        .into_iter()
+        .flat_map(|size| Language::ALL.map(|language| (size, language)))
+    {
         let Some(mut desk) = Desk::sized("fits", FAMILY, size) else {
             return;
         };
+        desk.editor.editor_mut().language = language;
         let screen = Rect::from_min_max(pos2(0.0, 0.0), pos2(size.0 as f32, size.1 as f32));
         for (key, modifiers, marks) in [
             (Key::F1, NONE, &["dialog/title", "dialog/cancel"][..]),
@@ -462,13 +465,30 @@ fn a_small_window_still_shows_the_scene() {
         let Some(mut desk) = Desk::sized("small", FAMILY, size) else {
             return;
         };
-        desk.click("hierarchy/ball");
-        let view = desk.rect("viewport");
-        let (width, height) = (view.width(), view.height());
-        assert!(width >= 380.0 && height >= 260.0, "{width}x{height}");
-        // Whatever is at the right end of the bar is in sight too.
-        let last = desk.rect("toolbar/shortcuts");
-        assert!(last.right() <= size.0 as f32 && last.width() > 20.0);
+        for language in Language::ALL {
+            desk.editor.editor_mut().language = language;
+            desk.click("hierarchy/ball");
+            let view = desk.rect("viewport");
+            let (width, height) = (view.width(), view.height());
+            assert!(width >= 380.0 && height >= 260.0, "{width}x{height}");
+            // Whatever is at the right end of the bar is in sight too, and does not
+            // cover what is at the left.
+            let last = desk.rect("toolbar/language");
+            assert!(last.right() <= size.0 as f32 && last.width() > 20.0);
+            let (left, right) = (desk.rect("toolbar/redo"), desk.rect("toolbar/bake"));
+            assert!(left.right() < right.left(), "{left:?} {right:?}");
+            // The longest that the bar can be.
+            desk.write("inspector/Transform/position/x", "7");
+            desk.press(Key::Enter, NONE);
+            let right = desk.rect("toolbar/bake");
+            for mark in ["toolbar/scene", "toolbar/unsaved"] {
+                if let Some(left) = desk.editor.bench().marks().get(mark) {
+                    let left = left.rect;
+                    assert!(left.right() <= right.left(), "{mark} {left:?} {right:?}");
+                }
+            }
+            desk.press(Key::Z, CTRL);
+        }
     }
     // One that gets smaller takes the panels along.
     let Some(mut desk) = Desk::sized("shrinks", FAMILY, (2560, 1440)) else {

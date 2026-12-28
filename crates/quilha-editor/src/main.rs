@@ -3,72 +3,153 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{ArgMatches, Args, FromArgMatches, ValueEnum};
+use quilha_editor::texts::{ERROR_MARK, cli as help};
 use quilha_editor::{
-    ERROR_MARK, Edit, Editor, EditorError, Harness, Level, SMALLEST, open_window, play,
+    Edit, Editor, EditorError, Harness, Language, Level, Message, SMALLEST, Store, last_words,
+    open_window, play,
 };
 use quilha_engine::Project;
 
-/// Editor visual de cenas da Quilha
-#[derive(Parser)]
-#[command(name = "quilha-editor", version)]
+/// Its texts are in [`command`], in the language of the user.
+#[derive(Args)]
 struct Cli {
-    /// Cena a abrir, a partir da pasta do projeto
-    #[arg(value_name = "CENA")]
     scene: Option<String>,
-    /// Pasta com as cenas e os modelos
-    #[arg(long, value_name = "PASTA", default_value = ".")]
+    #[arg(long, default_value = ".")]
     project: PathBuf,
-    /// Salva uma imagem do editor, sem abrir janela
-    #[arg(long, value_name = "ARQUIVO.png", value_parser = parse_png)]
+    #[arg(long)]
     shot: Option<PathBuf>,
-    /// Tamanho da imagem em pixels, como LARGURAxALTURA
-    #[arg(long, default_value = "2560x1440", value_parser = parse_size, requires = "shot")]
+    #[arg(long, default_value = "2560x1440", requires = "shot",
+        value_parser = |text: &str| parse_size(text, Language::English))]
     size: (u32, u32),
-    /// Seleciona esta entidade antes da imagem
     #[arg(long, value_name = "ID", requires = "shot")]
     select: Option<String>,
-    /// Abre a janela sem tomar o foco, para quem só vai olhar
+    #[arg(long)]
+    language: Option<Language>,
+    /// Opens the window without taking the focus, for who only looks at it
     #[arg(long, hide = true, conflicts_with_all = ["shot", "play"])]
     inactive: bool,
-    /// Joga a cena que vem pela entrada padrão. O editor usa em Testar
+    /// Plays the scene that comes by the standard input. For the editor
     #[arg(long, hide = true, conflicts_with = "shot")]
     play: bool,
-    /// Em vez de abrir a janela do jogo, dá esta quantidade de passos
-    #[arg(long, hide = true, value_name = "PASSOS", requires = "play")]
+    /// Instead of opening the window of the game, takes this many steps
+    #[arg(long, hide = true, requires = "play")]
     steps: Option<u64>,
 }
 
-#[derive(Debug, thiserror::Error)]
+fn command(language: Language) -> clap::Command {
+    let command = clap::Command::new("quilha-editor")
+        .version(env!("CARGO_PKG_VERSION"))
+        .about(help::ABOUT.get(language));
+    Cli::augment_args(command)
+        // Else it would be the one of `Cli`.
+        .about(help::ABOUT.get(language))
+        .long_about(None)
+        .mut_arg("scene", |arg| {
+            arg.help(help::SCENE.get(language))
+                .value_name(help::SCENE_VALUE.get(language))
+        })
+        .mut_arg("project", |arg| {
+            arg.help(help::PROJECT.get(language))
+                .value_name(help::FOLDER_VALUE.get(language))
+        })
+        .mut_arg("shot", |arg| {
+            arg.help(help::SHOT.get(language))
+                .value_name(help::SHOT_VALUE.get(language))
+                .value_parser(move |text: &str| parse_png(text, language))
+        })
+        .mut_arg("size", |arg| {
+            arg.help(help::SIZE.get(language))
+                .value_parser(move |text: &str| parse_size(text, language))
+        })
+        .mut_arg("select", |arg| arg.help(help::SELECT.get(language)))
+        .mut_arg("language", |arg| {
+            arg.help(help::LANGUAGE.get(language))
+                .value_name(help::LANGUAGE_VALUE.get(language))
+        })
+}
+
+#[derive(Debug)]
 enum CliError {
-    #[error(transparent)]
-    Editor(#[from] EditorError),
-    #[error("não foi possível usar a pasta {path}: {error}. Confira o caminho de --project")]
+    Editor(EditorError),
     Folder {
         path: PathBuf,
         error: std::io::Error,
     },
-    #[error("{0}")]
-    Scene(String),
-    #[error("não há uma entidade {id:?} na cena. Há: {known}")]
-    NoEntity { id: String, known: String },
-    #[error("não foi possível salvar {path}: {error}. Confira a pasta e as permissões")]
-    Save { path: PathBuf, error: String },
+    Scene(Message),
+    NoEntity {
+        id: String,
+        known: String,
+    },
+    Save {
+        path: PathBuf,
+        error: String,
+    },
+}
+
+impl From<EditorError> for CliError {
+    fn from(error: EditorError) -> Self {
+        Self::Editor(error)
+    }
+}
+
+impl CliError {
+    fn text(&self, language: Language) -> String {
+        match self {
+            Self::Editor(error) => error.text(language),
+            Self::Folder { path, error } => help::bad_folder(language, path, error),
+            Self::Scene(problems) => problems.get(language).to_owned(),
+            Self::NoEntity { id, known } => help::no_entity(language, id, known),
+            Self::Save { path, error } => help::cannot_save(language, path, error),
+        }
+    }
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let given = given_language(std::env::args().skip(1));
+    let matches = command(given.unwrap_or_else(Language::system)).get_matches();
+    let cli = match parsed(&matches) {
+        Ok(cli) => cli,
+        Err(error) => error.exit(),
+    };
     quilha_core::init_logging();
-    match run(cli) {
+    // It may change in the window.
+    let mut language = given.unwrap_or_else(Language::system);
+    let playing = cli.play;
+    match run(cli, &mut language) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(error) if playing => {
+            eprintln!("{}", last_words(|language| error.text(language)));
+            ExitCode::FAILURE
+        }
         Err(error) => {
-            eprintln!("{ERROR_MARK}{error}");
+            eprintln!("{}{}", ERROR_MARK.get(language), error.text(language));
             ExitCode::FAILURE
         }
     }
 }
 
-fn run(cli: Cli) -> Result<(), CliError> {
+fn parsed(matches: &ArgMatches) -> Result<Cli, clap::Error> {
+    Cli::from_arg_matches(matches)
+}
+
+/// Before the options are read, to tell in it what is wrong with them.
+fn given_language(args: impl Iterator<Item = String>) -> Option<Language> {
+    let mut args = args.take_while(|arg| arg != "--");
+    while let Some(arg) = args.next() {
+        let value = match arg.strip_prefix("--language") {
+            Some("") => args.next(),
+            Some(rest) => rest.strip_prefix('=').map(str::to_owned),
+            None => None,
+        };
+        if let Some(value) = value {
+            return Language::from_str(&value, false).ok();
+        }
+    }
+    None
+}
+
+fn run(cli: Cli, language: &mut Language) -> Result<(), CliError> {
     let folder = |path: &Path| {
         let path = path.to_owned();
         move |error| CliError::Folder { path, error }
@@ -82,34 +163,44 @@ fn run(cli: Cli) -> Result<(), CliError> {
     std::env::set_current_dir(&cli.project).map_err(folder(&cli.project))?;
 
     if cli.play {
-        return Ok(play(cli.scene.as_deref().map(Path::new), cli.steps)?);
+        let path = cli.scene.as_deref().map(Path::new);
+        return Ok(play(path, cli.steps, *language)?);
     }
     match shot {
-        Some(shot) => save_shot(&cli, &shot),
-        None => edit(&cli),
+        Some(shot) => save_shot(&cli, &shot, *language),
+        None => edit(&cli, language),
     }
 }
 
 /// A scene that does not open is told in the window, where another can be chosen.
-fn edit(cli: &Cli) -> Result<(), CliError> {
+fn edit(cli: &Cli, language: &mut Language) -> Result<(), CliError> {
+    let mut store = Store::user();
     let project = Project::open(Path::new(".")).map_err(EditorError::from)?;
     let mut editor = Editor::new(project);
+    store.start(&mut editor, cli.language);
     if let Some(path) = &cli.scene {
         editor.perform(Edit::Open {
             path: path.clone(),
             discard: false,
         });
     }
-    Ok(open_window(editor, !cli.inactive)?)
+    let end = open_window(editor, !cli.inactive, &mut store);
+    *language = store.language();
+    Ok(end?)
 }
 
-fn save_shot(cli: &Cli, shot: &Path) -> Result<(), CliError> {
+fn save_shot(cli: &Cli, shot: &Path, language: Language) -> Result<(), CliError> {
     let mut editor = Harness::open(Path::new("."), cli.scene.as_deref(), cli.size)?;
+    editor.editor_mut().language = language;
     let notices = editor.editor().notices().iter();
-    let errors = notices.filter(|notice| notice.level == Level::Error);
-    let errors: Vec<&str> = errors.map(|notice| notice.text.as_str()).collect();
+    let errors: Vec<_> = notices
+        .filter(|notice| notice.level == Level::Error)
+        .collect();
     if !errors.is_empty() {
-        return Err(CliError::Scene(errors.join("\n")));
+        return Err(CliError::Scene(Message::of(|language| {
+            let texts: Vec<&str> = errors.iter().map(|n| n.text.get(language)).collect();
+            texts.join("\n")
+        })));
     }
     if let Some(id) = cli.select.clone() {
         let document = editor.editor().document();
@@ -137,25 +228,52 @@ fn save_shot(cli: &Cli, shot: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-fn parse_png(text: &str) -> Result<PathBuf, String> {
+fn parse_png(text: &str, language: Language) -> Result<PathBuf, String> {
     let path = PathBuf::from(text);
     match path.extension() {
         Some(extension) if extension.eq_ignore_ascii_case("png") => Ok(path),
-        _ => Err("use um nome que termine em .png, como out/editor.png".to_owned()),
+        _ => Err(help::BAD_PNG.get(language).to_owned()),
     }
 }
 
-fn parse_size(text: &str) -> Result<(u32, u32), String> {
-    let help = || "use LARGURAxALTURA em pixels, como 2560x1440".to_owned();
+fn parse_size(text: &str, language: Language) -> Result<(u32, u32), String> {
+    let help = || help::BAD_SIZE.get(language).to_owned();
     let (width, height) = text.split_once('x').ok_or_else(help)?;
     match (width.parse(), height.parse()) {
         (Ok(width), Ok(height)) if width >= SMALLEST.0 && height >= SMALLEST.1 => {
             Ok((width, height))
         }
-        (Ok(_), Ok(_)) => Err(format!(
-            "o editor precisa de pelo menos {}x{}",
-            SMALLEST.0, SMALLEST.1
-        )),
+        (Ok(_), Ok(_)) => Err(help::too_small(language, SMALLEST)),
         _ => Err(help()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_options_are_told_in_both_languages() {
+        for (language, expected) in [
+            (Language::English, "Scene to open"),
+            (Language::Portuguese, "Cena a abrir"),
+        ] {
+            let mut command = command(language);
+            command.clone().debug_assert();
+            let shown = command.render_long_help().to_string();
+            assert!(shown.contains(expected), "{shown}");
+            assert!(shown.contains("--language"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn the_language_is_known_before_the_options() {
+        let given = |args: &[&str]| given_language(args.iter().map(|&arg| arg.to_owned()));
+        let portuguese = Some(Language::Portuguese);
+        assert_eq!(given(&["--language", "pt", "--bad"]), portuguese);
+        assert_eq!(given(&["a.ron", "--language=pt"]), portuguese);
+        assert_eq!(given(&["--language", "fr"]), None);
+        assert_eq!(given(&["--language"]), None);
+        assert_eq!(given(&["--", "--language", "pt"]), None);
     }
 }

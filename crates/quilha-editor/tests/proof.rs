@@ -9,7 +9,7 @@ use std::fs;
 
 use common::{Folder, harness, root};
 use egui::{Key, Modifiers, PointerButton, Pos2, Rect, vec2};
-use quilha_editor::{Harness, Tool};
+use quilha_editor::{Harness, Language, Tool};
 use quilha_engine::glam::Vec2;
 use quilha_engine::scene::{ComponentKind, FieldValue, LightStatus};
 
@@ -28,9 +28,7 @@ struct Person(Harness);
 
 impl Person {
     fn told(&self) -> String {
-        let notices = self.0.editor().notices().iter();
-        let texts: Vec<&str> = notices.map(|notice| notice.text.as_str()).collect();
-        texts.join("\n")
+        self.0.editor().told().join("\n")
     }
 
     fn selection(&self) -> &str {
@@ -374,10 +372,22 @@ impl Person {
 
 #[test]
 fn a_room_made_by_hand_is_the_reference_byte_by_byte() {
-    let folder = Folder::new("proof", "assets");
-    let Some(editor) = harness(&folder.0, None, SIZE) else {
+    make(Language::Portuguese);
+}
+
+/// The names in it are typed, so the file is the same.
+#[test]
+fn a_room_made_in_english_is_the_reference_byte_by_byte() {
+    make(Language::English);
+}
+
+fn make(language: Language) {
+    let code = language.code();
+    let folder = Folder::new(&format!("proof-{code}"), "assets");
+    let Some(mut editor) = harness(&folder.0, None, SIZE) else {
         return;
     };
+    editor.editor_mut().language = language;
     let mut person = Person(editor);
     person.click("toolbar/new");
     person.0.write("scenes/proof-room").unwrap();
@@ -419,7 +429,9 @@ fn a_room_made_by_hand_is_the_reference_byte_by_byte() {
     let image = editor.image().unwrap();
     let out = root().join("out");
     fs::create_dir_all(&out).unwrap();
-    image.save(out.join("editor-proof-made.png")).unwrap();
+    image
+        .save(out.join(format!("editor-proof-made-{code}.png")))
+        .unwrap();
     let made = editor.scene_image().unwrap().unwrap();
     let opened = opened.scene_image().unwrap().unwrap();
     assert_eq!(made.dimensions(), opened.dimensions());

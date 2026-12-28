@@ -10,6 +10,7 @@ use egui::{
 use super::Pass;
 use super::theme;
 use crate::state::{Edit, TextPlace};
+use crate::texts::{label, note};
 
 /// What happened to a field in this frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -304,6 +305,7 @@ pub fn color(
     value: [f32; 3],
     limits: [Option<f32>; 2],
 ) -> Vec<Change<[f32; 3]>> {
+    let language = pass.language;
     let (rect, swatch) = ui.allocate_exact_size(theme::field(theme::ROW), Sense::click());
     ui.painter()
         .rect_filled(rect, theme::RADIUS, preview(value));
@@ -313,7 +315,7 @@ pub fn color(
         theme::EDGE
     };
     outline(ui, rect, edge);
-    let swatch = swatch.on_hover_text(crate::pt::text::COLOR);
+    let swatch = swatch.on_hover_text(note::COLOR.get(language));
     pass.mark(ui, &format!("{name}/swatch"), &swatch);
 
     let mut changes = Vec::new();
@@ -338,6 +340,7 @@ fn pick_color(
     value: [f32; 3],
     limits: [Option<f32>; 2],
 ) -> Vec<Change<[f32; 3]>> {
+    let language = pass.language;
     let mut changes = Vec::new();
     let strength = value.into_iter().fold(0.0, f32::max);
     // Grays and black have no hue: it is where one left it.
@@ -372,7 +375,7 @@ fn pick_color(
     }
 
     ui.horizontal(|ui| {
-        ui.label(crate::pt::label::STRENGTH);
+        ui.label(label::STRENGTH.get(language));
         let number = Number {
             id: id.with("strength"),
             value: strength,

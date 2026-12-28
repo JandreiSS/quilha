@@ -15,11 +15,12 @@ use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
-use crate::jobs::{Jobs, panic_text};
+use crate::jobs::{Jobs, broken};
 use crate::paint::{EditorError, Workbench};
-use crate::pt;
+use crate::prefs::Store;
 use crate::recover::recover;
 use crate::state::{Edit, Editor};
+use crate::texts::{self, Message};
 
 /// Between two looks at the file of the scene.
 const POLL: Duration = Duration::from_secs(1);
@@ -38,7 +39,10 @@ struct Woken;
 /// Opens the window and edits until it is closed. With `active`, it takes the
 /// focus. On an error, what was not saved goes to a new file, which the error
 /// tells.
-pub fn open_window(editor: Editor, active: bool) -> Result<(), EditorError> {
+///
+/// `store` already started `editor`, and keeps what is chosen. After the end it
+/// has the language of the interface.
+pub fn open_window(editor: Editor, active: bool, store: &mut Store) -> Result<(), EditorError> {
     let event_loop = EventLoop::with_user_event().build();
     let event_loop = event_loop.map_err(EngineError::from)?;
     let mut runner = Runner {
@@ -46,6 +50,7 @@ pub fn open_window(editor: Editor, active: bool) -> Result<(), EditorError> {
         active,
         proxy: event_loop.create_proxy(),
         state: None,
+        store,
         error: None,
     };
     let result = event_loop.run_app(&mut runner);
@@ -56,13 +61,14 @@ pub fn open_window(editor: Editor, active: bool) -> Result<(), EditorError> {
     }
 }
 
-struct Runner {
+struct Runner<'a> {
     /// Until there is a window.
     editor: Option<Editor>,
     active: bool,
     proxy: EventLoopProxy<Woken>,
     /// Exists from the first `resumed` until the loop exits.
     state: Option<State>,
+    store: &'a mut Store,
     error: Option<EditorError>,
 }
 
@@ -85,13 +91,17 @@ struct State {
     pointer: Pos2,
 }
 
-impl Runner {
+impl Runner<'_> {
     fn open(&mut self, event_loop: &ActiveEventLoop) {
         let Some(editor) = self.editor.take() else {
             return;
         };
         match State::new(event_loop, editor, self.active, self.proxy.clone()) {
-            Ok(state) => self.state = Some(state),
+            Ok(mut state) => {
+                let panels = self.store.preferences().panels;
+                state.bench.set_panel_sizes(panels);
+                self.state = Some(state);
+            }
             Err(error) => self.fail(event_loop, error),
         }
     }
@@ -104,8 +114,14 @@ impl Runner {
             return;
         }
         if event == WindowEvent::RedrawRequested {
-            if let Err(error) = state.frame(event_loop) {
-                self.fail(event_loop, error);
+            match state.frame(event_loop) {
+                Err(error) => self.fail(event_loop, error),
+                // Not at every step of a drag.
+                Ok(()) if state.held.is_empty() => {
+                    let bench = &state.bench;
+                    self.store.follow(&bench.editor, bench.panel_sizes());
+                }
+                Ok(()) => {}
             }
             return;
         }
@@ -154,7 +170,10 @@ impl Runner {
 
     fn fail(&mut self, event_loop: &ActiveEventLoop, error: EditorError) {
         self.error = Some(match &mut self.state {
-            Some(state) => stopped(error.to_string(), &mut state.bench.editor),
+            Some(state) => {
+                let cause = Message::of(|language| error.text(language));
+                stopped(cause, &mut state.bench.editor)
+            }
             None => error,
         });
         event_loop.exit();
@@ -170,7 +189,7 @@ impl Runner {
     }
 
     fn after_panic(&mut self, panic: &(dyn Any + Send)) -> EditorError {
-        let cause = pt::broken(panic_text(panic));
+        let cause = broken(panic);
         let Some(mut state) = self.state.take() else {
             return EditorError::Scene(cause);
         };
@@ -182,8 +201,9 @@ impl Runner {
 }
 
 /// The end of the editor, after trying to keep what was not saved.
-fn stopped(cause: String, editor: &mut Editor) -> EditorError {
-    let kept = pt::recovered(recover(editor));
+fn stopped(cause: Message, editor: &mut Editor) -> EditorError {
+    let kept = recover(editor);
+    let kept = Message::of(|language| texts::recovered(language, kept.as_ref()));
     EditorError::Stopped { cause, kept }
 }
 
@@ -348,7 +368,7 @@ impl State {
     }
 }
 
-impl ApplicationHandler<Woken> for Runner {
+impl ApplicationHandler<Woken> for Runner<'_> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         self.guard(event_loop, |runner| runner.open(event_loop));
     }
@@ -449,7 +469,11 @@ fn release(held: &mut Vec<PointerButton>, pos: Pos2) -> impl Iterator<Item = Eve
 }
 
 fn title(editor: &Editor) -> String {
-    pt::window_title(editor.document().path(), editor.has_unsaved())
+    texts::window_title(
+        editor.language,
+        editor.document().path(),
+        editor.has_unsaved(),
+    )
 }
 
 #[cfg(test)]

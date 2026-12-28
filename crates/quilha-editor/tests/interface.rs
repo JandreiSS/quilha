@@ -84,9 +84,7 @@ fn parent(editor: &Harness, entity: &str) -> Option<String> {
 }
 
 fn told(editor: &Harness) -> String {
-    let texts = editor.editor().notices().iter();
-    let texts: Vec<&str> = texts.map(|notice| notice.text.as_str()).collect();
-    texts.join("\n")
+    editor.editor().told().join("\n")
 }
 
 /// How many times Ctrl+Z does something.
@@ -140,12 +138,28 @@ fn the_view_is_what_the_renderer_draws() {
         let pairs = a.iter().zip(b);
         pairs.map(|(a, b)| a.abs_diff(*b)).max().unwrap()
     };
-    let worst = far(seen.as_raw(), frame.as_raw());
-    assert!(worst <= 2, "the pictures differ by {worst}");
+    // A moving picture depends on how many frames there were, a little and only at
+    // the edges, so here it is the whole that has to be the same.
+    let pairs = seen.as_raw().iter().zip(frame.as_raw());
+    let sum: u64 = pairs.map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+    let mean = sum as f64 / seen.as_raw().len() as f64;
+    println!("the moving pictures differ by {mean} on average");
+    assert!(
+        mean < 0.1,
+        "the moving pictures differ by {mean} on average"
+    );
 
-    // And it reaches the screen without a change, away from what is over it.
+    // The still one is the same to the last bit.
     let screen = editor.image().unwrap();
     let seen = editor.scene_image().unwrap().unwrap();
+    target
+        .draw_with(&gpu, |view, size| {
+            renderer.render_still(&gpu, view, size, View::Scene(&drawn))
+        })
+        .unwrap();
+    assert!(seen == target.read_image(&gpu).unwrap());
+
+    // And it reaches the screen without a change, away from what is over it.
     let (left, top) = (view.rect.left() as u32, view.rect.top() as u32);
     for y in 60..120 {
         for x in 20..120 {

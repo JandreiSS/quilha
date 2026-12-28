@@ -3,11 +3,12 @@
 use egui::{Align, Color32, Layout, Margin, RichText, ScrollArea, Ui, vec2};
 
 use super::{Act, Pass, name_of, theme, toolbar, widgets};
-use crate::pt;
 use crate::state::{Edit, Level, Notice};
+use crate::texts::{label, note};
 
 /// Asks what to do with a file that someone else changed.
 pub fn conflict(ui: &mut Ui, pass: &mut Pass<'_>) {
+    let language = pass.language;
     if !pass.editor.conflict() {
         return;
     }
@@ -17,9 +18,9 @@ pub fn conflict(ui: &mut Ui, pass: &mut Pass<'_>) {
     egui::Panel::top("conflict").frame(frame).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             let text = if pass.editor.has_unsaved() {
-                pt::text::CONFLICT
+                note::CONFLICT.get(language)
             } else {
-                pt::text::CONFLICT_REDO
+                note::CONFLICT_REDO.get(language)
             };
             let text = RichText::new(text).color(theme::BRIGHT);
             ui.label(text);
@@ -27,9 +28,9 @@ pub fn conflict(ui: &mut Ui, pass: &mut Pass<'_>) {
             let mut choice = |ui: &mut Ui, name: &str, label: &str| {
                 toolbar::button(ui, pass, &format!("conflict/{name}"), label, true, label)
             };
-            let reload = choice(ui, "reload", pt::label::RELOAD_AND_LOSE);
-            let keep = choice(ui, "keep-mine", pt::label::KEEP_MINE);
-            let save_as = choice(ui, "save-as", pt::label::SAVE_AS);
+            let reload = choice(ui, "reload", label::RELOAD_AND_LOSE.get(language));
+            let keep = choice(ui, "keep-mine", label::KEEP_MINE.get(language));
+            let save_as = choice(ui, "save-as", label::SAVE_AS.get(language));
             if reload {
                 pass.edits.push(Edit::Reload { discard: true });
             }
@@ -44,11 +45,12 @@ pub fn conflict(ui: &mut Ui, pass: &mut Pass<'_>) {
 }
 
 pub fn show(ui: &mut Ui, pass: &mut Pass<'_>) {
+    let language = pass.language;
     // The newest is the one to read.
     let notices: Vec<Notice> = pass.editor.notices().iter().rev().cloned().collect();
     let models = pass.editor.model_problems();
     ui.horizontal(|ui| {
-        ui.label(theme::title(pt::label::NOTICES));
+        ui.label(theme::title(label::NOTICES.get(language)));
         let count = notices.len() + models.len();
         if count > 0 {
             ui.label(RichText::new(count.to_string()).color(theme::WEAK));
@@ -56,7 +58,7 @@ pub fn show(ui: &mut Ui, pass: &mut Pass<'_>) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             // Even when there is nothing to clear, so that the list stays put.
             let some = !notices.is_empty();
-            let tip = pt::label::CLEAR;
+            let tip = label::CLEAR.get(language);
             if toolbar::button(ui, pass, "notices/clear", tip, some, tip) {
                 let all = notices.iter().map(|notice| Edit::Dismiss(notice.id));
                 pass.edits.extend(all);
@@ -65,12 +67,12 @@ pub fn show(ui: &mut Ui, pass: &mut Pass<'_>) {
     });
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         if notices.is_empty() && models.is_empty() {
-            ui.weak(pt::text::NO_NOTICES);
+            ui.weak(note::NO_NOTICES.get(language));
         }
         for (index, text) in models.iter().enumerate() {
             card(ui, Level::Error, |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    let label = pt::label::TRY_AGAIN;
+                    let label = label::TRY_AGAIN.get(language);
                     let mark = format!("notices/model/{index}/retry");
                     if toolbar::button(ui, pass, &mark, label, true, label) {
                         pass.edits.push(Edit::RetryModels);
@@ -84,13 +86,17 @@ pub fn show(ui: &mut Ui, pass: &mut Pass<'_>) {
         for notice in &notices {
             card(ui, notice.level, |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    let close = widgets::cross(ui).on_hover_text(pt::label::CLOSE);
+                    let close = widgets::cross(ui).on_hover_text(label::CLOSE.get(language));
                     pass.mark(ui, &format!("notices/{}/close", notice.id), &close);
                     if close.clicked() {
                         pass.edits.push(Edit::Dismiss(notice.id));
                     }
                     ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                        ui.add(egui::Label::new(&notice.text).wrap().selectable(true));
+                        ui.add(
+                            egui::Label::new(notice.text.get(language))
+                                .wrap()
+                                .selectable(true),
+                        );
                         entity(ui, pass, notice);
                     });
                 });
@@ -101,13 +107,18 @@ pub fn show(ui: &mut Ui, pass: &mut Pass<'_>) {
 
 /// What a notice is about, to go there.
 fn entity(ui: &mut Ui, pass: &mut Pass<'_>, notice: &Notice) {
+    let language = pass.language;
     let Some(entity) = &notice.entity else {
         return;
     };
     if pass.editor.document().entity(entity).is_none() {
         return;
     }
-    let label = format!("{} {}", pt::label::SELECT, name_of(pass.editor, entity));
+    let label = format!(
+        "{} {}",
+        label::SELECT.get(language),
+        name_of(pass.editor, entity)
+    );
     let link = ui.link(label);
     pass.mark(ui, &format!("notices/{}/entity", notice.id), &link);
     if link.clicked() {

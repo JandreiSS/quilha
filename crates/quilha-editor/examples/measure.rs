@@ -104,8 +104,7 @@ fn main() -> Outcome<()> {
         has(ComponentKind::Body) && has(ComponentKind::Transform)
     });
     let Some(entity) = solid.or(records.first()).map(|record| record.id.clone()) else {
-        let notices = editor.editor().notices().iter();
-        let told: Vec<&str> = notices.map(|notice| notice.text.as_str()).collect();
+        let told = editor.editor().told();
         let scene = &options.scene;
         return Err(format!("{scene} has nothing to measure. {}", told.join("\n")).into());
     };

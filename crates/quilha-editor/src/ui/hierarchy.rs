@@ -6,12 +6,12 @@ use egui::{
     Align, Align2, Color32, FontId, Layout, Pos2, Rect, Response, RichText, ScrollArea, Sense,
     Shape, Stroke, StrokeKind, Ui, pos2, vec2,
 };
-use quilha_engine::scene::{Command, ComponentKind, EntityRecord};
+use quilha_engine::scene::{Command, ComponentData, ComponentKind, EntityRecord};
 
 use super::dialogs::Dialog;
 use super::{Act, Pass, salted, theme, toolbar, widgets};
-use crate::pt;
 use crate::state::{Edit, Editor, TextPlace};
+use crate::texts::{self, Language, fold, label, note};
 
 const INDENT: f32 = 16.0;
 
@@ -67,14 +67,15 @@ impl Hierarchy {
     }
 
     pub fn show(&mut self, ui: &mut Ui, pass: &mut Pass<'_>, dialog: &mut Option<Dialog>) {
+        let language = pass.language;
         ui.horizontal(|ui| {
-            ui.label(theme::title(pt::label::HIERARCHY));
+            ui.label(theme::title(label::HIERARCHY.get(language)));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                toolbar::act(ui, pass, "hierarchy/create", pt::label::CREATE, Act::Create);
+                toolbar::act(ui, pass, "hierarchy/create", label::CREATE, Act::Create);
             });
         });
         let search = widgets::field(&mut self.search, salted(&["hierarchy", "search"]))
-            .hint_text(pt::label::SEARCH)
+            .hint_text(label::SEARCH.get(language))
             .desired_width(f32::INFINITY);
         let search = ui.add(search);
         pass.mark(ui, "hierarchy/search", &search);
@@ -87,8 +88,8 @@ impl Hierarchy {
             .show_separator_line(false)
             .show(ui, |ui| {
                 let response = ui
-                    .checkbox(&mut self.keep_place, pt::label::KEEP_PLACE)
-                    .on_hover_text(pt::text::KEEP_PLACE_HELP);
+                    .checkbox(&mut self.keep_place, label::KEEP_PLACE.get(language))
+                    .on_hover_text(note::KEEP_PLACE_HELP.get(language));
                 pass.mark(ui, "hierarchy/keep-place", &response);
             });
 
@@ -103,14 +104,14 @@ impl Hierarchy {
 
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
-            let rows = self.rows(&records);
+            let rows = self.rows(&records, language);
             if rows.is_empty() {
                 let empty = records.is_empty();
                 ui.add_space(8.0);
                 ui.weak(if empty {
-                    pt::label::EMPTY_SCENE
+                    label::EMPTY_SCENE.get(language)
                 } else {
-                    pt::text::NOTHING_FOUND
+                    note::NOTHING_FOUND.get(language)
                 });
             }
             for row in &rows {
@@ -136,8 +137,8 @@ impl Hierarchy {
 
     /// The entities to list, each below its parent. With a search, only the ones
     /// found and what is above them.
-    fn rows<'a>(&self, records: &'a [EntityRecord]) -> Vec<Row<'a>> {
-        let search = self.search.trim().to_lowercase();
+    fn rows<'a>(&self, records: &'a [EntityRecord], language: Language) -> Vec<Row<'a>> {
+        let search = fold(self.search.trim());
         let mut children: HashMap<Option<&str>, Vec<&EntityRecord>> = HashMap::new();
         for record in records {
             let parent = record.parent.as_deref();
@@ -146,8 +147,9 @@ impl Hierarchy {
         let mut found = HashSet::new();
         // The document has parents before their children.
         for record in records.iter().rev() {
-            let matches = record.name.to_lowercase().contains(&search)
+            let matches = fold(&record.name).contains(&search)
                 || record.id.contains(&search)
+                || is_one(language, record, &search)
                 || found.contains(record.id.as_str());
             if matches {
                 found.insert(record.id.as_str());
@@ -185,6 +187,7 @@ impl Hierarchy {
         row: &Row<'_>,
         selected: bool,
     ) -> Response {
+        let language = pass.language;
         let Row { record, depth, .. } = *row;
         let id = record.id.as_str();
         let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 26.0));
@@ -244,7 +247,7 @@ impl Hierarchy {
             }
         }
 
-        let tag = tag(record);
+        let tag = tag(language, record);
         let small = FontId::proportional(13.0);
         let color = if selected { theme::TEXT } else { theme::WEAK };
         let tag = ui.painter().layout_no_wrap(tag.to_owned(), small, color);
@@ -321,6 +324,7 @@ impl Hierarchy {
     /// What is left below the rows: a click there selects nothing, and what is
     /// dropped there has no parent anymore.
     fn root(&mut self, ui: &mut Ui, pass: &mut Pass<'_>) {
+        let language = pass.language;
         let size = vec2(ui.available_width(), ui.available_height().max(40.0));
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         pass.mark(ui, "hierarchy/root", &response);
@@ -332,7 +336,7 @@ impl Hierarchy {
             ui.painter()
                 .rect_stroke(rect, theme::RADIUS, stroke, StrokeKind::Inside);
             let font = FontId::proportional(13.0);
-            let label = pt::label::TO_ROOT;
+            let label = label::TO_ROOT.get(language);
             ui.painter().text(
                 rect.center(),
                 Align2::CENTER_CENTER,
@@ -353,6 +357,7 @@ impl Hierarchy {
         dialog: &mut Option<Dialog>,
         record: &EntityRecord,
     ) {
+        let language = pass.language;
         ui.set_min_width(210.0);
         let id = &record.id;
         let mut item = |ui: &mut Ui, name: &str, label: &str, keys: &str, enabled: bool| {
@@ -362,35 +367,41 @@ impl Hierarchy {
             response.clicked()
         };
         let mut chosen = None;
-        if item(ui, "create", pt::label::CREATE_BELOW, "", true) {
+        if item(ui, "create", label::CREATE_BELOW.get(language), "", true) {
             *dialog = Some(Dialog::create(Some(id.clone())));
         }
-        if item(ui, "rename", pt::label::RENAME, "F2", true) {
+        if item(ui, "rename", label::RENAME.get(language), "F2", true) {
             self.rename = Some(Rename {
                 entity: id.clone(),
                 started: false,
             });
         }
-        if item(ui, "frame", pt::label::FRAME, "F", true) {
+        if item(ui, "frame", label::FRAME.get(language), "F", true) {
             chosen = Some(Act::Frame);
         }
-        if item(ui, "duplicate", pt::label::DUPLICATE, "Ctrl+D", true) {
+        if item(
+            ui,
+            "duplicate",
+            label::DUPLICATE.get(language),
+            "Ctrl+D",
+            true,
+        ) {
             chosen = Some(Act::Duplicate);
         }
         let to_root = item(
             ui,
             "to-root",
-            pt::label::TO_ROOT,
+            label::TO_ROOT.get(language),
             "",
             record.parent.is_some(),
         );
         ui.separator();
-        if item(ui, "open-all", pt::label::OPEN_ALL, "", true) {
+        if item(ui, "open-all", label::OPEN_ALL.get(language), "", true) {
             self.closed.clear();
         }
-        let close_all = item(ui, "close-all", pt::label::CLOSE_ALL, "", true);
+        let close_all = item(ui, "close-all", label::CLOSE_ALL.get(language), "", true);
         ui.separator();
-        if item(ui, "delete", pt::label::DELETE, "Delete", true) {
+        if item(ui, "delete", label::DELETE.get(language), "Delete", true) {
             chosen = Some(Act::Delete);
         }
         // The right click already selected it.
@@ -441,8 +452,17 @@ pub fn drag_label(ui: &Ui, text: &str) {
     painter.galley(rect.min + vec2(8.0, 4.0), galley, theme::BRIGHT);
 }
 
+/// Whether an entity has a component that is searched for.
+fn is_one(language: Language, record: &EntityRecord, search: &str) -> bool {
+    let mut kinds = record.components.iter().map(ComponentData::kind);
+    // Almost all of them have a place.
+    kinds.any(|kind| {
+        kind != ComponentKind::Transform && texts::finds_component(language, search, kind.name())
+    })
+}
+
 /// What an entity is, in the word that says the most about it.
-fn tag(record: &EntityRecord) -> &'static str {
+fn tag(language: Language, record: &EntityRecord) -> &'static str {
     const TELLING: [ComponentKind; 10] = [
         ComponentKind::Walker,
         ComponentKind::Camera,
@@ -464,7 +484,7 @@ fn tag(record: &EntityRecord) -> &'static str {
     known
         .copied()
         .or_else(|| other.into_iter().next())
-        .map_or("", ComponentKind::name)
+        .map_or("", |kind| texts::component(language, kind.name()))
 }
 
 /// Points down when open, and right when closed.
