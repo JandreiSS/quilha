@@ -216,7 +216,7 @@ mod tests {
     use quilha_render::{PassTiming, RenderError, View};
 
     use super::*;
-    use crate::Action;
+    use crate::{Action, rays};
 
     /// Counts its updates.
     #[derive(Default)]
@@ -283,7 +283,7 @@ mod tests {
             }
             Err(error) => panic!("{error}"),
         };
-        let traces = Gpu::headless().unwrap().no_ray_tracing().is_none();
+        let traces = rays::can_trace(Gpu::headless().unwrap().no_ray_tracing());
         let used = if traces {
             Lighting::Traced
         } else {

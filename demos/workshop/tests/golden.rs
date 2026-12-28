@@ -1,6 +1,10 @@
 //! Plays the recorded tour with the GPU, without a window, and compares a
 //! moment of it to a reference image. Same variables as `demos/basic`:
-//! `QUILHA_UPDATE_GOLDEN=1` and `QUILHA_REQUIRE_GPU=1`.
+//! `QUILHA_UPDATE_GOLDEN=1` and `QUILHA_REQUIRE_GPU=1`. `QUILHA_REQUIRE_RAYS=1` fails
+//! instead of skipping when the GPU does not trace rays.
+
+#[path = "../../../crates/quilha-render/tests/common/rays.rs"]
+mod rays;
 
 use std::path::{Path, PathBuf};
 
@@ -28,17 +32,13 @@ fn path(name: &str) -> PathBuf {
 
 /// Says why when this computer cannot trace rays.
 fn traces_rays() -> bool {
-    let reason = match Gpu::headless() {
-        Ok(gpu) => gpu.no_ray_tracing().map(str::to_owned),
+    match Gpu::headless() {
+        Ok(gpu) => rays::can_trace(gpu.no_ray_tracing()),
         Err(RenderError::NoAdapter { .. }) if !enabled("QUILHA_REQUIRE_GPU") => {
-            Some("no GPU available".to_owned())
+            rays::can_trace(Some("there is no GPU"))
         }
         Err(error) => panic!("{error}"),
-    };
-    if let Some(reason) = &reason {
-        eprintln!("SKIPPED: {reason}");
     }
-    reason.is_none()
 }
 
 /// The moment of the tour, or `None`, with a message, when this computer has no

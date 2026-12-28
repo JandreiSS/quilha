@@ -2256,8 +2256,7 @@ mod tests {
     /// The names must not depend on what the GPU can measure.
     #[test]
     fn shaders_that_trace_reload_and_survive_mistakes() {
-        let Some(gpu) = open_gpu().filter(|gpu| gpu.no_ray_tracing().is_none()) else {
-            eprintln!("SKIPPED: no GPU that traces rays");
+        let Some(gpu) = ray_tests::open_gpu() else {
             return;
         };
         let scene = Scene {

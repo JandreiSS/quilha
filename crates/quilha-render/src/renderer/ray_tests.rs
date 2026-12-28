@@ -1,6 +1,11 @@
 //! Rays from the camera against the prepass: both must find the same things.
 
+#[path = "../../tests/common/rays.rs"]
+mod rays;
+
 use glam::{EulerRot, Mat4, Quat, Vec3};
+
+use rays::can_trace;
 
 use super::*;
 use crate::offscreen::extent;
@@ -41,17 +46,16 @@ struct Studio {
 }
 
 /// A GPU, or `None`, with a message, if this computer has none that traces rays.
-fn open_gpu() -> Option<Gpu> {
+pub(super) fn open_gpu() -> Option<Gpu> {
     let required = std::env::var("QUILHA_REQUIRE_GPU").is_ok_and(|value| value == "1");
     let gpu = match Gpu::headless() {
         Err(RenderError::NoAdapter { .. }) if !required => {
-            eprintln!("SKIPPED: no GPU available");
+            can_trace(Some("there is no GPU"));
             return None;
         }
         opened => opened.unwrap(),
     };
-    if let Some(reason) = gpu.no_ray_tracing() {
-        eprintln!("SKIPPED: {reason}");
+    if !can_trace(gpu.no_ray_tracing()) {
         return None;
     }
     Some(gpu)

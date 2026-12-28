@@ -433,7 +433,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::animation::Playing;
     use crate::animation::tests::Folder;
-    use crate::{Action, Play, Sound, SoundData, simulate};
+    use crate::{Action, Play, Sound, SoundData, rays, simulate};
 
     pub(crate) const FLOOR: &str = r#"(id: "floor", components: [
         Transform(position: (0.0, -0.5, 0.0), scale: (40.0, 1.0, 40.0)), BoxCollider(),
@@ -788,7 +788,7 @@ pub(crate) mod tests {
         app.load(&gpu, &mut renderer).unwrap();
         assert_eq!(app.lighting(), Some(Lighting::Traced));
         simulate(&mut app, [Input::default()]);
-        let can = gpu.no_ray_tracing().is_none();
+        let can = rays::can_trace(gpu.no_ray_tracing());
         assert_eq!(app.game().0, Some((Lighting::Traced, can)));
         simulate(&mut app, [Input::default().with_pressed(Action::Jump)]);
         assert_eq!(app.lighting(), Some(Lighting::Baked));

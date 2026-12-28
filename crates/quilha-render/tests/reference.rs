@@ -2,11 +2,16 @@
 
 #![allow(clippy::unwrap_used, reason = "helpers of tests may panic too")]
 
+#[path = "common/rays.rs"]
+mod rays;
+
 use glam::{Mat4, Vec3};
 use quilha_render::{
     Camera, Effects, Gpu, Material, Object, OffscreenTarget, RenderError, Renderer, RgbaImage,
     Scene, Shape, Sky, Sun, View,
 };
+
+use rays::can_trace;
 
 const SIZE: u32 = 96;
 
@@ -21,13 +26,12 @@ impl Studio {
         let required = std::env::var("QUILHA_REQUIRE_GPU").is_ok_and(|value| value == "1");
         let gpu = match Gpu::headless() {
             Err(RenderError::NoAdapter { .. }) if !required => {
-                eprintln!("SKIPPED: no GPU available");
+                can_trace(Some("there is no GPU"));
                 return None;
             }
             opened => opened.unwrap(),
         };
-        if let Some(reason) = gpu.no_ray_tracing() {
-            eprintln!("SKIPPED: {reason}");
+        if !can_trace(gpu.no_ray_tracing()) {
             return None;
         }
         Some(Self {

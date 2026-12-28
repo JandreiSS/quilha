@@ -3,6 +3,9 @@
 
 #![allow(clippy::unwrap_used, reason = "helpers of tests may panic too")]
 
+#[path = "../../quilha-render/tests/common/rays.rs"]
+mod rays;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -762,7 +765,7 @@ fn the_light_is_chosen_in_the_view_menu_and_the_editor_stops_again() {
     let Some(mut editor) = folder.open(TWO) else {
         return;
     };
-    let can_trace = editor.gpu().no_ray_tracing().is_none();
+    let can_trace = rays::can_trace(editor.gpu().no_ray_tracing());
     for language in Language::ALL {
         editor.editor_mut().language = language;
         editor.settle().unwrap();

@@ -16,6 +16,9 @@ mod model;
 mod physics;
 mod profile;
 mod project;
+#[cfg(test)]
+#[path = "../../quilha-render/tests/common/rays.rs"]
+mod rays;
 pub mod scene;
 mod script;
 mod window;

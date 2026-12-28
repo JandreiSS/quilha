@@ -98,7 +98,7 @@ mod tests {
     use quilha_render::View;
 
     use super::*;
-    use crate::Action;
+    use crate::{Action, rays};
 
     #[derive(Default)]
     struct Steps(Vec<(bool, f32)>);
@@ -200,7 +200,7 @@ mod tests {
             Err(error) => panic!("{error}"),
         }
         // Without rays, a reference would be a lie.
-        let can_trace = Gpu::headless().unwrap().no_ray_tracing().is_none();
+        let can_trace = rays::can_trace(Gpu::headless().unwrap().no_ray_tracing());
         match take(CaptureLight::Reference { samples: 1 }) {
             Ok(_) => assert!(can_trace),
             Err(EngineError::Render(RenderError::NoRayTracing(_))) => assert!(!can_trace),
