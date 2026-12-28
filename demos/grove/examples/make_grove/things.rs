@@ -840,6 +840,9 @@ pub fn rune_light() -> Canvas {
 }
 
 const RING: Vec2 = vec2(0.0, -0.1);
+/// Of the light of an awake ring: out to where the stones are sure to be, past
+/// their outer corners at the joints, so that no crack shows between them.
+const LIT: f32 = 1.3;
 
 /// The ring of stones at the end, asleep and awake. The ground is at -1.9.
 pub fn portal(frame: usize, _: usize) -> Canvas {
@@ -848,9 +851,12 @@ pub fn portal(frame: usize, _: usize) -> Canvas {
     let awake = frame == 1;
     let behind = canvas.shape(|p| (p.distance(RING) - 1.41).abs() - 0.19);
     canvas.fill(&behind, |_| (hex(0x1a1a30), 1.0));
-    let dark = canvas.shape(|p| p.distance(RING) - 1.24);
-    canvas.fill(&dark, |p| {
-        let d = p.distance(RING) / 1.24;
+    // Asleep, the dark inside is behind the stones; awake, the light covers
+    // their inner faces.
+    let radius = if awake { LIT } else { 1.24 };
+    let inside = canvas.shape(|p| p.distance(RING) - radius);
+    let inner_light = |p: Vec2| {
+        let d = p.distance(RING) / radius;
         let (inner, outer) = if awake {
             (0xbff5e4, 0x2f8f94)
         } else {
@@ -861,7 +867,10 @@ pub fn portal(frame: usize, _: usize) -> Canvas {
             mix(hex(inner), hex(outer), d * d + swirl),
             if awake { 1.0 } else { 0.8 },
         )
-    });
+    };
+    if !awake {
+        canvas.fill(&inside, inner_light);
+    }
     let count = 15;
     for i in 0..count {
         let angle = FRAC_PI_2 + (i as f32 + 0.5) * TAU / count as f32;
@@ -889,7 +898,7 @@ pub fn portal(frame: usize, _: usize) -> Canvas {
     if awake {
         // The stones take the light of the inside.
         canvas.tint(|p| {
-            let away = p.distance(RING) - 1.2;
+            let away = p.distance(RING) - LIT;
             (
                 hex(0x8ff0dc),
                 if away > 0.0 {
@@ -899,6 +908,7 @@ pub fn portal(frame: usize, _: usize) -> Canvas {
                 },
             )
         });
+        canvas.fill(&inside, inner_light);
     }
     // The steps hide the bottom of the ring.
     for (y, wide, high) in [(-1.82, 3.3, 0.3), (-1.6, 2.5, 0.22)] {
