@@ -209,11 +209,13 @@ impl State {
         let window = event_loop.create_window(attributes);
         let window = Arc::new(window.map_err(EngineError::from)?);
         let physical = window.inner_size();
-        let (gpu, surface) = Gpu::for_window(
+        let (gpu, mut surface) = Gpu::for_window(
             event_loop.owned_display_handle(),
             Arc::clone(&window),
             (physical.width, physical.height),
         )?;
+        // What is dragged is right under the mouse, where a delay is seen.
+        surface.set_latency(&gpu, 1);
         let bench = Workbench::new(&gpu, surface.format(), editor);
         let mut egui = egui_winit::State::new(
             bench.context().clone(),
