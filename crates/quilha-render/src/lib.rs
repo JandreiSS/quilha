@@ -20,6 +20,7 @@ mod offscreen;
 mod overlay;
 mod pipelines;
 mod profiler;
+mod rays;
 mod reflections;
 mod renderer;
 mod scene;

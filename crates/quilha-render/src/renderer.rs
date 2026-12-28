@@ -1,4 +1,6 @@
 mod bake;
+#[cfg(test)]
+mod ray_tests;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -23,6 +25,8 @@ use crate::pipelines::{
     Pipelines, SAMPLES,
 };
 use crate::profiler::Profiler;
+use crate::rays::pipelines::RayPipelines;
+use crate::rays::{Rays, World};
 use crate::reflections;
 use crate::screen::Screen;
 use crate::shaders::{ShaderSources, ShaderWatch};
@@ -107,6 +111,14 @@ pub struct Renderer {
     /// The one asked for. [`Renderer::traces`] tells whether it is possible.
     lighting: Lighting,
     no_rays_reported: bool,
+    /// Only while the light is traced.
+    rays: Option<Rays>,
+    /// Made the first time that the light is traced, and kept.
+    ray_pipelines: Option<RayPipelines>,
+    /// The shaders that trace do not work in this GPU.
+    rays_failed: bool,
+    /// Whether the current frame traces rays.
+    is_traced: bool,
 }
 
 /// Place of a picture among the ones that make a still one. A frame of a window
@@ -121,13 +133,18 @@ struct Order {
 const SHADOW_VIEW_STRIDE: usize = 256;
 
 /// The first two are positions in the renderer's lists.
-struct Draw {
-    mesh: usize,
-    material: usize,
-    faces: Faces,
-    transform: Mat4,
+pub(crate) struct Draw {
+    pub mesh: usize,
+    pub material: usize,
+    pub faces: Faces,
+    /// Its material has holes.
+    pub has_holes: bool,
+    pub transform: Mat4,
     /// Before the transform, but already in its pose.
-    bounds: Aabb,
+    pub bounds: Aabb,
+    /// For a mesh in a pose: its first influence, and the first joint in this
+    /// frame and in the last.
+    pub bent: Option<[usize; 3]>,
     in_view: bool,
 }
 
@@ -232,6 +249,7 @@ impl Renderer {
                 ..Default::default()
             },
             [WHITE, WHITE, FLAT_NORMAL, WHITE].map(|index| &textures[index]),
+            [None; 4],
         );
 
         let mut renderer = Self {
@@ -271,6 +289,10 @@ impl Renderer {
             excess_shadows_reported: false,
             lighting: Lighting::default(),
             no_rays_reported: false,
+            rays: None,
+            ray_pipelines: None,
+            rays_failed: false,
+            is_traced: false,
         };
         if let Some(watch) = &renderer.shader_watch {
             tracing::info!("watching the shaders in {}", watch.folder().display());
@@ -343,13 +365,16 @@ impl Renderer {
     ) -> Result<MaterialHandle, RenderError> {
         data.validate()?;
         let mut textures = [WHITE, WHITE, FLAT_NORMAL, WHITE].map(|index| &self.textures[index]);
-        for (texture, (slot, handle, needed)) in textures.iter_mut().zip(data.slots()) {
+        let mut positions = [None; 4];
+        let slots = textures.iter_mut().zip(&mut positions).zip(data.slots());
+        for ((texture, position), (slot, handle, needed)) in slots {
             let Some(handle) = handle else { continue };
             let index = self
                 .id
                 .index(handle.0)
                 .ok_or(RenderError::ForeignTexture(slot))?;
             *texture = &self.textures[index];
+            *position = Some(index);
             let found = texture.color_space;
             if found != needed {
                 return Err(RenderError::WrongColorSpace {
@@ -360,7 +385,7 @@ impl Renderer {
             }
         }
         let material =
-            gpu.checked(|| Material::new(gpu, &self.layouts.material, &data, textures))?;
+            gpu.checked(|| Material::new(gpu, &self.layouts.material, &data, textures, positions))?;
         self.materials.push(material);
         Ok(MaterialHandle(self.id.handle(self.materials.len() - 1)))
     }
@@ -390,12 +415,61 @@ impl Renderer {
 
     /// Whether the next picture traces rays.
     fn traces(&mut self, gpu: &Gpu) -> bool {
-        if self.lighting != Lighting::Traced {
+        if self.lighting != Lighting::Traced || self.rays_failed {
             return false;
         }
         let Some(reason) = gpu.no_ray_tracing() else {
             return true;
         };
+        self.report_no_rays(reason);
+        false
+    }
+
+    /// Sends the scene to where rays look for it. Returns whether it worked.
+    fn prepare_rays(&mut self, gpu: &Gpu) -> bool {
+        if self.ray_pipelines.is_none() {
+            match self.make_ray_pipelines(gpu) {
+                Ok(pipelines) => self.ray_pipelines = Some(pipelines),
+                Err(error) => {
+                    self.rays_failed = true;
+                    self.report_no_rays(&error);
+                    return false;
+                }
+            }
+        }
+        let Some(pipelines) = &self.ray_pipelines else {
+            return false;
+        };
+        let world = World {
+            meshes: &self.meshes,
+            textures: &self.textures,
+            materials: &self.materials,
+            draws: &self.draws,
+            influences: &self.influence_buffer,
+            joints: &self.instances.joints,
+        };
+        let rays = self.rays.get_or_insert_with(|| Rays::new(gpu));
+        let sent = rays.prepare(gpu, pipelines, world);
+        sent.inspect_err(|error| self.report_no_rays(error)).is_ok()
+    }
+
+    /// From the shaders in use or, if those of the folder have a mistake that only
+    /// shows here, from the embedded ones.
+    fn make_ray_pipelines(&self, gpu: &Gpu) -> Result<RayPipelines, String> {
+        let make = |sources: &ShaderSources| {
+            gpu.checked(|| RayPipelines::new(&gpu.device, sources))
+                .map_err(|error| format!("{error}\n{}", sources.line_guide()))
+        };
+        make(self.pipelines.sources()).or_else(|error| {
+            if self.shader_watch.is_none() {
+                return Err(error);
+            }
+            tracing::error!("using the embedded shaders to trace rays: {error}");
+            make(&ShaderSources::EMBEDDED)
+        })
+    }
+
+    fn report_no_rays(&mut self, reason: &str) {
         if !self.no_rays_reported {
             self.no_rays_reported = true;
             tracing::warn!(
@@ -403,7 +477,6 @@ impl Renderer {
                  picture are used instead"
             );
         }
-        false
     }
 
     /// Rebuilds the pipelines if the shader folder changed. Any problem leaves
@@ -420,13 +493,17 @@ impl Renderer {
                 let pipelines = Pipelines::new(&gpu.device, self.format, &self.layouts, &sources);
                 // Only to find mistakes now, and not when a bake starts.
                 BakePipelines::new(&gpu.device, &self.layouts, &pipelines);
-                pipelines
+                // The rest only if in use, as this GPU may not take it.
+                let rays = self.ray_pipelines.as_ref();
+                let rays = rays.map(|_| RayPipelines::new(&gpu.device, &sources));
+                (pipelines, rays)
             })
             .map_err(|error| format!("{error}\n{}", sources.line_guide()))
         });
         match built {
-            Ok(pipelines) => {
+            Ok((pipelines, rays)) => {
                 self.pipelines = pipelines;
+                self.ray_pipelines = rays;
                 self.environment.forget();
                 tracing::info!("shaders loaded from {}", watch.folder().display());
             }
@@ -518,7 +595,8 @@ impl Renderer {
         mut profiler: Option<&mut Profiler>,
     ) -> Result<(), RenderError> {
         self.reload_shaders(gpu);
-        let _traces = self.traces(gpu);
+        let traces = self.traces(gpu);
+        self.is_traced = false;
         let prepared = match view {
             View::Triangle => {
                 self.temporal.cut();
@@ -528,9 +606,14 @@ impl Renderer {
                 let viewpoint = Viewpoint::new(&scene.camera, size);
                 self.temporal.begin(&gpu.device, &viewpoint, is_still);
                 self.overlay.prepare(gpu, &scene.overlay, size);
-                Some((self.upload(gpu, scene, &viewpoint), viewpoint))
+                let globals = self.upload(gpu, scene, &viewpoint);
+                self.is_traced = traces && self.prepare_rays(gpu);
+                Some((globals, viewpoint))
             }
         };
+        if !traces {
+            self.rays = None;
+        }
         let (warm_up, samples) = match view {
             View::Scene(scene) if is_still && scene.effects.reflections => (WARM_UP, STILL_SAMPLES),
             View::Scene(_) if is_still => (0, STILL_SAMPLES),
@@ -586,6 +669,7 @@ impl Renderer {
     /// [`OffscreenTarget::frame`](crate::OffscreenTarget::frame), already do.
     pub fn discard_frame(&mut self) {
         self.pool = TexturePool::default();
+        self.rays = None;
         self.environment.forget();
         self.shadow_maps.forget();
         self.temporal.forget();
@@ -638,6 +722,11 @@ impl Renderer {
                 } else {
                     Vec::new()
                 };
+                if order.is_first
+                    && let Some((rays, pipelines)) = self.traced()
+                {
+                    rays.build(&mut graph, pipelines);
+                }
                 let in_view = |draw: &Draw| draw.in_view;
                 let [depth, normals, motion, hdr] = [
                     ("depth", DEPTH_FORMAT),
@@ -760,6 +849,12 @@ impl Renderer {
         graph
     }
 
+    /// What traces the rays of the current frame, if it does.
+    fn traced(&self) -> Option<(&Rays, &RayPipelines)> {
+        let rays = self.rays.as_ref().filter(|_| self.is_traced);
+        rays.zip(self.ray_pipelines.as_ref())
+    }
+
     /// Adds the passes that find what the sky and the lights give, before any
     /// surface receives it, and returns what they write.
     fn light_passes<'f>(&'f self, graph: &mut Graph<'f>, sky: &Sky) -> Vec<TextureId> {
@@ -871,8 +966,10 @@ impl Renderer {
                     mirrored: is_mirrored(object.transform),
                     double_sided: false,
                 },
+                has_holes: false,
                 transform: object.transform,
                 bounds: self.meshes[mesh].bounds,
+                bent: None,
                 in_view: false,
             });
             let previous = self
@@ -888,6 +985,7 @@ impl Renderer {
             let mut instance = Instance::from_mesh(mesh.transform, previous);
             if let Some((bounds, first)) = self.bend(scene, mesh, draw.mesh, &joints) {
                 draw.bounds = bounds;
+                draw.bent = Some(first);
                 instance = instance.bent(first);
             }
             self.draws.push(draw);
@@ -1065,8 +1163,10 @@ impl Renderer {
                 mirrored: is_mirrored(instance.transform),
                 double_sided: self.materials[material].double_sided,
             },
+            has_holes: self.materials[material].has_holes,
             transform: instance.transform,
             bounds: self.meshes[mesh].bounds,
+            bent: None,
             in_view: false,
         })
     }
@@ -1108,7 +1208,7 @@ impl Renderer {
             }
             let mesh = &self.meshes[draw.mesh];
             let material = &self.materials[draw.material];
-            pass.set_pipeline(if material.has_holes {
+            pass.set_pipeline(if draw.has_holes {
                 &self.pipelines.shadow_cutout
             } else {
                 &self.pipelines.shadow
@@ -1354,6 +1454,9 @@ mod tests {
                 ("tonemap.wgsl", TONEMAP),
                 ("overlay.wgsl", OVERLAY),
                 ("triangle.wgsl", include_str!("shaders/triangle.wgsl")),
+                ("rays_enable.wgsl", include_str!("shaders/rays_enable.wgsl")),
+                ("rays.wgsl", include_str!("shaders/rays.wgsl")),
+                ("bend.wgsl", include_str!("shaders/bend.wgsl")),
             ] {
                 folder.write(name, contents);
             }

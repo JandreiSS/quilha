@@ -34,6 +34,9 @@ pub(crate) struct ShaderSources {
     tonemap: Cow<'static, str>,
     overlay: Cow<'static, str>,
     triangle: Cow<'static, str>,
+    rays_enable: Cow<'static, str>,
+    rays: Cow<'static, str>,
+    bend: Cow<'static, str>,
 }
 
 impl ShaderSources {
@@ -61,6 +64,9 @@ impl ShaderSources {
         tonemap: Cow::Borrowed(include_str!("shaders/tonemap.wgsl")),
         overlay: Cow::Borrowed(include_str!("shaders/overlay.wgsl")),
         triangle: Cow::Borrowed(include_str!("shaders/triangle.wgsl")),
+        rays_enable: Cow::Borrowed(include_str!("shaders/rays_enable.wgsl")),
+        rays: Cow::Borrowed(include_str!("shaders/rays.wgsl")),
+        bend: Cow::Borrowed(include_str!("shaders/bend.wgsl")),
     };
 
     fn read(folder: &Path) -> Result<Self, String> {
@@ -96,6 +102,9 @@ impl ShaderSources {
             tonemap: file("tonemap.wgsl")?,
             overlay: file("overlay.wgsl")?,
             triangle: file("triangle.wgsl")?,
+            rays_enable: file("rays_enable.wgsl")?,
+            rays: file("rays.wgsl")?,
+            bend: file("bend.wgsl")?,
         })
     }
 
@@ -256,6 +265,26 @@ impl ShaderSources {
         }
     }
 
+    /// Poses of skinned meshes, for the rays.
+    pub fn bend(&self) -> ShaderModule<'_> {
+        ShaderModule {
+            label: "bend",
+            files: vec![("common.wgsl", &self.common), ("bend.wgsl", &self.bend)],
+        }
+    }
+
+    /// What finds things with rays, for the shaders that trace them.
+    pub fn rays(&self) -> ShaderModule<'_> {
+        ShaderModule {
+            label: "rays",
+            files: vec![
+                ("rays_enable.wgsl", &self.rays_enable),
+                ("common.wgsl", &self.common),
+                ("rays.wgsl", &self.rays),
+            ],
+        }
+    }
+
     /// Helps to find the line of an error, which counts from the start of the
     /// joined text.
     pub fn line_guide(&self) -> String {
@@ -273,6 +302,8 @@ impl ShaderSources {
             self.triangle(),
             self.capture(),
             self.probes(),
+            self.bend(),
+            self.rays(),
         ]
         .map(|module| module.line_guide())
         .join("\n")
@@ -294,7 +325,7 @@ impl ShaderModule<'_> {
         })
     }
 
-    fn text(&self) -> String {
+    pub fn text(&self) -> String {
         let files: Vec<_> = self.files.iter().map(|(_, text)| *text).collect();
         files.join("\n")
     }

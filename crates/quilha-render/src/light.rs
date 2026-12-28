@@ -67,7 +67,8 @@ impl LightVolume {
     /// No scene should need more meters between probes.
     pub const MAX_SPACING: f32 = 10.0;
 
-    fn grid(&self) -> Result<Grid, String> {
+    /// Checks everything and tells where to put the probes.
+    pub(crate) fn grid(&self) -> Result<Grid, String> {
         check_bake_box("the light volume", self.transform)?;
         if !(self.spacing.is_finite() && self.spacing > 0.0) {
             return Err(format!(

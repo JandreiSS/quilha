@@ -79,10 +79,11 @@ impl MaterialData {
     }
 }
 
-/// Matches `Material` in `material.wgsl`.
+/// Matches `Material` in `material.wgsl`, and the start of `RayMaterial` in
+/// `rays.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct MaterialUniform {
+pub(crate) struct MaterialUniform {
     base_color: Vec4,
     emissive: Vec3,
     metallic: f32,
@@ -94,18 +95,24 @@ struct MaterialUniform {
 
 pub(crate) struct Material {
     pub bind_group: wgpu::BindGroup,
+    pub values: MaterialUniform,
+    /// Positions in the list of the renderer, in the order of
+    /// [`MaterialData::slots`].
+    pub textures: [Option<usize>; 4],
     pub double_sided: bool,
     /// Some parts are not drawn.
     pub has_holes: bool,
 }
 
 impl Material {
-    /// `textures` follow the order of [`MaterialData::slots`].
+    /// `textures` follow the order of [`MaterialData::slots`], as well as the
+    /// `positions` of those that the material asks for.
     pub fn new(
         gpu: &Gpu,
         layout: &wgpu::BindGroupLayout,
         data: &MaterialData,
         textures: [&Texture; 4],
+        positions: [Option<usize>; 4],
     ) -> Self {
         let uniform = MaterialUniform {
             base_color: data.base_color,
@@ -146,6 +153,8 @@ impl Material {
                 layout,
                 entries: &entries,
             }),
+            values: uniform,
+            textures: positions,
             double_sided: data.double_sided,
             has_holes: data.alpha_cutoff.is_some(),
         }

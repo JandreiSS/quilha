@@ -2,7 +2,8 @@
 //!
 //! Passes run in the order they are declared. From what each one writes and
 //! reads, the graph works out what to clear, what to keep and how each texture
-//! is used, so adding a pass never means revisiting the others.
+//! is used, so adding a pass never means revisiting the others. Work of other
+//! kinds takes its place among them.
 
 use std::fmt;
 use std::time::Instant;
@@ -122,6 +123,23 @@ impl Views {
 }
 
 type Draw<'f> = Box<dyn FnOnce(&mut wgpu::RenderPass<'_>, &Views) + 'f>;
+type Record<'f> = Box<dyn FnOnce(&mut wgpu::CommandEncoder) + 'f>;
+
+/// What runs in one place of the order.
+enum Step<'f> {
+    Pass(PassSpec, Draw<'f>),
+    Work(&'static str, Record<'f>),
+}
+
+impl Step<'_> {
+    /// `None` for work, which has nothing to do with the textures of the graph.
+    fn spec(&self) -> Option<&PassSpec> {
+        match self {
+            Self::Pass(spec, _) => Some(spec),
+            Self::Work(..) => None,
+        }
+    }
+}
 
 enum Texture<'f> {
     Temporary(TextureSpec),
@@ -136,7 +154,7 @@ enum Texture<'f> {
 #[derive(Default)]
 pub(crate) struct Graph<'f> {
     textures: Vec<Texture<'f>>,
-    passes: Vec<(PassSpec, Draw<'f>)>,
+    steps: Vec<Step<'f>>,
 }
 
 impl<'f> Graph<'f> {
@@ -173,7 +191,23 @@ impl<'f> Graph<'f> {
         spec: PassSpec,
         draw: impl FnOnce(&mut wgpu::RenderPass<'_>, &Views) + 'f,
     ) {
-        self.passes.push((spec, Box::new(draw)));
+        self.steps.push(Step::Pass(spec, Box::new(draw)));
+    }
+
+    /// Work that is not a render pass, in its place among them. The graph knows
+    /// nothing about what it reads and writes.
+    pub fn work(
+        &mut self,
+        label: &'static str,
+        record: impl FnOnce(&mut wgpu::CommandEncoder) + 'f,
+    ) {
+        self.steps.push(Step::Work(label, Box::new(record)));
+    }
+
+    /// The passes, with their places among the steps.
+    fn passes(&self) -> impl DoubleEndedIterator<Item = (usize, &PassSpec)> {
+        let steps = self.steps.iter().enumerate();
+        steps.filter_map(|(index, step)| Some((index, step.spec()?)))
     }
 
     fn label(&self, id: TextureId) -> &'static str {
@@ -183,7 +217,8 @@ impl<'f> Graph<'f> {
         }
     }
 
-    /// Decides the operations of each pass, without touching the GPU.
+    /// Decides the operations of each pass, without touching the GPU. Work has
+    /// none.
     pub fn plan(&self) -> Result<Vec<PassOps>, GraphError> {
         let is_filled = |texture: &_| {
             matches!(
@@ -195,15 +230,21 @@ impl<'f> Graph<'f> {
             )
         };
         let mut written: Vec<_> = self.textures.iter().map(is_filled).collect();
-        let mut plan = Vec::with_capacity(self.passes.len());
-        for (index, (pass, _)) in self.passes.iter().enumerate() {
+        let mut plan = Vec::new();
+        for (index, pass) in self.passes() {
             for &read in &pass.reads {
-                let (pass, texture) = (pass.label, self.label(read));
-                if self.writes(index).any(|id| id == read) {
-                    return Err(GraphError::ReadWhileWritten { pass, texture });
+                let (label, texture) = (pass.label, self.label(read));
+                if writes(pass).any(|id| id == read) {
+                    return Err(GraphError::ReadWhileWritten {
+                        pass: label,
+                        texture,
+                    });
                 }
                 if !written[read.0] {
-                    return Err(GraphError::ReadBeforeWrite { pass, texture });
+                    return Err(GraphError::ReadBeforeWrite {
+                        pass: label,
+                        texture,
+                    });
                 }
             }
             let ops = |id: TextureId| Ops {
@@ -214,31 +255,24 @@ impl<'f> Graph<'f> {
                 colors: pass.colors.iter().map(|color| ops(color.target)).collect(),
                 depth: pass.depth.map(ops),
             });
-            for id in self.writes(index) {
+            for id in writes(pass) {
                 written[id.0] = true;
             }
         }
         Ok(plan)
     }
 
-    fn writes(&self, pass: usize) -> impl Iterator<Item = TextureId> {
-        let (pass, _) = &self.passes[pass];
-        pass.colors
-            .iter()
-            .flat_map(|color| [Some(color.target), color.resolve])
-            .chain([pass.depth])
-            .flatten()
-    }
-
-    fn is_needed_after(&self, pass: usize, id: TextureId) -> bool {
+    fn is_needed_after(&self, step: usize, id: TextureId) -> bool {
         matches!(self.textures[id.0], Texture::Imported { .. })
-            || (pass + 1..self.passes.len()).any(|later| {
-                self.passes[later].0.reads.contains(&id) || self.writes(later).any(|w| w == id)
-            })
+            || self
+                .passes()
+                .rev()
+                .take_while(|&(later, _)| later > step)
+                .any(|(_, pass)| pass.reads.contains(&id) || writes(pass).any(|w| w == id))
     }
 
     fn usage(&self, id: TextureId) -> wgpu::TextureUsages {
-        let read = self.passes.iter().any(|(pass, _)| pass.reads.contains(&id));
+        let read = self.passes().any(|(_, pass)| pass.reads.contains(&id));
         if read {
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
         } else {
@@ -246,7 +280,7 @@ impl<'f> Graph<'f> {
         }
     }
 
-    /// Records every pass in `encoder`, measuring them if there is a `profiler`.
+    /// Records every step in `encoder`, measuring them if there is a `profiler`.
     pub fn execute(
         self,
         gpu: &Gpu,
@@ -254,7 +288,7 @@ impl<'f> Graph<'f> {
         mut profiler: Option<&mut Profiler>,
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<(), GraphError> {
-        let plan = self.plan()?;
+        let mut plan = self.plan()?.into_iter();
         let views = self
             .textures
             .iter()
@@ -269,10 +303,24 @@ impl<'f> Graph<'f> {
         pool.end_frame();
 
         if let Some(profiler) = &mut profiler {
-            profiler.begin(&gpu.device, self.passes.len());
+            profiler.begin(&gpu.device, self.steps.len());
         }
-        for ((pass, draw), ops) in self.passes.into_iter().zip(plan) {
+        for step in self.steps {
             let start = profiler.as_ref().map(|_| Instant::now());
+            let (pass, draw) = match step {
+                Step::Pass(pass, draw) => (pass, draw),
+                Step::Work(label, record) => {
+                    if let Some(profiler) = &profiler {
+                        profiler.start_work(encoder);
+                    }
+                    record(encoder);
+                    if let Some((profiler, start)) = profiler.as_mut().zip(start) {
+                        profiler.end_work(encoder, label, start);
+                    }
+                    continue;
+                }
+            };
+            let Some(ops) = plan.next() else { continue };
             let colors: Vec<_> = pass
                 .colors
                 .iter()
@@ -311,6 +359,14 @@ impl<'f> Graph<'f> {
         }
         Ok(())
     }
+}
+
+fn writes(pass: &PassSpec) -> impl Iterator<Item = TextureId> {
+    pass.colors
+        .iter()
+        .flat_map(|color| [Some(color.target), color.resolve])
+        .chain([pass.depth])
+        .flatten()
 }
 
 /// Keeps temporary textures from one frame to the next, and only those: what a
@@ -438,6 +494,7 @@ mod tests {
             Some(depth),
             &[],
         );
+        graph.work("between", |_| {});
         pass(&mut graph, "second", &[(color, Some(resolved))], None, &[]);
         pass(&mut graph, "last", &[(last, None)], None, &[resolved]);
         let plan: Vec<_> = graph

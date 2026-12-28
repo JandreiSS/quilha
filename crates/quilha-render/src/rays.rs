@@ -1,0 +1,174 @@
+//! What [`Lighting::Traced`](crate::Lighting::Traced) needs besides the rest of the
+//! renderer. It only exists while in use.
+
+pub(crate) mod geometry;
+pub(crate) mod materials;
+pub(crate) mod pipelines;
+
+use bytemuck::{Pod, Zeroable};
+
+use crate::Gpu;
+use crate::graph::Graph;
+use crate::material::Material;
+use crate::mesh::Mesh;
+use crate::renderer::Draw;
+use crate::texture::Texture;
+use geometry::Geometry;
+use pipelines::RayPipelines;
+
+/// Matches `RayDraw` in `rays.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct RayDraw {
+    first_index: u32,
+    first_vertex: u32,
+    material: u32,
+    flags: u32,
+}
+
+/// What the renderer knows about the scene.
+#[derive(Clone, Copy)]
+pub(crate) struct World<'a> {
+    pub meshes: &'a [Mesh],
+    pub textures: &'a [Texture],
+    pub materials: &'a [Material],
+    pub draws: &'a [Draw],
+    pub influences: &'a wgpu::Buffer,
+    pub joints: &'a wgpu::Buffer,
+}
+
+pub(crate) struct Rays {
+    geometry: Geometry,
+    /// One [`RayDraw`] for each thing.
+    draws: wgpu::Buffer,
+    materials: Option<wgpu::Buffer>,
+    /// How many materials and textures the shaders can see.
+    known: [usize; 2],
+    /// Group 2 of the shaders that trace rays.
+    bind_group: Option<wgpu::BindGroup>,
+    excess_reported: bool,
+}
+
+impl Rays {
+    pub fn new(gpu: &Gpu) -> Self {
+        Self {
+            geometry: Geometry::new(&gpu.device),
+            draws: draw_buffer(&gpu.device, 64),
+            materials: None,
+            known: [0; 2],
+            bind_group: None,
+            excess_reported: false,
+        }
+    }
+
+    /// Sends what changed since the last frame. The error tells why the scene is
+    /// too large for this GPU.
+    pub fn prepare(
+        &mut self,
+        gpu: &Gpu,
+        pipelines: &RayPipelines,
+        world: World<'_>,
+    ) -> Result<(), String> {
+        let (places, mut is_new) = self.geometry.prepare(
+            gpu,
+            &pipelines.bend_inputs,
+            world.meshes,
+            world.draws,
+            [world.influences, world.joints],
+        )?;
+        let draws: Vec<_> = world
+            .draws
+            .iter()
+            .zip(places)
+            .map(|(draw, place)| RayDraw {
+                first_index: place.index,
+                first_vertex: place.vertex,
+                material: draw.material as u32,
+                flags: u32::from(draw.has_holes) + 2 * u32::from(draw.faces.double_sided),
+            })
+            .collect();
+        let draws: &[u8] = bytemuck::cast_slice(&draws);
+        if draws.len() as u64 > self.draws.size() {
+            // No larger than the buffer of the instances, which has a limit.
+            self.draws = draw_buffer(&gpu.device, world.draws.len().next_power_of_two());
+            is_new = true;
+        }
+        gpu.queue.write_buffer(&self.draws, 0, draws);
+        // They are never removed.
+        let known = [world.materials.len(), world.textures.len()];
+        if known != self.known {
+            let (materials, has_excess) = materials::buffer(gpu, world.materials);
+            self.materials = Some(materials);
+            self.known = known;
+            is_new = true;
+            if has_excess && !self.excess_reported {
+                self.excess_reported = true;
+                tracing::warn!(
+                    "the scene has {} textures and the traced light sees {}; the materials of the \
+                     rest have a single color in it. Use fewer textures",
+                    world.textures.len(),
+                    pipelines.most_textures
+                );
+            }
+        }
+        if let Some(materials) = self.materials.as_ref().filter(|_| is_new) {
+            let bound = self.bind(&gpu.device, pipelines, materials, world.textures);
+            self.bind_group = Some(bound);
+        }
+        Ok(())
+    }
+
+    fn bind(
+        &self,
+        device: &wgpu::Device,
+        pipelines: &RayPipelines,
+        materials: &wgpu::Buffer,
+        textures: &[Texture],
+    ) -> wgpu::BindGroup {
+        let textures = &textures[..textures.len().min(pipelines.most_textures as usize)];
+        let views: Vec<_> = textures.iter().map(|texture| &texture.view).collect();
+        let samplers: Vec<_> = textures.iter().map(|texture| &texture.sampler).collect();
+        let [top, vertices, indices] = self.geometry.resources();
+        let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("rays"),
+            layout: &pipelines.world,
+            entries: &[
+                entry(0, top),
+                entry(1, vertices),
+                entry(2, indices),
+                entry(3, self.draws.as_entire_binding()),
+                entry(4, materials.as_entire_binding()),
+                entry(6, wgpu::BindingResource::TextureViewArray(&views)),
+                entry(7, wgpu::BindingResource::SamplerArray(&samplers)),
+            ],
+        })
+    }
+
+    /// `None` before the first [`Rays::prepare`].
+    #[cfg(test)]
+    pub fn bind_group(&self) -> Option<&wgpu::BindGroup> {
+        self.bind_group.as_ref()
+    }
+
+    /// Adds what the rays need before the first is traced.
+    pub fn build<'f>(&'f self, graph: &mut Graph<'f>, pipelines: &'f RayPipelines) {
+        let geometry = &self.geometry;
+        if geometry.bends() {
+            graph.work("bend meshes", |encoder| {
+                geometry.bend(encoder, &pipelines.bend);
+            });
+        }
+        graph.work("structures", |encoder| geometry.build(encoder));
+    }
+}
+
+/// With room for `count` [`RayDraw`]s.
+fn draw_buffer(device: &wgpu::Device, count: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ray draws"),
+        size: (count * size_of::<RayDraw>()) as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}

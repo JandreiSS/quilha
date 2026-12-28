@@ -577,6 +577,11 @@ impl Pipelines {
         }
     }
 
+    /// What these were made from.
+    pub fn sources(&self) -> &ShaderSources {
+        &self.sources
+    }
+
     pub fn mesh(&self, faces: Faces) -> &wgpu::RenderPipeline {
         &self.meshes[faces.index()]
     }

@@ -188,6 +188,7 @@ impl MeshData {
 pub(crate) struct Mesh {
     pub vertices: wgpu::Buffer,
     pub indices: wgpu::Buffer,
+    pub vertex_count: u32,
     pub index_count: u32,
     pub bounds: Aabb,
     /// `None` if it never bends.
@@ -242,7 +243,8 @@ impl Mesh {
             let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
                 size: contents.len() as u64,
-                usage: usage | wgpu::BufferUsages::COPY_DST,
+                // Rays need all the meshes in one place, so they are copied there.
+                usage: usage | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             });
             gpu.queue.write_buffer(&buffer, 0, contents);
@@ -257,6 +259,7 @@ impl Mesh {
                 bytemuck::cast_slice(&data.indices),
                 wgpu::BufferUsages::INDEX,
             ),
+            vertex_count: data.vertices.len() as u32,
             index_count: data.indices.len() as u32,
             bounds: Aabb::around(data.vertices.iter().map(|vertex| vertex.position)),
             skin: None,
