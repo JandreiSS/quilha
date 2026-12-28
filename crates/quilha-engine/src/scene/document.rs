@@ -283,6 +283,11 @@ impl Document {
             return Err(file_error(&path, Problem::ColonInName));
         }
         let text = self.to_ron()?;
+        // It could never be loaded again.
+        if text.len() as u64 > MAX_SCENE_MIB << 20 {
+            let problem = Problem::TooLargeToSave { max: MAX_SCENE_MIB };
+            return Err(file_error(&path, problem));
+        }
         let written = if overwrite || self.may_replace(&path)? {
             write_atomic(&path, text.as_bytes())
         } else {
@@ -1741,6 +1746,30 @@ mod tests {
             problem(&mut Document::new(), load(path, false)),
             Problem::TooLarge { max: 16 }
         );
+    }
+
+    #[test]
+    fn save_refuses_a_scene_too_large_to_load() {
+        let folder = Folder::new();
+        let path = folder.file("s.ron");
+        let mut document = Document::new();
+        let model = |at: usize| Command::Create {
+            id: Some(format!("m{at}")),
+            name: "m".to_owned(),
+            parent: (at > 0).then(|| "m0".to_owned()),
+            components: vec![ComponentData::Model(super::super::Model {
+                path: "a".repeat(1000) + ".glb",
+            })],
+        };
+        document.apply_all((0..160).map(model).collect()).unwrap();
+        let twice = |_| duplicate("m0", None, None);
+        document.apply_all((0..110).map(twice).collect()).unwrap();
+
+        assert_eq!(
+            problem(&mut document, save(path.clone())),
+            Problem::TooLargeToSave { max: 16 }
+        );
+        assert!(!path.exists());
     }
 
     #[test]

@@ -659,6 +659,10 @@ pub fn problem(problem: &Problem) -> String {
         Problem::TooLarge { max } => format!(
             "o arquivo tem mais de {max} MiB, o máximo para uma cena. Confira se é mesmo uma cena"
         ),
+        Problem::TooLargeToSave { max } => format!(
+            "a cena passa de {max} MiB em texto, e um arquivo assim não abriria de novo. Nada foi \
+             gravado. Apague o que não for preciso ou divida em mais cenas"
+        ),
         Problem::CannotKeepPlace => {
             "a entidade não pode ficar no mesmo lugar abaixo desse pai: uma escala desigual acima \
              de um giro a entortaria, e Transform não faz isso. Deixe uniforme a escala dos pais, \
@@ -1032,6 +1036,7 @@ mod tests {
             Problem::FileExists,
             Problem::ChangedOnDisk,
             Problem::TooLarge { max: 16 },
+            Problem::TooLargeToSave { max: 16 },
             Problem::CannotKeepPlace,
             Problem::CannotKeepScale {
                 value: 5e-5,

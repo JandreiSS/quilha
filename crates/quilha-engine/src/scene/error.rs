@@ -223,6 +223,10 @@ pub enum Problem {
     )]
     TooLarge { max: u64 },
     #[error(
+        "the scene takes more than {max} MiB as text, and a file like that could not be loaded again. Nothing was written. Delete what is not needed, or split it into more scenes"
+    )]
+    TooLargeToSave { max: u64 },
+    #[error(
         "keep_place cannot keep it where it is under that parent: an uneven scale above a rotation would skew it, and Transform has no skew. Make the scale of the parents uniform, or Reparent without keep_place"
     )]
     CannotKeepPlace,
