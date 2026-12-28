@@ -4,6 +4,7 @@
 //! path is first judged by its text, which touches nothing on disk, and then by
 //! where its links lead.
 
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read};
@@ -227,12 +228,16 @@ impl Project {
                 errors.push(error(None, outside(what, reason)));
             }
         }
+        // Many entities show the same model, and reading one takes long.
+        let mut checked: HashMap<&str, Result<(), Problem>> = HashMap::new();
         for entity in document.entities() {
             for data in &entity.components {
                 if let ComponentData::Model(model) = data
-                    && let Err(problem) = self.check_model(&folder, &model.path)
+                    && let Err(problem) = checked
+                        .entry(&model.path)
+                        .or_insert_with(|| self.check_model(&folder, &model.path))
                 {
-                    errors.push(error(Some(&entity.id), problem));
+                    errors.push(error(Some(&entity.id), problem.clone()));
                 }
             }
         }
@@ -245,6 +250,8 @@ impl Project {
 
     /// A `Model.path` of a scene in `folder`, and what its file refers to.
     fn check_model(&self, folder: &[OsString], text: &str) -> Result<(), Problem> {
+        #[cfg(test)]
+        tests::CHECKED.set(tests::CHECKED.get() + 1);
         let outside =
             |reason: &str| Problem::OutsideProject(format!("Model.path {text:?} {reason}"));
         // By the text alone: merely looking at a network share gives away the
@@ -569,7 +576,14 @@ fn kind_of_ron(text: &[u8]) -> Option<AssetKind> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
+
+    thread_local! {
+        /// How many models were checked.
+        pub(super) static CHECKED: Cell<usize> = const { Cell::new(0) };
+    }
 
     /// A project, and a folder next to it that nothing may reach.
     struct Temp {
@@ -659,6 +673,32 @@ mod tests {
         bytes.extend(b"JSON");
         bytes.extend(json);
         bytes
+    }
+
+    #[test]
+    fn a_model_is_checked_once_and_reported_for_each_entity() {
+        let temp = Temp::new("shared");
+        temp.write(
+            "project/scenes/good.glb",
+            glb(r#"{"asset":{"version":"2.0"}}"#),
+        );
+        temp.write("project/scenes/bad.gltf", gltf("../../outside/a.bin"));
+        let models = ["good.glb", "bad.gltf", "good.glb", "bad.gltf", "bad.gltf"];
+        let entities = models.iter().enumerate().map(|(index, model)| {
+            format!("(id: \"m{index}\", components: [Model(path: \"{model}\")]),")
+        });
+        let text = format!("(version: 1, entities: [{}])", entities.collect::<String>());
+        let scene = temp.base.join("project/scenes/a.ron");
+        let document = Document::from_text(&text, &scene).unwrap();
+        let before = CHECKED.get();
+        let errors = temp.project.check_references(&document).unwrap_err();
+        assert_eq!(CHECKED.get() - before, 2);
+        let entities: Vec<_> = errors
+            .0
+            .iter()
+            .filter_map(|e| e.entity.as_deref())
+            .collect();
+        assert_eq!(entities, ["m1", "m3", "m4"]);
     }
 
     #[test]
