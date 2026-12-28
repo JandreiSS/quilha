@@ -434,6 +434,47 @@ fn the_grove_can_be_crossed_to_the_portal() {
     assert!(run.report().paused, "{:?}", run.report().texts);
 }
 
+/// The recorded walk through the whole level.
+#[test]
+fn the_recorded_walk_lights_the_lanterns_in_order_and_ends_the_level() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/walk.ron");
+    let text = std::fs::read_to_string(&file).expect("the walk can be read");
+    let script = quilha_engine::InputScript::from_ron(&text, &file).expect("the walk is valid");
+    assert!(script.len() <= 90 * 60, "{} steps", script.len());
+    let play = || {
+        let mut run = Run::new();
+        // The number of each lantern, as it lights.
+        let order = std::rc::Rc::new(RefCell::new(Vec::new()));
+        for _ in 0..script.len() {
+            let order = order.clone();
+            run.queue(move |playing, _| {
+                let mut order = order.borrow_mut();
+                for (number, lit) in (1..).zip(playing.level.lit()) {
+                    if lit && !order.contains(&number) {
+                        order.push(number);
+                    }
+                }
+            });
+        }
+        simulate(&mut run.0, script.inputs());
+        let order = order.borrow().clone();
+        (run.report(), order)
+    };
+    let (report, order) = play();
+    assert_eq!(order, [1, 2, 3, 4]);
+    assert_eq!(report.texts, ["O portal se abriu", "Recomeçar", "Sair"]);
+    let heard = |name: &str| {
+        report
+            .sounds
+            .iter()
+            .filter(|sound| sound.name == name)
+            .count()
+    };
+    assert_eq!((heard("lantern"), heard("portal")), (4, 1));
+    assert!(heard("gate") >= 1);
+    assert_eq!(play(), (report, order));
+}
+
 #[test]
 fn a_crate_pushed_into_the_corner_of_the_start_comes_back() {
     let mut run = Run::new();
