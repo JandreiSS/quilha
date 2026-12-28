@@ -244,7 +244,7 @@ pub mod label {
     pub const RECENT: Text = text("Recent scenes", "Cenas recentes");
     pub const MODEL: Text = text("Model", "Modelo");
     pub const CREATE_MORE: Text = text("More options...", "Mais opções...");
-    pub const FREE: Text = text("free", "livre");
+    pub const FREE: Text = text("no snapping", "sem encaixe");
     pub const MORE: Text = text("More options", "Mais opções");
     pub const RESET: Text = text("Restore the defaults", "Restaurar o padrão");
     pub const AS_TILES: Text = text("As tiles", "Em grade");
@@ -400,7 +400,7 @@ pub mod note {
         "Shift: passo maior, Ctrl: passo menor, Esc cancela",
     );
     pub const LOADING: Text = text("Loading models...", "Carregando modelos...");
-    pub const LIGHT_CURRENT: Text = text("The light is up to date", "Luz em dia");
+    pub const LIGHT_CURRENT: Text = text("Light up to date", "Luz em dia");
     pub const LIGHT_OLD: Text = text("The light is out of date", "Luz desatualizada");
     pub const LIGHT_MISSING: Text = text("The light is not baked", "Luz não calculada");
     pub const EMPTY_VIEW: Text = text(

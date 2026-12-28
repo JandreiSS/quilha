@@ -799,8 +799,10 @@ pub fn color(
     Popup::from_toggle_button_response(&swatch)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            ui.set_width(PICKER.x);
-            changes = pick_color(ui, pass, name, id, value, limits);
+            egui::Frame::new().inner_margin(theme::S2).show(ui, |ui| {
+                ui.set_width(PICKER.x);
+                changes = pick_color(ui, pass, name, id, value, limits);
+            });
         });
     changes
 }

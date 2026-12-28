@@ -155,7 +155,9 @@ impl Assets {
         let columns = ((whole + GAP) / (LEAST + GAP)).floor().max(1.0);
         // They take all the width, but few files do not become huge.
         let width = ((whole + GAP) / columns - GAP).min(LEAST * 1.25).floor();
-        let height = (width * 0.62).round() + 46.0;
+        // In a low panel, the names matter more than the whole pictures.
+        let room = ui.clip_rect().height() - 2.0;
+        let height = ((width * 0.62).round() + 46.0).min(room).max(100.0);
         let lines = shown.len().div_ceil(columns as usize) as f32;
         let size = vec2(whole, lines * (height + GAP) - GAP);
         let (_, area) = ui.allocate_space(size);

@@ -374,7 +374,8 @@ impl Viewport {
             });
         }
         kinds.sort_by_key(|kind| *kind as u8);
-        if !kinds.is_empty() {
+        // With only the selection, there is nothing to tell apart.
+        if !kinds.is_empty() && pass.editor.options.colliders == Colliders::All {
             line(ui, &mut |ui| legend(ui, pass, kinds));
         }
 
@@ -684,6 +685,7 @@ fn legend(ui: &mut Ui, pass: &mut Pass<'_>, kinds: &[Solid]) {
     let response = veil(ui, |ui| {
         ui.label(theme::small(label::COLLIDERS.get(language)));
         for kind in kinds {
+            ui.add_space(theme::S1);
             let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
             let stroke = Stroke::new(2.0, kind.color());
             ui.painter()
@@ -714,7 +716,8 @@ fn light(ui: &mut Ui, pass: &mut Pass<'_>) {
         icons::show(ui, Icon::Bake, 16.0, theme::WARNING);
         ui.label(text.get(language))
             .on_hover_text(texts::light(pass.light).get(language));
-        if !pass.editor.is_baking() {
+        // Once in the window is enough.
+        if !pass.editor.is_baking() && !toolbar::has_words(ui) {
             let label = toolbar::bake_label(pass);
             let tip = texts::light(pass.light).get(language);
             if toolbar::button(ui, pass, "viewport/bake", label, true, tip) {

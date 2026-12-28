@@ -57,6 +57,10 @@ pub fn show(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets) {
             icons::logo(ui.painter(), rect.center(), 20.0);
             ui.add_space(theme::S1);
             menus(ui, pass, assets);
+            if pass.starting {
+                // The rest is about a scene.
+                return;
+            }
             gap(ui);
             icon(ui, pass, "toolbar/save", Icon::Save, Act::Save);
             icon(ui, pass, "toolbar/undo", Icon::Undo, Act::Undo);
@@ -562,7 +566,7 @@ fn bake(ui: &mut Ui, pass: &mut Pass<'_>) {
     };
     let old = matches!(pass.light, LightStatus::Outdated | LightStatus::Missing);
     // Words, when there is something to do.
-    let told = (old || pass.editor.is_baking()) && ui.ctx().content_rect().width() >= 1100.0;
+    let told = (old || pass.editor.is_baking()) && has_words(ui);
     let response = if told {
         let label = bake_label(pass);
         widgets::wide_button(ui, Some(Icon::Bake), label, enabled, false, None)
@@ -579,6 +583,11 @@ fn bake(ui: &mut Ui, pass: &mut Pass<'_>) {
     if response.clicked() {
         pass.edits.push(Edit::Bake);
     }
+}
+
+/// The button for the light has room for its words.
+pub fn has_words(ui: &Ui) -> bool {
+    ui.ctx().content_rect().width() >= 1100.0
 }
 
 /// What making the light again would do now.

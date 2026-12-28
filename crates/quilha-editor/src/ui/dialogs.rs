@@ -98,7 +98,7 @@ pub fn show(
     let width = match open {
         Dialog::Create(_) => 480.0,
         Dialog::Open(_) => 620.0,
-        Dialog::Shortcuts => 640.0,
+        Dialog::Shortcuts => 740.0,
         _ => 480.0,
     };
     // Of a list, with room for what is around it.
@@ -270,6 +270,9 @@ fn open_dialog(
         .peekable();
     // Enter takes the only one that is left to choose from, or what was typed.
     let first = found.peek().map(|scene| scene.path.clone());
+    // As the whole list needs, so that a search does not make the dialog jump.
+    let lines = assets.of(AssetKind::Scene).len() as f32;
+    let height = height.min((lines * (theme::ROW + 4.0)).max(120.0));
     let mut chosen = None;
     ui.add_space(4.0);
     ScrollArea::vertical()
@@ -482,7 +485,7 @@ fn shortcuts(ui: &mut Ui, pass: &mut Pass<'_>) -> Closing {
     pass.mark(ui, "dialog/title", &title);
     ui.add_space(theme::S2);
     // The button below it is always in sight.
-    let height = (ui.ctx().content_rect().height() - 190.0).clamp(80.0, 520.0);
+    let height = (ui.ctx().content_rect().height() - 190.0).clamp(80.0, 580.0);
     ScrollArea::vertical()
         .max_height(height)
         .min_scrolled_height(height)

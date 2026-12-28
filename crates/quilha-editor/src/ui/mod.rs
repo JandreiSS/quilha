@@ -183,6 +183,8 @@ pub(crate) struct Pass<'a> {
     pub shown: &'a mut Shown,
     pub recent: &'a [String],
     pub thumbnails: &'a mut Thumbnails,
+    /// There is only the first screen.
+    pub starting: bool,
     /// The picture of the scene, in points.
     pub view: quilha_engine::glam::Vec2,
 }
@@ -500,6 +502,7 @@ impl Interface {
             shown: &mut self.shown,
             recent: &self.recent,
             thumbnails: &mut self.thumbnails,
+            starting,
             view: self.panels.viewport.size(),
         };
         let panels = &mut self.panels;

@@ -293,12 +293,14 @@ fn summary(ui: &mut Ui, pass: &mut Pass<'_>) {
         });
 
         theme::card().show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             ui.label(theme::title(label::SCENE.get(language)));
             for ((icon, color), label, count) in counts {
                 fact(ui, icon, color, label.get(language), &count.to_string());
             }
         });
         theme::card().show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             ui.label(theme::title(label::AMBIENCE.get(language)));
             for (kind, found) in single {
                 let (icon, color) = icons::of_component(kind);
@@ -323,6 +325,7 @@ fn summary(ui: &mut Ui, pass: &mut Pass<'_>) {
             }
         });
         theme::card().show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             ui.label(theme::title(label::LIGHT_AND_NOTICES.get(language)));
             let (icon, color) = match pass.light {
                 LightStatus::Outdated | LightStatus::Missing => (Icon::Warning, theme::WARNING),
@@ -336,6 +339,7 @@ fn summary(ui: &mut Ui, pass: &mut Pass<'_>) {
                 let free = !pass.editor.is_baking();
                 let width = Some(ui.available_width());
                 let bake = widgets::wide_button(ui, Some(Icon::Bake), label, free, false, width);
+                ui.add_space(theme::S1);
                 pass.mark(ui, "summary/bake", &bake);
                 if bake.clicked() {
                     pass.edits.push(Edit::Bake);
@@ -491,12 +495,7 @@ fn row(ui: &mut Ui, label: &str, unit: &str, tip: &str, control: impl FnOnce(&mu
             let text = RichText::new(label).color(theme::WEAK);
             let name = ui.add(egui::Label::new(text).truncate());
             if !unit.is_empty() {
-                ui.add_space(-2.0);
-                ui.label(
-                    RichText::new(format!("({unit})"))
-                        .size(theme::SMALL)
-                        .color(theme::WEAK),
-                );
+                ui.label(RichText::new(unit).size(theme::SMALL).color(theme::WEAK));
             }
             if !tip.is_empty() {
                 name.on_hover_text(tip);
@@ -791,6 +790,10 @@ impl Section<'_> {
         } else {
             ["x", "y", "z"]
         };
+        let is_out = |value: f32| {
+            field.min.is_some_and(|min| value < min) || field.max.is_some_and(|max| value > max)
+        };
+        let any_out = value.into_iter().any(is_out);
         let mut left = ui.available_width() - 2.0 * ui.spacing().item_spacing.x;
         for (axis, name) in names.into_iter().enumerate() {
             let width = (left / (3 - axis) as f32).floor();
@@ -799,6 +802,8 @@ impl Section<'_> {
             const LETTERS: [[&str; 3]; 2] = [["X", "Y", "Z"], ["R", "G", "B"]];
             let letter = LETTERS[usize::from(field.color)][axis];
             let letter = Some((letter, theme::AXES[axis]));
+            // The one that is out of its limits, if that is what is wrong.
+            let bad = bad && (!any_out || is_out(value[axis]));
             for change in self.number(ui, pass, &mark, field, value[axis], width, letter, bad) {
                 self.change(pass, field.name, change, |number| {
                     let mut value = value;
@@ -1051,7 +1056,7 @@ mod tests {
                         );
                         // As `row` writes it.
                         names.push(match lone_unit(kind, field) {
-                            unit if vector && !unit.is_empty() => format!("{name}  ({unit})"),
+                            unit if vector && !unit.is_empty() => format!("{name}  {unit}"),
                             _ => name.to_owned(),
                         });
                     }

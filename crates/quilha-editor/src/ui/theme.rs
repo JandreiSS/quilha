@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use egui::epaint::Shadow;
 use egui::{
-    Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin,
-    RichText, Stroke, TextStyle, Theme, Vec2, Visuals, vec2,
+    Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, FontTweak,
+    Frame, Margin, RichText, Stroke, TextStyle, Theme, Vec2, Visuals, vec2,
 };
 
 const fn rgb(hex: u32) -> Color32 {
@@ -132,7 +132,12 @@ pub fn set_fonts(ctx: &Context, wanted: Fonts) {
             ("bold", "seguisb.ttf", &mut bold),
         ] {
             if let Some(data) = system_font(file) {
-                let data = Arc::new(FontData::from_owned(data));
+                // Its letters sit low in their lines, below the signs beside them.
+                let tweak = FontTweak {
+                    y_offset_factor: -0.1,
+                    ..FontTweak::default()
+                };
+                let data = Arc::new(FontData::from_owned(data).tweak(tweak));
                 fonts.font_data.insert(name.to_owned(), data);
                 family.insert(0, name.to_owned());
             }

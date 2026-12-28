@@ -8,8 +8,8 @@ use super::icons::{self, Icon};
 use super::{Act, Pass, dialogs, salted, theme, toolbar, widgets};
 use crate::texts::{self, label, note};
 
-/// Of all of it, at most.
-const WIDTH: f32 = 1360.0;
+/// Of all of it: as much of the window as looks good, between these.
+const WIDTH: [f32; 2] = [1160.0, 1720.0];
 /// Of the column at the right, with the recent scenes and the tips.
 const SIDE: f32 = 340.0;
 const BUTTON: f32 = 156.0;
@@ -25,7 +25,10 @@ pub fn show(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets) {
     page.show(ui, |ui| {
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let whole = ui.available_size();
-            let width = WIDTH.min(whole.x - 2.0 * theme::S5);
+            let width = (whole.x * 0.68)
+                .clamp(WIDTH[0], WIDTH[1])
+                .min(whole.x - 2.0 * theme::S5)
+                .floor();
             let side = ((whole.x - width) / 2.0).floor();
             // Known from the last frame, to be a little above the middle.
             let known = salted(&["start", "height"]);
@@ -163,7 +166,7 @@ fn aside(ui: &mut Ui, pass: &mut Pass<'_>) {
         for (icon, tip) in texts::TIPS {
             ui.horizontal_top(|ui| {
                 icons::show(ui, icon, 20.0, theme::ACCENT);
-                ui.add_space(theme::S1);
+                ui.spacing_mut().item_spacing.x = 0.0;
                 let text = egui::RichText::new(tip.get(language)).color(theme::TEXT);
                 ui.add(egui::Label::new(text).wrap());
             });
@@ -174,7 +177,7 @@ fn aside(ui: &mut Ui, pass: &mut Pass<'_>) {
 fn tiles(ui: &mut Ui, pass: &mut Pass<'_>, scenes: &[&Asset]) {
     const GAP: f32 = 10.0;
     let whole = ui.available_width();
-    let least = if whole > 800.0 { 290.0 } else { 200.0 };
+    let least = (whole / 4.0 + GAP).clamp(200.0, 400.0);
     let columns = ((whole + GAP) / (least + GAP)).floor().max(1.0);
     let width = ((whole + GAP) / columns - GAP).floor();
     let height = (width * 0.56).round() + 50.0;

@@ -260,7 +260,8 @@ fn the_light_is_asked_for_over_the_picture() {
         fs::copy(from, folder.0.join("scenes").join(file)).unwrap();
     }
     let scene = "scenes/proof-room.ron";
-    let Some(mut editor) = harness(&folder.0, Some(scene), SIZE) else {
+    // In a wide window, the words are in the bar instead.
+    let Some(mut editor) = harness(&folder.0, Some(scene), (1000, 700)) else {
         return;
     };
     editor.settle().unwrap();

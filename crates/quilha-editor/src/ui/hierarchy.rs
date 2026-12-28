@@ -71,6 +71,8 @@ impl Hierarchy {
 
     pub fn show(&mut self, ui: &mut Ui, pass: &mut Pass<'_>, dialog: &mut Option<Dialog>) {
         let language = pass.language;
+        // The word of the button would cover the title.
+        let narrow = ui.available_width() < 210.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = theme::S1;
             ui.add_space(theme::S1);
@@ -78,10 +80,15 @@ impl Hierarchy {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.options(ui, pass);
                 let label = label::CREATE.get(language);
-                let icon = Some(Icon::Plus);
-                let create = widgets::wide_button(ui, icon, label, true, false, None);
+                let tip = Act::Create.tip(language);
+                let create = if narrow {
+                    widgets::icon_button(ui, Icon::Plus, &tip, true, false)
+                } else {
+                    widgets::wide_button(ui, Some(Icon::Plus), label, true, false, None)
+                        .on_hover_text(&tip)
+                };
                 pass.mark(ui, "hierarchy/create", &create);
-                if create.on_hover_text(Act::Create.tip(language)).clicked() {
+                if create.clicked() {
                     pass.acts.push(Act::Create);
                 }
             });
