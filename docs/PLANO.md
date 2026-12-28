@@ -105,7 +105,7 @@ O núcleo não pressupõe 3D: câmera ortográfica já no M2. Sprites, atlas e `
 | **M4 Realismo base** (concluído) | Render graph, PBR, HDR, luz por imagem, luzes em clusters, sombras, tonemapping | Cena de referência aprovada visualmente e medida em CPU e GPU. Ver `docs/M4.md` |
 | **M5 Realismo de interiores** (concluído) | Oclusão de ambiente, TAA, bloom, reflexos, névoa, iluminação indireta pré-calculada | Sala fechada convincente a 60 FPS em 1440p na RTX 4070 Ti. Ver `docs/M5.md` |
 | **M6 Fatia jogável** (concluído) | Física, entrada, áudio, animação, interface de jogo | Uma sala de demonstração com personagem, porta e objetos físicos. Ver `docs/M6.md` |
-| **M7 Editor e MCP** | Hierarquia, inspetor, gizmos, assets, desfazer, servidor MCP | Uma pessoa e uma IA montam a mesma sala, cada uma pelo seu caminho |
+| **M7 Editor e MCP** (implementado, aguardando a aprovação do dono) | Hierarquia, inspetor, gizmos, assets, desfazer, servidor MCP | Uma pessoa e uma IA montam a mesma sala, cada uma pelo seu caminho. Ver `docs/M7.md` |
 | **M8 Ray tracing** | Iluminação global e reflexos com ray query, opcionais | Ganho visual medido, com alternativa funcional sem ray tracing |
 | **M9 2D e distribuição** | Sprites, `rapier2d`, empacotamento, Linux | Uma demo 2D e a demo 3D empacotadas |
 

@@ -26,6 +26,13 @@ cargo run --release -- profile cena.ron     mede CPU e GPU por passe (`--size`, 
 cargo run --release -- bake demos/workshop/scenes/workshop.ron   luz da oficina (~22 s)
 cargo run -p demo-workshop --example make_workshop   gera os modelos da oficina (sem `--release`)
 cargo run --release -p demo-workshop --example film -- roteiro.ron 200 20 1280x720 out/film   salva quadros de um roteiro
+
+cargo run --release -p quilha-editor -- cena.ron    abre o editor (`--project`, `--shot`, `--select`, `--size`)
+cargo build --release -p quilha-mcp                 compila o servidor MCP (`--project <pasta>`)
+cargo run --release -- play cena.ron --input roteiro.ron   joga uma cena sem janela
+cargo run --release -- run cena.ron --game          abre a cena com regras e física
+cargo run --release -- bake demos/model/scenes/proof-room.ron   luz da sala de prova
+QUILHA_UPDATE_GOLDEN=1 cargo test -p quilha-mcp --test server   regrava `proof-room.ron`
 ```
 
 Dados saem em stdout; log e erros, em stderr. Erro termina com código diferente de 0.
@@ -64,9 +71,12 @@ quilha-render  GPU, malhas, texturas, materiais, shaders e cena a desenhar; não
 quilha-assets  importa glTF e GLB para dados de CPU; não conhece a GPU
 quilha-engine  trait App, janela, entrada, câmera livre, captura sem janela, cenas, envio de modelos à GPU; módulos de física (`physics.rs`), personagem (`character.rs`), animação, áudio e o trait `Game`
 quilha-cli     comando `quilha`
+quilha-editor  editor visual em egui (lib e programa)
+quilha-mcp     servidor MCP sobre stdin e stdout (lib e programa)
 demos/basic   ambiente inicial e exemplo de uso
 demos/model   mostra um glTF, sozinho ou em uma cena (`scenes/harbor.ron`)
 demos/workshop oficina jogável: regras em `src/`, geradores dos modelos em `examples/`
+demos/catalog  `open_game`: a oficina ou, nas outras cenas, `Walkabout`
 ```
 
 Um `App` tem `load` (opcional: envia recursos à GPU uma vez), `update` (entrada e tempo) e `view` (o que desenhar). `run` o executa em uma janela e `capture`, sem janela, com passo fixo. O mesmo `Renderer` atende aos dois.
@@ -131,6 +141,7 @@ O código fica em `quilha-engine/src/scene`. Exemplo completo: `demos/basic/scen
 Luz pré-calculada:
 
 - `quilha bake cena.ron` salva `cena.light` ao lado da cena. Sem o arquivo, a cena abre e recebe a luz do céu, que atravessa paredes, com um aviso.
+- O `bake` só substitui um arquivo que seja de luz da Quilha.
 - Refaça o `bake` ao mudar formas, modelos, materiais, luzes ou céu. `check` e `run` avisam quando a luz está velha. Um teste exige que `demos/model/scenes/room.light` esteja atual.
 - Ela não muda em execução.
 
@@ -151,9 +162,11 @@ Lista de comandos, para `apply`:
 ]
 ```
 
-Os outros são `Delete` (com os filhos), `Rename`, `Reparent`, `RemoveComponent`, `Undo` e `Redo`.
+Os outros são `Delete` (com os filhos), `Rename`, `Duplicate` (com os filhos), `Reparent` (`keep_place: true` mantém o lugar no mundo), `RemoveComponent`, `Undo` e `Redo`.
 
 - A lista vale por inteiro: um erro desfaz tudo. Por isso `Save` só pode ser o último.
+- `Save` só substitui o arquivo que o documento carregou, e só se ele não mudou. Para o resto, `overwrite: true`.
+- `id`, `name` e `parent` têm até 200 caracteres; os outros textos, 1024. Uma cena acima de 16 MiB não é salva nem carregada.
 - `SetComponent` troca o componente inteiro: campo omitido volta ao padrão.
 - `Load` apaga o histórico e recusa descartar mudanças não salvas sem `discard_changes: true`.
 
@@ -167,6 +180,23 @@ Componente novo: uma struct em `component.rs`, com `///` em cada campo (vira a d
 - Esqueleto: `Scene::poses` leva as juntas de cada malha. O shader de vértice (`common.wgsl`, `bend`) lê influências e juntas de buffers de armazenamento (bindings 14 e 15). A pose anterior dá o vetor de movimento. Limites: 1024 ossos por pele, 256 clipes.
 - Áudio fica mudo até `window_opened`. Teste e captura nunca tocam som.
 - Luz da oficina: `workshop.light` vem do `bake` acima. `static_entities` deixa de fora o que se move (`Walker`, `Animation`, corpo dinâmico ou cinemático, e o que está abaixo deles). Mover um caixote não invalida a luz. `demos/workshop/tests/golden.rs` exige a luz atual.
+
+## Editor
+
+Detalhes, atalhos, medidas e limites do editor e do MCP: `docs/M7.md`.
+
+- `Editor` (`state.rs`) só muda por `Editor::perform(Edit)` e não conhece janela nem widget. A interface fica em `ui/`.
+- A cena muda por `Command`. Um arrasto é um `Draft`, que vira um `SetComponent` ao soltar.
+- Testes usam `Harness` e acham os controles pelas marcas, como `inspector/Transform/position/x`. Controle novo recebe marca (`Pass::mark`). Um teste exige um controle por campo do esquema.
+- Textos ficam em `pt.rs`. `Problem` novo precisa de tradução e entrada em `problems()`: o teste cobra.
+- Mudança na interface: `cargo test -p quilha-editor --test pictures -- --ignored`, e abra `out/editor-*.png`.
+- A sala de prova é feita por `quilha-editor/tests/proof.rs` e por `quilha-mcp/tests/data/proof-room.json`. Os dois precisam dar `proof-room.ron` byte a byte.
+
+## MCP
+
+- `desk.rs` tem o que cada ferramenta faz e não conhece o protocolo. `server.rs` expõe as ferramentas, e `guide.rs`, o texto que a IA lê.
+- Todo caminho passa por `Project`. `apply` recusa `Load` e `Save`.
+- Nada vai para stdout além do protocolo. Log e erros vão para stderr.
 
 ## Convenções
 
