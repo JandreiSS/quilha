@@ -27,6 +27,9 @@ pub struct RunOptions {
     pub frames: Option<u64>,
     /// What lights the scene at first. The app may change it.
     pub lighting: Lighting,
+    /// The title of the window, kept as it is. `None` shows the title of the app
+    /// with the frame rate.
+    pub title: Option<&'static str>,
 }
 
 impl Default for RunOptions {
@@ -35,6 +38,7 @@ impl Default for RunOptions {
             size: (1280, 720),
             frames: None,
             lighting: Lighting::Baked,
+            title: None,
         }
     }
 }
@@ -186,8 +190,9 @@ impl Runner<'_> {
         let Some(state) = &mut self.state else {
             return Ok(());
         };
-        if let Some(fps) = state.clock.take_fps() {
-            let title = format!("{} | {fps:.0} FPS", self.app.title());
+        let fps = state.clock.take_fps();
+        if let Some(title) = fps.and_then(|fps| counted_title(self.options, self.app.title(), fps))
+        {
             state.window.set_title(&title);
         }
 
@@ -254,11 +259,11 @@ impl ApplicationHandler for Runner<'_> {
         if self.state.is_some() {
             return;
         }
-        let loaded =
-            State::new(event_loop, self.app.title(), self.options).and_then(|mut state| {
-                self.app.load(&state.gpu, &mut state.renderer)?;
-                Ok(state)
-            });
+        let title = self.options.title.unwrap_or(self.app.title());
+        let loaded = State::new(event_loop, title, self.options).and_then(|mut state| {
+            self.app.load(&state.gpu, &mut state.renderer)?;
+            Ok(state)
+        });
         match loaded {
             Ok(state) => {
                 self.app.window_opened();
@@ -335,6 +340,14 @@ impl ApplicationHandler for Runner<'_> {
         // Freed while the event loop, which owns the display, is still alive.
         self.state = None;
     }
+}
+
+/// The title with the frame rate, unless the window keeps the one it was given.
+fn counted_title(options: RunOptions, app: &str, fps: f32) -> Option<String> {
+    options
+        .title
+        .is_none()
+        .then(|| format!("{app} | {fps:.0} FPS"))
 }
 
 /// Whether the mouse turns the view, with the cursor grabbed.
@@ -425,6 +438,20 @@ mod tests {
         let mode = WindowMode::default();
         assert_eq!(mode.cursor, CursorMode::LookWithRightButton);
         assert!(mode.escape_closes && !mode.quit);
+    }
+
+    #[test]
+    fn a_given_title_never_gets_the_frame_rate() {
+        let free = RunOptions::default();
+        assert_eq!(
+            counted_title(free, "still", 59.6).as_deref(),
+            Some("still | 60 FPS")
+        );
+        let named = RunOptions {
+            title: Some("Oficina"),
+            ..free
+        };
+        assert_eq!(counted_title(named, "still", 59.6), None);
     }
 
     #[test]

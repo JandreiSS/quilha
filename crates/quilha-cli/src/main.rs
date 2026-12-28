@@ -426,6 +426,7 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
                 size: view.size,
                 frames,
                 lighting: view.lighting,
+                ..RunOptions::default()
             };
             match record {
                 Some(path) => run_recording(&view, game, options, &path)?,
