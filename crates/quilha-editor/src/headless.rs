@@ -1,0 +1,295 @@
+//! The editor without a window: a test or a command does what a person would,
+//! by the names of the controls, and looks at the result.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
+use quilha_engine::Project;
+use quilha_engine::render::{Gpu, OffscreenTarget, RgbaImage};
+
+use crate::paint::{EditorError, Workbench};
+use crate::state::{Edit, Editor};
+
+const STEP: f64 = 1.0 / 60.0;
+/// Seconds between two clicks, for them not to count as a double one.
+const APART: f64 = 1.0;
+/// Seconds of the clock that [`Harness::settle`] waits.
+const LONGEST: u64 = 120;
+
+/// An editor with invented input and time, which goes on 1/60 s per frame.
+pub struct Harness {
+    gpu: Gpu,
+    bench: Workbench,
+    size: (u32, u32),
+    time: f64,
+    look: bool,
+    modifiers: Modifiers,
+}
+
+impl Harness {
+    /// `project` is a folder, and `scene` a path from it. A scene that does not
+    /// open is told by [`Editor::notices`], as to a person.
+    pub fn open(
+        project: &Path,
+        scene: Option<&str>,
+        size: (u32, u32),
+    ) -> Result<Self, EditorError> {
+        let gpu = Gpu::headless()?;
+        let mut editor = Editor::new(Project::open(project)?);
+        if let Some(scene) = scene {
+            editor.perform(Edit::Open {
+                path: scene.to_owned(),
+                discard: false,
+            });
+        }
+        let bench = Workbench::new(&gpu, OffscreenTarget::FORMAT, editor);
+        let mut harness = Self {
+            gpu,
+            bench,
+            size,
+            time: 0.0,
+            look: false,
+            modifiers: Modifiers::NONE,
+        };
+        // The panels find their places in the first ones.
+        for _ in 0..3 {
+            harness.frame(Vec::new())?;
+        }
+        Ok(harness)
+    }
+
+    pub fn editor(&self) -> &Editor {
+        &self.bench.editor
+    }
+
+    pub fn editor_mut(&mut self) -> &mut Editor {
+        &mut self.bench.editor
+    }
+
+    pub fn bench(&self) -> &Workbench {
+        &self.bench
+    }
+
+    /// Whether the window would be holding the mouse.
+    pub fn is_looking(&self) -> bool {
+        self.look
+    }
+
+    /// One frame with what happened since the last.
+    pub fn frame(&mut self, events: Vec<Event>) -> Result<(), EditorError> {
+        let (width, height) = (self.size.0 as f32, self.size.1 as f32);
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, height))),
+            time: Some(self.time),
+            predicted_dt: STEP as f32,
+            events,
+            focused: true,
+            ..RawInput::default()
+        };
+        self.time += STEP;
+        self.look = self.bench.update(&self.gpu, input)?.look;
+        Ok(())
+    }
+
+    /// Where a control is, after scrolling to it.
+    pub fn find(&mut self, mark: &str) -> Result<Rect, EditorError> {
+        let seen = |harness: &Self| {
+            let mark = harness.bench.marks().get(mark)?;
+            // All of it, or as much as there is room for.
+            let shown = mark.visible.height() >= mark.rect.height().min(12.0);
+            (shown && mark.visible.width() > 0.0).then_some(*mark)
+        };
+        if seen(self).is_none() {
+            self.bench.reveal(mark);
+            for _ in 0..3 {
+                self.frame(Vec::new())?;
+            }
+        }
+        let Some(found) = seen(self) else {
+            let marks = self.bench.marks();
+            if marks.get(mark).is_some() {
+                return Err(EditorError::Hidden(mark.to_owned()));
+            }
+            let start = mark.rsplit_once('/').map_or(mark, |(start, _)| start);
+            let close = marks.names().filter(|name| name.starts_with(start));
+            let close: Vec<&str> = close.take(12).collect();
+            return Err(EditorError::NoMark {
+                name: mark.to_owned(),
+                close: close.join(", "),
+            });
+        };
+        if !found.enabled {
+            return Err(EditorError::Disabled(mark.to_owned()));
+        }
+        Ok(found.visible)
+    }
+
+    pub fn click(&mut self, mark: &str) -> Result<(), EditorError> {
+        let at = self.find(mark)?.center();
+        self.click_at(at, PointerButton::Primary, 1)
+    }
+
+    pub fn double_click(&mut self, mark: &str) -> Result<(), EditorError> {
+        let at = self.find(mark)?.center();
+        self.click_at(at, PointerButton::Primary, 2)
+    }
+
+    pub fn right_click(&mut self, mark: &str) -> Result<(), EditorError> {
+        let at = self.find(mark)?.center();
+        self.click_at(at, PointerButton::Secondary, 1)
+    }
+
+    pub fn click_at(
+        &mut self,
+        at: Pos2,
+        button: PointerButton,
+        times: u32,
+    ) -> Result<(), EditorError> {
+        self.time += APART;
+        self.frame(vec![Event::PointerMoved(at)])?;
+        for _ in 0..times {
+            self.button(at, button, true)?;
+            self.button(at, button, false)?;
+        }
+        self.frame(Vec::new())
+    }
+
+    /// Presses or lets go of a button of the mouse.
+    pub fn button(
+        &mut self,
+        pos: Pos2,
+        button: PointerButton,
+        pressed: bool,
+    ) -> Result<(), EditorError> {
+        let modifiers = self.modifiers;
+        self.frame(vec![Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers,
+        }])
+    }
+
+    /// Goes from one point to the other with the left button down.
+    pub fn drag(&mut self, from: Pos2, to: Pos2, steps: u32) -> Result<(), EditorError> {
+        self.time += APART;
+        self.frame(vec![Event::PointerMoved(from)])?;
+        self.button(from, PointerButton::Primary, true)?;
+        self.slide(from, to, steps)?;
+        self.button(to, PointerButton::Primary, false)?;
+        self.frame(Vec::new())
+    }
+
+    /// Moves the mouse in a line, whatever buttons are down.
+    pub fn slide(&mut self, from: Pos2, to: Pos2, steps: u32) -> Result<(), EditorError> {
+        for step in 1..=steps {
+            let at = from.lerp(to, step as f32 / steps as f32);
+            self.frame(vec![Event::PointerMoved(at)])?;
+        }
+        Ok(())
+    }
+
+    /// From the middle of a control to the middle of another.
+    pub fn drag_to(&mut self, from: &str, to: &str) -> Result<(), EditorError> {
+        let from = self.find(from)?.center();
+        let to = self.find(to)?.center();
+        self.drag(from, to, 8)
+    }
+
+    /// Clicks a field, types over what it has and presses Enter.
+    pub fn type_into(&mut self, mark: &str, text: &str) -> Result<(), EditorError> {
+        self.click(mark)?;
+        self.press(Key::A, Modifiers::COMMAND)?;
+        self.write(text)?;
+        self.press(Key::Enter, Modifiers::NONE)
+    }
+
+    /// Types in the field that has the focus, one character per frame.
+    pub fn write(&mut self, text: &str) -> Result<(), EditorError> {
+        for letter in text.chars() {
+            self.frame(vec![Event::Text(letter.to_string())])?;
+        }
+        Ok(())
+    }
+
+    /// Presses and lets go of a key.
+    pub fn press(&mut self, key: Key, modifiers: Modifiers) -> Result<(), EditorError> {
+        self.key(key, modifiers, true)?;
+        self.key(key, modifiers, false)?;
+        self.frame(Vec::new())
+    }
+
+    /// Presses a key and leaves it down, or lets it go.
+    pub fn key(
+        &mut self,
+        key: Key,
+        modifiers: Modifiers,
+        pressed: bool,
+    ) -> Result<(), EditorError> {
+        self.hold(if pressed { modifiers } else { Modifiers::NONE });
+        self.frame(vec![
+            Event::ModifiersChanged(self.modifiers),
+            Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            },
+        ])
+    }
+
+    /// The Ctrl, Shift and Alt that go with the mouse from now on.
+    pub fn hold(&mut self, modifiers: Modifiers) {
+        self.modifiers = modifiers;
+    }
+
+    /// Goes on until the models are loaded and the picture is still.
+    pub fn settle(&mut self) -> Result<(), EditorError> {
+        let start = Instant::now();
+        loop {
+            self.frame(Vec::new())?;
+            if !self.bench.is_busy() {
+                // What was just drawn is shown in the next frame.
+                return self.frame(Vec::new());
+            }
+            if start.elapsed() > Duration::from_secs(LONGEST) {
+                return Err(EditorError::Restless(LONGEST));
+            }
+            if self.bench.editor.is_loading() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    /// What the window would show now, always the same after the same steps and a
+    /// [`Self::settle`].
+    pub fn image(&mut self) -> Result<RgbaImage, EditorError> {
+        self.bench.draw_still(&self.gpu)?;
+        let target = OffscreenTarget::new(&self.gpu, self.size.0, self.size.1)?;
+        let (gpu, bench) = (&self.gpu, &mut self.bench);
+        target.draw_with(gpu, |view, size| bench.paint(gpu, view, size))?;
+        Ok(target.read_image(gpu)?)
+    }
+
+    /// The picture of the scene, without the interface.
+    pub fn scene_image(&self) -> Result<Option<RgbaImage>, EditorError> {
+        let target = self.bench.scene_target();
+        let image = target.map(|target| target.read_image(&self.gpu));
+        Ok(image.transpose()?)
+    }
+
+    /// Takes the mouse away, so that nothing is lit under it.
+    pub fn leave(&mut self) -> Result<(), EditorError> {
+        self.frame(vec![
+            Event::PointerMoved(pos2(-10.0, -10.0)),
+            Event::PointerGone,
+        ])
+    }
+
+    /// Changes the size of the window.
+    pub fn resize(&mut self, size: (u32, u32)) {
+        self.size = size;
+    }
+}

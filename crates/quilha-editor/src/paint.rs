@@ -1,0 +1,343 @@
+//! The editor and its interface together, drawn on any target.
+//!
+//! A window and a test do the same: [`Workbench::update`] with what happened,
+//! and then [`Workbench::paint`].
+
+use std::mem;
+use std::time::Duration;
+
+use egui::epaint::{ClippedShape, textures::TexturesDelta};
+use egui::{Context, PlatformOutput, RawInput, TextureId, ViewportId};
+use egui_wgpu::{RendererOptions, ScreenDescriptor};
+use quilha_engine::render::{Gpu, OffscreenTarget, RenderError, Renderer, View};
+use quilha_engine::{EngineError, ProjectError};
+
+use crate::state::Editor;
+use crate::ui::{Interface, Marks, Picture, UiOutput};
+
+/// Frames of the scene after the last change, for its edges and shadows to
+/// settle.
+const SETTLE: u32 = 32;
+/// Frames that a new size has to last before the picture is made again. Until
+/// then the last picture is shown, as while the panels are being resized.
+const PATIENCE: u32 = 8;
+
+/// What stops the editor.
+#[derive(Debug, thiserror::Error)]
+pub enum EditorError {
+    #[error(transparent)]
+    Engine(#[from] EngineError),
+    #[error(transparent)]
+    Render(#[from] RenderError),
+    #[error("{}", crate::pt::project_error(.0))]
+    Project(#[from] ProjectError),
+    #[error("não há um controle {name:?} na tela. Parecidos: {close}")]
+    NoMark { name: String, close: String },
+    #[error("{0:?} está fora da tela. Use uma imagem maior, ou abra o painel dele")]
+    Hidden(String),
+    #[error("{0:?} está desligado, pois agora não faria nada")]
+    Disabled(String),
+    #[error(
+        "o editor não parou de mudar em {0} segundos. Um modelo da cena pode ser grande demais, \
+         ou a leitura do disco parou"
+    )]
+    Restless(u64),
+}
+
+/// What the window has to do after a frame.
+pub struct Update {
+    /// For `egui_winit::State::handle_platform_output`.
+    pub platform: PlatformOutput,
+    /// Hold the mouse and hide it: it is turning the camera. Its raw movement
+    /// goes to egui as `MouseMoved`.
+    pub look: bool,
+    /// When to draw again, if nothing happens before.
+    pub repaint_after: Duration,
+}
+
+/// A whole editor, without a window.
+pub struct Workbench {
+    pub editor: Editor,
+    ctx: Context,
+    interface: Interface,
+    egui: egui_wgpu::Renderer,
+    /// Of the scene.
+    renderer: Renderer,
+    canvas: Option<Canvas>,
+    /// The size asked for, and for how many frames.
+    wanted: Option<((u32, u32), u32)>,
+    drawn: Option<Drawn>,
+    /// Frames of the scene still to draw.
+    left: u32,
+    pictures: u64,
+
+    // Of the last update, to paint.
+    shapes: Vec<ClippedShape>,
+    pixels_per_point: f32,
+    textures: TexturesDelta,
+}
+
+/// Where the scene is drawn, to be shown by egui.
+struct Canvas {
+    target: OffscreenTarget,
+    size: (u32, u32),
+    texture: TextureId,
+}
+
+/// All that the picture of the scene depends on.
+#[derive(PartialEq)]
+struct Drawn {
+    revision: u64,
+    camera: [u32; 5],
+    shot: u64,
+    size: (u32, u32),
+}
+
+impl Workbench {
+    /// To paint on targets of `format`.
+    pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, editor: Editor) -> Self {
+        let ctx = Context::default();
+        let options = RendererOptions {
+            // It would change the pixels of the scene.
+            dithering: false,
+            ..RendererOptions::default()
+        };
+        Self {
+            editor,
+            interface: Interface::new(&ctx),
+            ctx,
+            egui: egui_wgpu::Renderer::new(gpu.device(), format, options),
+            renderer: Renderer::new(gpu, OffscreenTarget::FORMAT),
+            canvas: None,
+            wanted: None,
+            drawn: None,
+            left: 0,
+            pictures: 0,
+            shapes: Vec::new(),
+            pixels_per_point: 1.0,
+            textures: TexturesDelta::default(),
+        }
+    }
+
+    /// For `egui_winit::State`.
+    pub fn context(&self) -> &Context {
+        &self.ctx
+    }
+
+    pub fn marks(&self) -> &Marks {
+        self.interface.marks()
+    }
+
+    /// Scrolls to a control in the next update.
+    pub fn reveal(&mut self, name: &str) {
+        self.interface.reveal(name);
+    }
+
+    /// Whether the picture is still changing by itself.
+    pub fn is_busy(&self) -> bool {
+        let size = self.canvas.as_ref().map(|canvas| canvas.size);
+        let resizing = self.wanted.is_some_and(|(wanted, _)| Some(wanted) != size);
+        self.editor.is_loading() || resizing || (self.left > 0 && !self.editor.is_playing())
+    }
+
+    /// How many times the scene was drawn.
+    pub fn pictures(&self) -> u64 {
+        self.pictures
+    }
+
+    /// The last picture of the scene, without the interface.
+    pub fn scene_target(&self) -> Option<&OffscreenTarget> {
+        self.canvas.as_ref().map(|canvas| &canvas.target)
+    }
+
+    /// One frame: what happened, the interface, the edits and the picture of the
+    /// scene, which is only drawn if something changed. Only what stops the
+    /// editor is an error.
+    pub fn update(&mut self, gpu: &Gpu, input: RawInput) -> Result<Update, EditorError> {
+        self.fit(gpu)?;
+        let picture = self.canvas.as_ref().map(|canvas| Picture {
+            texture: canvas.texture,
+            size: canvas.size,
+        });
+        let mut output = UiOutput::default();
+        let full = self.ctx.run_ui(input, |ui| {
+            output = self.interface.show(ui, &mut self.editor, picture);
+        });
+        self.shapes = full.shapes;
+        self.pixels_per_point = full.pixels_per_point;
+        self.textures.append(full.textures_delta);
+
+        let edited = !output.edits.is_empty();
+        for edit in output.edits {
+            self.editor.perform(edit);
+        }
+        self.wanted = match (output.viewport, self.wanted) {
+            (Some(size), Some((last, frames))) if size == last => Some((size, frames + 1)),
+            (size, _) => size.map(|size| (size, 0)),
+        };
+        let first = self.canvas.is_none();
+        if first {
+            self.fit(gpu)?;
+        }
+        self.editor.load(gpu, &mut self.renderer)?;
+        if output.viewport.is_some() && !self.editor.is_playing() {
+            self.draw_scene(gpu)?;
+        }
+
+        let root = full.viewport_output.get(&ViewportId::ROOT);
+        let repaint_after = if edited || first || output.look || self.is_busy() {
+            Duration::ZERO
+        } else {
+            root.map_or(Duration::MAX, |root| root.repaint_delay)
+        };
+        Ok(Update {
+            platform: full.platform_output,
+            look: output.look,
+            repaint_after,
+        })
+    }
+
+    /// Gives the picture of the scene the size it has on the screen. The same
+    /// texture of egui goes on, so none is left behind.
+    fn fit(&mut self, gpu: &Gpu) -> Result<(), EditorError> {
+        let Some((size, frames)) = self.wanted else {
+            return Ok(());
+        };
+        let known = self
+            .canvas
+            .as_ref()
+            .map(|canvas| (canvas.size, canvas.texture));
+        if known.is_some_and(|(now, _)| now == size || frames < PATIENCE) {
+            return Ok(());
+        }
+        let target = OffscreenTarget::sampled(gpu, size.0, size.1)?;
+        let view = target.stored_view();
+        // Smooth while it is shown at another size. At its own, it is the same.
+        let filter = wgpu::FilterMode::Linear;
+        let device = gpu.device();
+        let texture = match known {
+            Some((_, texture)) => {
+                self.egui
+                    .update_egui_texture_from_wgpu_texture(device, &view, filter, texture);
+                texture
+            }
+            None => self.egui.register_native_texture(device, &view, filter),
+        };
+        self.canvas = Some(Canvas {
+            target,
+            size,
+            texture,
+        });
+        Ok(())
+    }
+
+    fn draw_scene(&mut self, gpu: &Gpu) -> Result<(), EditorError> {
+        let Some(canvas) = &self.canvas else {
+            return Ok(());
+        };
+        let camera = &self.editor.view.camera;
+        let [x, y, z] = camera.position.to_array();
+        let drawn = Drawn {
+            revision: self.editor.revision(),
+            camera: [x, y, z, camera.yaw, camera.pitch].map(f32::to_bits),
+            shot: camera.shot,
+            size: canvas.size,
+        };
+        if self.drawn.as_ref() != Some(&drawn) {
+            self.drawn = Some(drawn);
+            self.left = SETTLE;
+        }
+        if self.left == 0 {
+            return Ok(());
+        }
+        let scene = self.editor.scene();
+        let renderer = &mut self.renderer;
+        let result = canvas.target.draw_with(gpu, |target, size| {
+            renderer.render(gpu, target, size, View::Scene(&scene))
+        });
+        if let Err(error) = result {
+            self.renderer.discard_frame();
+            return Err(error.into());
+        }
+        self.left -= 1;
+        self.pictures += 1;
+        Ok(())
+    }
+
+    /// Draws the scene again as a picture of its own, which is the same whatever was
+    /// drawn before it: how many frames there were depends on how long the models
+    /// took to load.
+    pub fn draw_still(&mut self, gpu: &Gpu) -> Result<(), RenderError> {
+        let Some(canvas) = &self.canvas else {
+            return Ok(());
+        };
+        let scene = self.editor.scene();
+        let renderer = &mut self.renderer;
+        let result = canvas.target.draw_with(gpu, |target, size| {
+            renderer.render_still(gpu, target, size, View::Scene(&scene))
+        });
+        result.inspect_err(|_| self.renderer.discard_frame())
+    }
+
+    /// Paints what the last [`Self::update`] left, on all of `target`.
+    ///
+    /// Call it inside `WindowSurface::draw_with` or
+    /// [`OffscreenTarget::draw_with`], which report what the GPU refuses.
+    pub fn paint(
+        &mut self,
+        gpu: &Gpu,
+        target: &wgpu::TextureView,
+        size: (u32, u32),
+    ) -> Result<(), RenderError> {
+        let (device, queue) = (gpu.device(), gpu.queue());
+        let mut textures = mem::take(&mut self.textures);
+        for (id, deltas) in &textures.set {
+            for delta in deltas {
+                self.egui.update_texture(device, queue, *id, delta);
+            }
+        }
+        let shapes = self.shapes.clone();
+        let meshes = self.ctx.tessellate(shapes, self.pixels_per_point);
+        let screen = ScreenDescriptor {
+            size_in_pixels: [size.0, size.1],
+            pixels_per_point: self.pixels_per_point,
+        };
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut commands = self
+            .egui
+            .update_buffers(device, queue, &mut encoder, &meshes, &screen);
+        {
+            let attachment = wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            };
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("editor"),
+                color_attachments: &[Some(attachment)],
+                ..Default::default()
+            });
+            self.egui
+                .render(&mut pass.forget_lifetime(), &meshes, &screen);
+        }
+        commands.push(encoder.finish());
+        queue.submit(commands);
+        for id in &textures.free {
+            self.egui.free_texture(id);
+        }
+        textures.clear();
+        Ok(())
+    }
+}
+
+impl Drop for Workbench {
+    fn drop(&mut self) {
+        // egui panics over textures that nobody took, even when nothing is left to
+        // draw them.
+        self.textures.clear();
+    }
+}

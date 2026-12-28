@@ -15,8 +15,9 @@ use quilha_engine::scene::{
 };
 use quilha_engine::{AssetKind, EngineError, ProjectError};
 
-use crate::gizmo::Tool;
+use crate::gizmo::{Snap, Tool};
 use crate::state::{Colliders, Question, Template};
+use crate::ui::Act;
 
 /// Labels of buttons and panels.
 pub mod label {
@@ -67,6 +68,41 @@ pub mod label {
     pub const RELOAD: &str = "Recarregar";
     pub const RELOAD_AND_LOSE: &str = "Recarregar (perde as minhas)";
     pub const KEEP_MINE: &str = "Manter as minhas";
+
+    pub const SHORTCUTS: &str = "Atalhos";
+    pub const GRID: &str = "Grade";
+    pub const SELECT: &str = "Selecionar";
+    pub const FLY: &str = "Voar";
+    pub const SEARCH: &str = "Buscar";
+    pub const NEW_SCENE: &str = "Nova cena";
+    pub const OPEN_SCENE: &str = "Abrir cena";
+    pub const CREATE_ENTITY: &str = "Criar entidade";
+    pub const CREATE_BELOW: &str = "Criar abaixo desta";
+    pub const TO_ROOT: &str = "Mover para a raiz";
+    pub const OPEN_ALL: &str = "Expandir tudo";
+    pub const CLOSE_ALL: &str = "Recolher tudo";
+    pub const KIND: &str = "Tipo";
+    pub const START_FROM: &str = "Começar de";
+    pub const IN_THE_VIEW: &str = "Na vista";
+    pub const CHOOSE: &str = "Escolher";
+    pub const CHOOSE_MODEL: &str = "Escolha o modelo";
+    pub const BACK: &str = "Voltar";
+    pub const STRENGTH: &str = "Intensidade";
+    pub const ALL: &str = "Tudo";
+    pub const SCENES: &str = "Cenas";
+    pub const MODELS: &str = "Modelos";
+    pub const REFRESH: &str = "Atualizar";
+    pub const CLEAR: &str = "Limpar";
+    pub const EMPTY_SCENE: &str = "A cena está vazia";
+    pub const UNSAVED_TITLE: &str = "Mudanças não salvas";
+    pub const REPLACE_TITLE: &str = "Substituir o arquivo?";
+    pub const COMMENTS_TITLE: &str = "Comentários no arquivo";
+
+    pub const FIXED: &str = "Fixo";
+    pub const DYNAMIC: &str = "Dinâmico";
+    pub const KINEMATIC: &str = "Cinemático";
+    pub const SENSOR: &str = "Sensor";
+    pub const WALKER: &str = "Personagem";
 }
 
 /// What the editor tells about itself.
@@ -91,6 +127,112 @@ pub mod text {
         LightVolume a uma entidade, com Transform.scale do tamanho da sala";
     pub const NO_WALKER: &str = "Esta cena não tem um Walker, então o teste abre com a câmera \
         livre e sem física. Acrescente um Walker para andar por ela";
+
+    pub const PLAYING: &str = "Jogo em andamento";
+    pub const PLAYING_MORE: &str = "A cena fica parada aqui até o teste terminar";
+    pub const FLY_HINT: &str = "Botão direito + W A S D para voar";
+    pub const FLYING_HINT: &str = "W A S D voa, Q desce, E sobe, Shift acelera";
+    pub const DRAG_HINT: &str = "Ctrl inverte o encaixe, Esc cancela";
+    pub const LOADING: &str = "Carregando modelos...";
+    pub const LIGHT_OLD: &str = "Luz desatualizada";
+    pub const LIGHT_MISSING: &str = "Luz não calculada";
+    pub const EMPTY_VIEW: &str = "Use Criar para acrescentar a primeira entidade, ou arraste um \
+        modelo da lista de arquivos até aqui";
+    pub const NOTHING_FOUND: &str = "Nada encontrado";
+    pub const NO_ASSETS: &str = "Não há cenas nem modelos na pasta do projeto";
+    pub const NO_NOTICES: &str = "Nenhum aviso";
+    pub const PICK_SOMETHING: &str = "Clique em algo na vista ou na hierarquia para ver e mudar \
+        seus componentes";
+    pub const COLOR: &str = "Escolher a cor";
+    pub const ID_FIXED: &str = "O id nasce do nome e não muda ao renomear";
+    pub const PATH_HELP: &str = "A partir da pasta do projeto, como cenas/sala.ron. Pode ficar \
+        sem o .ron, e a pasta é criada se faltar";
+    pub const PLACE_HELP: &str = "Põe o modelo na cena, no chão, no meio da vista. Também dá para \
+        arrastar a linha até a vista";
+    pub const KEEP_PLACE_HELP: &str = "Ao mudar de pai, ajusta o Transform para a entidade não \
+        sair do lugar. Desligado, os números ficam e ela se move com o novo pai";
+    pub const NOTHING_TO_CHOOSE: &str = "Não há modelos na pasta do projeto. Copie um .glb ou \
+        .gltf para ela";
+    pub const COLLIDERS_HELP: &str = "Mostra as formas que a física usa";
+    pub const SEARCH_OR_TYPE: &str = "Busque pelo nome, ou digite o caminho";
+    pub const OR: &str = " ou ";
+    pub const GRID_HELP: &str = "Mostra o chão em quadrados de 1 metro";
+}
+
+/// What the mouse and the keys do over the picture.
+pub(crate) const VIEW_KEYS: [(&str, &str); 7] = [
+    ("Clique", "Selecionar"),
+    ("Botão direito + mouse", "Olhar em volta"),
+    ("Botão direito + W A S D", "Voar"),
+    ("Botão direito + Q ou E", "Descer ou subir"),
+    ("Shift ao voar", "Ir mais rápido"),
+    ("Roda do mouse", "Aproximar ou afastar"),
+    ("Ctrl ao arrastar", "Inverter o encaixe"),
+];
+
+pub(crate) fn template_help(template: Template) -> &'static str {
+    match template {
+        Template::Empty => "Só um lugar: serve para juntar outras entidades abaixo dela",
+        Template::Cube => "Um cubo de 1 metro",
+        Template::Sphere => "Uma esfera de 1 metro",
+        Template::Plane => "Um quadrado de 1 metro no chão",
+        Template::PointLight => "Uma lâmpada que ilumina em todas as direções",
+        Template::SpotLight => "Uma lâmpada que ilumina em cone",
+        Template::Camera => "O ponto de vista da cena. Só pode haver uma",
+        Template::Sun => "A luz do sol. Só pode haver um",
+        Template::Sky => "As cores do céu. Só pode haver um",
+    }
+}
+
+pub(crate) fn act(act: Act) -> &'static str {
+    match act {
+        Act::New => "Começar uma cena nova",
+        Act::Open => "Abrir uma cena do projeto",
+        Act::Save => "Salvar a cena no arquivo dela",
+        Act::SaveAs => "Salvar a cena em outro arquivo",
+        Act::Undo => "Desfazer a última mudança",
+        Act::Redo => "Refazer o que foi desfeito",
+        Act::Create => "Criar uma entidade",
+        Act::Duplicate => "Duplicar a seleção, com o que está abaixo dela",
+        Act::Delete => "Apagar a seleção, com o que está abaixo dela",
+        Act::Rename => "Renomear a seleção",
+        Act::Frame => "Enquadrar a seleção, ou a cena toda",
+        Act::Tool(Tool::Move) => "Mover a seleção",
+        Act::Tool(Tool::Turn) => "Girar a seleção",
+        Act::Tool(Tool::Scale) => "Escalar a seleção",
+        Act::Play => "Testar o jogo com a cena como está agora",
+        Act::Escape => "Cancelar o arrasto, ou tirar a seleção",
+        Act::Shortcuts => "Mostrar os atalhos",
+    }
+}
+
+/// What the entity will be called in the file, while its name is typed.
+pub fn future_id(id: &str) -> String {
+    format!("Id: {id}")
+}
+
+pub fn snap(snap: Snap) -> String {
+    format!(
+        "Arredonda ao arrastar na vista: {} m, {} graus e {} na escala. Ctrl inverte",
+        snap.meters, snap.degrees, snap.scale
+    )
+}
+
+pub fn remove_component(name: &str) -> String {
+    format!("Remover {name}")
+}
+
+pub fn limits(min: &str, max: &str) -> String {
+    format!("De {min} a {max}")
+}
+
+/// How large a file is.
+pub fn size(bytes: u64) -> String {
+    match bytes {
+        0..1_000 => format!("{bytes} B"),
+        1_000..1_000_000 => format!("{} KB", bytes / 1_000),
+        _ => format!("{:.1} MB", bytes as f64 / 1e6).replace('.', ","),
+    }
 }
 
 pub fn tool(tool: Tool) -> &'static str {

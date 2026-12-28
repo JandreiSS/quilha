@@ -417,8 +417,12 @@ impl Renderer {
     }
 
     /// Draws `view` as a picture of its own, which does not depend on what was
-    /// drawn before. Takes the time of many frames.
-    pub(crate) fn render_still(
+    /// drawn before. Takes the time of many frames. The next [`Renderer::render`]
+    /// has nothing to go on from: its edges are not smooth yet.
+    ///
+    /// Call it where [`Renderer::render`] would be called. To get the image too,
+    /// use [`OffscreenTarget::capture`](crate::OffscreenTarget::capture).
+    pub fn render_still(
         &mut self,
         gpu: &Gpu,
         target: &wgpu::TextureView,
