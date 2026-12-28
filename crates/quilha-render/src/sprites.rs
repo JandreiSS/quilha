@@ -602,9 +602,9 @@ mod tests {
         for opacity in [0.0, -1.0] {
             assert!(!shown(Sprite { opacity, ..good }));
         }
-        // Finite, but not after the camera.
-        let transform = Mat4::from_scale(Vec3::splat(f32::MAX));
-        assert!(!shown(Sprite { transform, ..good }));
+        // Each finite, but not their sum.
+        let [center, right, up] = [Vec3::splat(f32::MAX); 3];
+        assert!(!is_in_view(center, right, up));
     }
 
     #[test]
