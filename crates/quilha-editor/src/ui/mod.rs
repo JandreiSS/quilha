@@ -8,6 +8,7 @@
 mod assets;
 mod dialogs;
 mod hierarchy;
+mod icons;
 mod inspector;
 mod language;
 mod notices;
