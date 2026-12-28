@@ -1,6 +1,6 @@
 //! The images of a 2D scene: read, sent to the GPU and turned into what to draw.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use bevy_ecs::component::Component;
@@ -21,62 +21,89 @@ use crate::EngineError;
 const MAX_FRAMES: u64 = 256;
 /// A pixel fainter than this is clicked through: 10% of 255, rounded up.
 const SOLID_ALPHA: u8 = 26;
+/// The most that the images of one scene may take on the GPU.
+pub(crate) const IMAGE_BUDGET: u64 = 1 << 30;
 
 /// What tells one image on the GPU from another: a path and its grid.
 pub(crate) type ImageKey = (String, SpriteSheet);
 
-/// Images on the GPU, by the path and the grid of the sprites that show them.
-pub type SpriteImages = HashMap<ImageKey, SpriteImageId>;
+/// Images on the GPU, by the path of the sprites that show them and then by
+/// their grid. In two steps, so that looking one up copies no path.
+pub type SpriteImages = HashMap<String, HashMap<SpriteSheet, SpriteImageId>>;
 
-pub(crate) fn image_key(sprite: &Sprite) -> ImageKey {
-    let sheet = SpriteSheet {
+pub(crate) fn sheet_of(sprite: &Sprite) -> SpriteSheet {
+    SpriteSheet {
         columns: sprite.columns as u32,
         rows: sprite.rows as u32,
         pixel: sprite.pixel,
-    };
-    (sprite.image.clone(), sheet)
+    }
 }
 
-/// The images that the sprites of `world` show.
+/// The images that the sprites of `world` show, those of one file together.
 pub(crate) fn wanted_images(world: &mut World) -> BTreeSet<ImageKey> {
     let mut query = world.query::<&Sprite>();
-    query.iter(world).map(image_key).collect()
-}
-
-/// Reads each image of `world` once. Paths are relative to `folder`. One that
-/// does not load is told in the log and left out.
-pub(crate) fn read_images(world: &mut World, folder: &Path) -> BTreeMap<ImageKey, RgbaImage> {
-    let mut files: HashMap<String, Option<RgbaImage>> = HashMap::new();
-    let mut images = BTreeMap::new();
-    for key in wanted_images(world) {
-        let file = files.entry(key.0.clone()).or_insert_with(|| {
-            load_image(&folder.join(&key.0))
-                .inspect_err(|error| tracing::warn!("a sprite is not drawn: {error}"))
-                .ok()
-        });
-        if let Some(image) = file {
-            let image = image.clone();
-            images.insert(key, image);
-        }
+    let mut wanted = BTreeSet::new();
+    for sprite in query.iter(world) {
+        wanted.insert((sprite.image.clone(), sheet_of(sprite)));
     }
-    images
+    wanted
 }
 
-/// Sends the images to the GPU. One that does not fit its grid is told in the
-/// log and left out; only a lost GPU is an error.
-pub(crate) fn upload_images(
-    images: BTreeMap<ImageKey, RgbaImage>,
+/// What an image of this size takes on the GPU, with its mipmaps.
+pub(crate) fn gpu_bytes(width: u32, height: u32) -> u64 {
+    u64::from(width) * u64::from(height) * 4 * 4 / 3
+}
+
+/// Why images that take `total` bytes on the GPU do not fit in `budget`.
+pub(crate) fn budget_problem(total: u64, budget: u64) -> Option<String> {
+    let mib = |bytes: u64| bytes.div_ceil(1 << 20);
+    (total > budget).then(|| {
+        format!(
+            "with it, the images of the sprites take {} MiB on the GPU, more than {}. Use \
+             smaller images, or the same columns, rows and pixel in the sprites that share one",
+            mib(total),
+            mib(budget)
+        )
+    })
+}
+
+/// Reads each file that the sprites of `world` show once and sends all its grids
+/// to the GPU before reading the next, so that only one is in memory. Paths are
+/// relative to `folder`. What does not load, does not fit its grid or passes
+/// `budget` is told in the log and left out; only a lost GPU is an error.
+pub(crate) fn load_sprite_images(
+    world: &mut World,
+    folder: &Path,
+    budget: u64,
     gpu: &Gpu,
     renderer: &mut Renderer,
 ) -> Result<SpriteImages, EngineError> {
     let mut sent = SpriteImages::new();
-    for (key, image) in images {
-        match renderer.add_sprite_image(gpu, &image, key.1) {
+    let mut used = 0;
+    let mut read: Option<(String, Option<RgbaImage>)> = None;
+    for (path, sheet) in wanted_images(world) {
+        if read.as_ref().is_none_or(|(last, _)| *last != path) {
+            // The one before is dropped first.
+            drop(read.take());
+            let image = load_image(&folder.join(&path))
+                .map_err(|error| tracing::warn!("a sprite is not drawn: {error}"));
+            read = Some((path.clone(), image.ok()));
+        }
+        let Some((_, Some(image))) = &read else {
+            continue;
+        };
+        let total = used + gpu_bytes(image.width(), image.height());
+        if let Some(problem) = budget_problem(total, budget) {
+            tracing::error!("a sprite of {path:?} is not drawn: {problem}");
+            continue;
+        }
+        match renderer.add_sprite_image(gpu, image, sheet) {
             Ok(id) => {
-                sent.insert(key, id);
+                used = total;
+                sent.entry(path).or_default().insert(sheet, id);
             }
             Err(error @ RenderError::DeviceLost(_)) => return Err(error.into()),
-            Err(error) => tracing::warn!("a sprite of {:?} is not drawn: {error}", key.0),
+            Err(error) => tracing::warn!("a sprite of {path:?} is not drawn: {error}"),
         }
     }
     Ok(sent)
@@ -146,18 +173,38 @@ fn animation_frame(animation: &SpriteAnimation, steps: u64) -> u32 {
 
 /// The frame that `entity` shows now: that of its animation, if it has one.
 pub(crate) fn shown_frame(world: &World, entity: Entity, sprite: &Sprite) -> u32 {
-    let Some(animation) = world.get::<SpriteAnimation>(entity) else {
+    let animation = world.get::<SpriteAnimation>(entity);
+    frame_of(sprite, animation, world.get::<SpriteClock>(entity))
+}
+
+fn frame_of(
+    sprite: &Sprite,
+    animation: Option<&SpriteAnimation>,
+    clock: Option<&SpriteClock>,
+) -> u32 {
+    let Some(animation) = animation else {
         return sprite.frame as u32;
     };
-    let clock = world.get::<SpriteClock>(entity);
     let clock = clock.filter(|clock| clock.is_of(animation));
     animation_frame(animation, clock.map_or(0, |clock| clock.steps))
 }
 
 /// The square of side 1 of a sprite, at its size.
 fn square(sprite: &Sprite, matrix: Mat4) -> Mat4 {
-    matrix * Mat4::from_scale(Vec3::new(sprite.width, sprite.height, 1.0))
+    Mat4::from_cols(
+        matrix.x_axis * sprite.width,
+        matrix.y_axis * sprite.height,
+        matrix.z_axis,
+        matrix.w_axis,
+    )
 }
+
+/// What of an entity makes its picture.
+type Shown = (
+    &'static Sprite,
+    Option<&'static SpriteAnimation>,
+    Option<&'static SpriteClock>,
+);
 
 /// What the renderer draws for the sprites of `world`, in the order of the
 /// hierarchy, which decides between equal `layer` and `order`. One whose image
@@ -171,12 +218,33 @@ pub fn extract_sprites(
         return Vec::new();
     }
     let placed = walk(world, alpha);
-    let drawn = placed.into_iter().filter_map(|(entity, matrix)| {
-        let sprite = world.get::<Sprite>(entity)?;
+    extract_or_tell(world, images, &placed, |_| {})
+}
+
+/// [`extract_sprites`] with the walk of `world` already made, giving `missed`
+/// each sprite without its image.
+pub(super) fn extract_or_tell(
+    world: &mut World,
+    images: &SpriteImages,
+    placed: &[(Entity, Mat4)],
+    mut missed: impl FnMut(&Sprite),
+) -> Vec<render::Sprite> {
+    // All of an entity is looked up once, which matters with thousands.
+    // Not `try_query`, which finds nothing where no entity was ever animated.
+    let sprites = world.query::<Shown>();
+    let world = &*world;
+    let mut drawn = Vec::with_capacity(placed.len());
+    drawn.extend(placed.iter().filter_map(|&(entity, matrix)| {
+        let (sprite, animation, clock) = sprites.get_manual(world, entity).ok()?;
+        let sheets = images.get(sprite.image.as_str());
+        let Some(&image) = sheets.and_then(|sheets| sheets.get(&sheet_of(sprite))) else {
+            missed(sprite);
+            return None;
+        };
         Some(render::Sprite {
-            image: *images.get(&image_key(sprite))?,
+            image,
             transform: square(sprite, matrix),
-            frame: shown_frame(world, entity, sprite),
+            frame: frame_of(sprite, animation, clock),
             flip_x: sprite.flip_x,
             color: Vec3::from_array(sprite.color),
             opacity: sprite.opacity,
@@ -184,8 +252,8 @@ pub fn extract_sprites(
             layer: sprite.layer,
             order: sprite.order,
         })
-    });
-    drawn.collect()
+    }));
+    drawn
 }
 
 /// Why an image of `width` by `height` pixels cannot be cut as `sheet`.
@@ -215,6 +283,9 @@ pub fn check_sprites(document: &Document) -> Vec<SceneError> {
     // The size of each image, read once.
     let mut read: HashMap<&str, Result<(u32, u32), String>> = HashMap::new();
     let mut errors = Vec::new();
+    // Each pair of file and grid is on the GPU once.
+    let mut counted = BTreeSet::new();
+    let mut used = 0;
     for entity in document.entities() {
         for data in &entity.components {
             let ComponentData::Sprite(sprite) = data else {
@@ -227,9 +298,21 @@ pub fn check_sprites(document: &Document) -> Vec<SceneError> {
             });
             let message = match size {
                 Err(message) => message.clone(),
-                Ok((width, height)) => match grid_problem(*width, *height, image_key(sprite).1) {
+                Ok((width, height)) => match grid_problem(*width, *height, sheet_of(sprite)) {
                     Some(problem) => format!("{}: {problem}", file.display()),
-                    None => continue,
+                    None => {
+                        if !counted.insert((sprite.image.as_str(), sheet_of(sprite))) {
+                            continue;
+                        }
+                        let total = used + gpu_bytes(*width, *height);
+                        match budget_problem(total, IMAGE_BUDGET) {
+                            Some(problem) => format!("{}: {problem}", file.display()),
+                            None => {
+                                used = total;
+                                continue;
+                            }
+                        }
+                    }
                 },
             };
             errors.push(SceneError {
@@ -277,15 +360,17 @@ pub(crate) fn pick_sprite(
         let Some(sprite) = world.get::<Sprite>(entity) else {
             continue;
         };
-        // Behind what was found, it does not need to be looked at.
+        // Behind what was found, it does not need to be looked at. As the
+        // renderer sorts, -0 is 0.
         let behind = top.is_some_and(|(top, ..)| {
-            let layers = sprite.layer.total_cmp(&top.layer);
-            layers.then(sprite.order.total_cmp(&top.order)).is_lt()
+            let layers = (sprite.layer + 0.0).total_cmp(&(top.layer + 0.0));
+            let orders = (sprite.order + 0.0).total_cmp(&(top.order + 0.0));
+            layers.then(orders).is_lt()
         });
         let Some(mask) = masks.get(&sprite.image) else {
             continue;
         };
-        let (_, sheet) = image_key(sprite);
+        let sheet = sheet_of(sprite);
         if behind || sprite.opacity <= 0.0 || grid_problem(mask.width, mask.height, sheet).is_some()
         {
             continue;
@@ -552,6 +637,8 @@ mod tests {
         assert_eq!(clicked(&[solid(1.0, 0.0), solid(0.0, 9.0)], 0.0), Some(0));
         assert_eq!(clicked(&[solid(0.0, 1.0), solid(0.0, 0.0)], 0.0), Some(0));
         assert_eq!(clicked(&[solid(0.0, 0.0), solid(0.0, 0.0)], 0.0), Some(1));
+        // As the renderer draws them, -0 is not behind 0.
+        assert_eq!(clicked(&[solid(0.0, 0.0), solid(-0.0, -0.0)], 0.0), Some(1));
     }
 
     fn scene_2d(entities: &[EntityRecord]) -> (World, render::Scene) {
@@ -668,6 +755,47 @@ mod tests {
     }
 
     #[test]
+    fn images_past_the_budget_are_left_out() {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let folder = Folder::new("sprite-budget");
+        let document = small_scene(&folder);
+        let mut world = World::new();
+        spawn(&mut world, document.entities());
+        let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+        // Room for the 8x4 of the hero and not for the 4x4 of the square too.
+        let budget = gpu_bytes(8, 4);
+        let sent = load_sprite_images(&mut world, &folder.0, budget, &gpu, &mut renderer);
+        let sent: Vec<String> = sent.unwrap().into_keys().collect();
+        assert_eq!(sent, ["hero.png"]);
+        assert_eq!(budget_problem(budget, budget), None);
+        let problem = budget_problem(3 << 20, 1 << 20).unwrap();
+        assert!(
+            problem.contains("3 MiB") && problem.contains("Use smaller"),
+            "{problem}"
+        );
+    }
+
+    #[test]
+    fn a_scene_without_animations_is_drawn() {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let folder = Folder::new("sprite-still");
+        picture(&folder, "ball.png", 4, 4);
+        let mut world = World::new();
+        world.spawn(Sprite {
+            image: "ball.png".to_owned(),
+            ..Default::default()
+        });
+        let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+        let budget = IMAGE_BUDGET;
+        let images = load_sprite_images(&mut world, &folder.0, budget, &gpu, &mut renderer);
+        assert_eq!(extract_sprites(&mut world, &images.unwrap(), 1.0).len(), 1);
+    }
+
+    #[test]
     fn a_preview_loads_images_as_they_change_and_picks_them() {
         let Some(gpu) = gpu() else {
             return;
@@ -690,6 +818,23 @@ mod tests {
             colors(&target.capture(&gpu, renderer, View::Scene(&scene)).unwrap())
         };
         assert_eq!(shoot(&mut preview, &mut renderer), [RED, ORANGE, BLUE]);
+
+        // Another grid, as while its number is dragged, and back, as by undo.
+        let first = preview.scene(None);
+        let other = Sprite {
+            image: "hero.png".to_owned(),
+            layer: 1.0,
+            ..Default::default()
+        };
+        preview.show("hero", ComponentData::Sprite(other));
+        load(&mut preview, &mut renderer);
+        let old = target.capture(&gpu, &mut renderer, View::Scene(&first));
+        // What no sprite shows was freed: only the square is left of it.
+        assert_eq!(colors(&old.unwrap()), [ORANGE, ORANGE, BLUE]);
+        preview.restore("hero");
+        load(&mut preview, &mut renderer);
+        assert_eq!(shoot(&mut preview, &mut renderer), [RED, ORANGE, BLUE]);
+
         let click = |preview: &Preview, x: f32| {
             let ray = Ray {
                 origin: Vec3::new(x, 3.0, 50.0),

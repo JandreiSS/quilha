@@ -8,18 +8,18 @@ use bevy_ecs::entity::Entity;
 use bevy_ecs::query::With;
 use bevy_ecs::world::World;
 use glam::Vec3;
-use quilha_render::{self as render, Gpu, Renderer, View};
+use quilha_render::{self as render, Gpu, Renderer, SpriteSheet, View};
 
 use super::light_file::{bake_command, find_light};
 use super::models::{Fingerprints, ModelFiles, missing_clip, read_models, upload_models};
 use super::sprites::{
-    ImageKey, SpriteImages, advance_sprites, extract_sprites, read_images, upload_images,
+    IMAGE_BUDGET, SpriteImages, advance_sprites, extract_or_tell, load_sprite_images, sheet_of,
     wanted_images,
 };
-use super::world::{FallbackCamera, active_camera};
+use super::world::{FallbackCamera, active_camera, extract_placed, walk};
 use super::{
-    Animation, Camera, Camera2d, Document, EntityRecord, GpuModel, Model, Models, Transform,
-    extract, spawn,
+    Animation, Camera, Camera2d, Document, EntityRecord, GpuModel, Model, Models, Sprite,
+    Transform, extract, spawn,
 };
 use crate::animation::advance;
 use crate::{App, EngineError, FlyCamera, Input};
@@ -40,7 +40,7 @@ pub struct SceneApp {
     missing_clips: HashSet<(String, String)>,
     images: SpriteImages,
     /// Already in the log.
-    missing_images: HashSet<ImageKey>,
+    missing_images: HashMap<String, HashSet<SpriteSheet>>,
     /// Seconds of the sprites' animations still to be stepped.
     sprite_time: f32,
     loaded: bool,
@@ -78,7 +78,7 @@ impl SceneApp {
             models,
             missing_clips: HashSet::new(),
             images: SpriteImages::new(),
-            missing_images: HashSet::new(),
+            missing_images: HashMap::new(),
             sprite_time: 0.0,
             loaded: false,
             document: None,
@@ -162,12 +162,16 @@ impl SceneApp {
     /// What to draw now. `alpha` as in [`extract`].
     pub(crate) fn refresh(&mut self, alpha: f32) {
         self.warn_about_missing_clips();
-        self.scene = extract(&mut self.world, &self.models, alpha);
-        self.scene.sprites = extract_sprites(&mut self.world, &self.images, alpha);
+        // One walk for both: it is most of the cost of many entities.
+        let placed = walk(&mut self.world, alpha);
+        self.scene = extract_placed(&mut self.world, &self.models, &placed, alpha);
+        let (told, loaded) = (&mut self.missing_images, self.loaded);
+        self.scene.sprites = extract_or_tell(&mut self.world, &self.images, &placed, |sprite| {
+            if loaded {
+                warn_about_missing_image(told, sprite);
+            }
+        });
         self.scene.light = self.light;
-        if self.loaded {
-            self.warn_about_missing_images();
-        }
     }
 
     /// What is drawn over the scene until the next [`Self::refresh`].
@@ -184,23 +188,6 @@ impl SceneApp {
                 && self.missing_clips.insert((path.clone(), clip.clone()))
             {
                 tracing::warn!("{problem}");
-            }
-        }
-    }
-
-    /// Says once that the image or the grid a sprite changed to while running
-    /// is not on the GPU. Those of the scene were told when loading.
-    fn warn_about_missing_images(&mut self) {
-        for key in wanted_images(&mut self.world) {
-            if !self.images.contains_key(&key) && !self.missing_images.contains(&key) {
-                let (path, sheet) = &key;
-                tracing::warn!(
-                    "a sprite is not drawn: {path:?} in {} columns and {} rows was not loaded. \
-                     Put it in the scene from the start",
-                    sheet.columns,
-                    sheet.rows
-                );
-                self.missing_images.insert(key);
             }
         }
     }
@@ -282,6 +269,24 @@ impl SceneApp {
     }
 }
 
+/// Says once that the image or the grid a sprite changed to while running is not
+/// on the GPU. Those of the scene were told when loading.
+fn warn_about_missing_image(told: &mut HashMap<String, HashSet<SpriteSheet>>, sprite: &Sprite) {
+    let sheet = sheet_of(sprite);
+    let sheets = told.get(sprite.image.as_str());
+    if sheets.is_some_and(|sheets| sheets.contains(&sheet)) {
+        return;
+    }
+    tracing::warn!(
+        "a sprite is not drawn: {:?} in {} columns and {} rows was not loaded. Put it in the \
+         scene from the start",
+        sprite.image,
+        sheet.columns,
+        sheet.rows
+    );
+    told.entry(sprite.image.clone()).or_default().insert(sheet);
+}
+
 impl App for SceneApp {
     fn title(&self) -> &str {
         &self.title
@@ -297,13 +302,16 @@ impl App for SceneApp {
         let (models, fingerprints) = upload_models(&mut files, &self.folder, gpu, renderer)?;
         self.files = Some(files);
         self.models = models;
-        let pictures = read_images(&mut self.world, &self.folder);
-        self.images = upload_images(pictures, gpu, renderer)?;
+        let budget = IMAGE_BUDGET;
+        self.images = load_sprite_images(&mut self.world, &self.folder, budget, gpu, renderer)?;
         // What did not load is already in the log.
-        let missing = wanted_images(&mut self.world).into_iter();
-        self.missing_images = missing
-            .filter(|key| !self.images.contains_key(key))
-            .collect();
+        self.missing_images = HashMap::new();
+        for (path, sheet) in wanted_images(&mut self.world) {
+            let sheets = self.images.get(&path);
+            if !sheets.is_some_and(|sheets| sheets.contains_key(&sheet)) {
+                self.missing_images.entry(path).or_default().insert(sheet);
+            }
+        }
         self.loaded = true;
         self.load_light(gpu, renderer, fingerprints)?;
         self.refresh(1.0);

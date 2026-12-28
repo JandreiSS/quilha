@@ -10,13 +10,14 @@ use bevy_ecs::name::Name;
 use bevy_ecs::world::World;
 use glam::{Mat4, Vec3};
 use quilha_assets::{RgbaImage, load_gltf, load_image};
-use quilha_render::{self as render, Gpu, RenderError, Renderer};
+use quilha_render::{self as render, Gpu, RenderError, Renderer, SpriteImageId};
 
 use super::light_file::{compare_light, read_light, static_entities, uses_light};
 use super::models::{Fingerprints, ModelFiles, send};
 use super::pick::{Hull, Ray, hit_model, hit_shape, shape_bounds};
 use super::sprites::{
-    ImageKey, Mask, Masks, SpriteImages, extract_sprites, pick_sprite, wanted_images,
+    IMAGE_BUDGET, ImageKey, Mask, Masks, SpriteImages, budget_problem, extract_sprites, gpu_bytes,
+    pick_sprite, wanted_images,
 };
 use super::{
     ComponentData, Document, EntityRecord, LightStatus, Model, Models, SceneId, Shape, Sprite,
@@ -51,6 +52,12 @@ pub struct Preview {
     reading: Option<Reading>,
 
     images: SpriteImages,
+    /// What each of them takes on the GPU.
+    image_bytes: HashMap<ImageKey, u64>,
+    /// Those that did not fit: tried again when others are freed.
+    over_budget: BTreeSet<ImageKey>,
+    /// Of another folder, to be freed by the next [`Self::load`].
+    left: Vec<SpriteImageId>,
     /// Of the images that are on the GPU.
     masks: Masks,
     image_errors: BTreeMap<ImageKey, String>,
@@ -101,6 +108,9 @@ impl Preview {
             errors: BTreeMap::new(),
             reading: None,
             images: SpriteImages::new(),
+            image_bytes: HashMap::new(),
+            over_budget: BTreeSet::new(),
+            left: Vec::new(),
             masks: Masks::new(),
             image_errors: BTreeMap::new(),
             reading_image: None,
@@ -165,13 +175,57 @@ impl Preview {
             self.fingerprints.clear();
             self.errors.clear();
             self.reading = None;
-            self.images.clear();
-            self.masks.clear();
+            self.leave_images();
             self.image_errors.clear();
             self.reading_image = None;
         }
         self.path = path.map(Path::to_owned);
         self.light = None;
+    }
+
+    /// Forgets the images on the GPU, which the next [`Self::load`] frees.
+    fn leave_images(&mut self) {
+        let sheets = self.images.drain().flat_map(|(_, sheets)| sheets);
+        self.left.extend(sheets.map(|(_, id)| id));
+        self.image_bytes.clear();
+        self.over_budget.clear();
+        self.masks.clear();
+    }
+
+    /// Takes the place of `old`, of which [`Self::load`] frees what was on the
+    /// GPU. Without it, the images of `old` stay in the renderer.
+    pub fn replace(&mut self, mut old: Preview) {
+        old.leave_images();
+        self.left.append(&mut old.left);
+    }
+
+    /// Frees the images that no sprite shows, so that trying columns, rows or
+    /// files does not fill the GPU. One asked for again is read again.
+    fn free_images(&mut self, wanted: &BTreeSet<ImageKey>, renderer: &mut Renderer) {
+        for id in self.left.drain(..) {
+            renderer.remove_sprite_image(id);
+        }
+        let used: Vec<ImageKey> = self.image_bytes.keys().cloned().collect();
+        let mut freed = false;
+        for key in used.iter().filter(|key| !wanted.contains(key)) {
+            let (path, sheet) = key;
+            if let Some(sheets) = self.images.get_mut(path) {
+                if let Some(id) = sheets.remove(sheet) {
+                    renderer.remove_sprite_image(id);
+                }
+                if sheets.is_empty() {
+                    self.images.remove(path);
+                    self.masks.remove(path);
+                }
+            }
+            self.image_bytes.remove(key);
+            freed = true;
+        }
+        if freed {
+            for key in std::mem::take(&mut self.over_budget) {
+                self.image_errors.remove(&key);
+            }
+        }
     }
 
     /// Gives an entity the components of its record. It is still the same entity,
@@ -224,6 +278,9 @@ impl Preview {
     }
 
     fn load_images(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<bool, EngineError> {
+        let wanted = wanted_images(&mut self.world);
+        self.free_images(&wanted, renderer);
+
         if let Some(reading) = &self.reading_image {
             let result = match reading.result.try_recv() {
                 Err(TryRecvError::Empty) => return Ok(true),
@@ -235,33 +292,19 @@ impl Preview {
                 )),
             };
             if let Some(ReadingImage { key, file, .. }) = self.reading_image.take() {
-                let sent =
-                    result.and_then(
-                        |image| match renderer.add_sprite_image(gpu, &image, key.1) {
-                            Ok(id) => Ok(Ok((id, Mask::of(&image)))),
-                            Err(error @ RenderError::DeviceLost(_)) => Ok(Err(error)),
-                            Err(error) => Err(format!("{}: {error}", file.display())),
-                        },
-                    );
-                match sent {
-                    Ok(Ok((id, mask))) => {
-                        self.masks.insert(key.0.clone(), mask);
-                        self.images.insert(key, id);
-                    }
-                    Ok(Err(lost)) => return Err(lost.into()),
-                    Err(error) => {
-                        self.image_errors.insert(key, error);
-                    }
+                // Nothing may have been waiting for it anymore.
+                if wanted.contains(&key) {
+                    self.receive_image(key, &file, result, gpu, renderer)?;
                 }
             }
         }
 
-        let wanted = wanted_images(&mut self.world);
         // What nothing uses anymore is not wrong.
         self.image_errors.retain(|key, _| wanted.contains(key));
-        let missing = wanted
-            .into_iter()
-            .find(|key| !self.images.contains_key(key) && !self.image_errors.contains_key(key));
+        self.over_budget.retain(|key| wanted.contains(key));
+        let missing = wanted.into_iter().find(|key| {
+            !self.image_bytes.contains_key(key) && !self.image_errors.contains_key(key)
+        });
         let Some(key) = missing else {
             return Ok(false);
         };
@@ -279,6 +322,44 @@ impl Preview {
             }
         }
         Ok(true)
+    }
+
+    fn receive_image(
+        &mut self,
+        key: ImageKey,
+        file: &Path,
+        read: Result<RgbaImage, String>,
+        gpu: &Gpu,
+        renderer: &mut Renderer,
+    ) -> Result<(), EngineError> {
+        let image = match read {
+            Ok(image) => image,
+            Err(error) => {
+                self.image_errors.insert(key, error);
+                return Ok(());
+            }
+        };
+        let bytes = gpu_bytes(image.width(), image.height());
+        let total = self.image_bytes.values().sum::<u64>() + bytes;
+        if let Some(problem) = budget_problem(total, IMAGE_BUDGET) {
+            let error = format!("{}: {problem}", file.display());
+            self.over_budget.insert(key.clone());
+            self.image_errors.insert(key, error);
+            return Ok(());
+        }
+        match renderer.add_sprite_image(gpu, &image, key.1) {
+            Ok(id) => {
+                self.masks.insert(key.0.clone(), Mask::of(&image));
+                self.image_bytes.insert(key.clone(), bytes);
+                self.images.entry(key.0).or_default().insert(key.1, id);
+            }
+            Err(error @ RenderError::DeviceLost(_)) => return Err(error.into()),
+            Err(error) => {
+                let error = format!("{}: {error}", file.display());
+                self.image_errors.insert(key, error);
+            }
+        }
+        Ok(())
     }
 
     fn load_models(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<bool, EngineError> {
@@ -370,6 +451,7 @@ impl Preview {
     pub fn retry_models(&mut self) {
         self.errors.clear();
         self.image_errors.clear();
+        self.over_budget.clear();
     }
 
     /// Why each image that failed is not drawn, by [`Sprite::image`].

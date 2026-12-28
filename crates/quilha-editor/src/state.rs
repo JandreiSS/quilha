@@ -1126,7 +1126,8 @@ impl Editor {
 
     fn replace_document(&mut self, document: Document) {
         self.document = document;
-        self.preview = Preview::new(&self.document);
+        let old = std::mem::replace(&mut self.preview, Preview::new(&self.document));
+        self.preview.replace(old);
         let fly = self.view.fly;
         self.view = first_view(&self.document, &mut self.preview);
         self.view.fly = fly;

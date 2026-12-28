@@ -171,9 +171,37 @@ const FLAT_DISTANCE: f32 = 1000.0;
 /// before the last step (0) to where it is (1).
 pub fn extract(world: &mut World, models: &Models, alpha: f32) -> render::Scene {
     let placed = walk(world, alpha);
+    extract_placed(world, models, &placed, alpha)
+}
+
+/// Whether anything has a `C`, without asking every entity.
+fn any<C: Component>(world: &mut World) -> bool {
+    world.query::<&C>().iter(world).next().is_some()
+}
+
+/// [`extract`] with the walk of `world` at `alpha` already made.
+pub(super) fn extract_placed(
+    world: &mut World,
+    models: &Models,
+    placed: &[(Entity, Mat4)],
+    alpha: f32,
+) -> render::Scene {
+    // Scenes of thousands of sprites have none of most of these: looking for
+    // them in every entity would cost more than the sprites.
+    let modeled = !models.is_empty() && any::<Model>(world);
+    let points = any::<PointLight>(world);
+    let spots = any::<SpotLight>(world);
+    let shapes = any::<Shape>(world);
+    let cameras = any::<Camera>(world);
+    let (flats, fogs) = (any::<Camera2d>(world), any::<Fog>(world));
+    let volumes = any::<LightVolume>(world);
+    let (suns, skies) = (any::<Sun>(world), any::<Sky>(world));
+    let world = &*world;
+    let placed_if = |any: bool| if any { placed } else { &[] };
     let mut scene = render::Scene::default();
     let mut poser = Poser::default();
-    for &(entity, matrix) in &placed {
+    let things = modeled || points || spots || shapes;
+    for &(entity, matrix) in placed_if(things) {
         let model = world.get::<Model>(entity);
         if let Some(model) = model.and_then(|model| models.get(&model.path)) {
             let first_pose = scene.poses.len();
@@ -239,7 +267,7 @@ pub fn extract(world: &mut World, models: &Models, alpha: f32) -> render::Scene 
             key: key(entity, 0),
         });
     }
-    if let Some((entity, matrix)) = choose_camera(world, &placed)
+    if let Some((entity, matrix)) = choose_camera(world, placed_if(cameras))
         && let Some(lens) = world.get::<Camera>(entity)
     {
         place_camera(&mut scene.camera, lens, matrix);
@@ -247,7 +275,7 @@ pub fn extract(world: &mut World, models: &Models, alpha: f32) -> render::Scene 
         scene.camera.shot = entity.to_bits();
         scene.effects.bloom = lens.bloom;
     }
-    let flat = placed
+    let flat = placed_if(flats)
         .iter()
         .find_map(|&(entity, matrix)| Some((entity, matrix, world.get::<Camera2d>(entity)?)));
     if let Some((entity, matrix, lens)) = flat {
@@ -263,7 +291,7 @@ pub fn extract(world: &mut World, models: &Models, alpha: f32) -> render::Scene 
             ..Default::default()
         };
     }
-    scene.fog = placed
+    scene.fog = placed_if(fogs)
         .iter()
         .find_map(|&(entity, _)| world.get::<Fog>(entity))
         .map(|fog| render::Fog {
@@ -272,14 +300,14 @@ pub fn extract(world: &mut World, models: &Models, alpha: f32) -> render::Scene 
             anisotropy: fog.anisotropy,
         });
     // The first one, as `bake_settings` takes it.
-    scene.volume = placed.iter().find_map(|&(entity, matrix)| {
+    scene.volume = placed_if(volumes).iter().find_map(|&(entity, matrix)| {
         let volume = world.get::<LightVolume>(entity)?;
         Some(render::LightVolume {
             transform: matrix,
             spacing: volume.spacing,
         })
     });
-    if let Some(sun) = placed
+    if let Some(sun) = placed_if(suns)
         .iter()
         .find_map(|&(entity, _)| world.get::<Sun>(entity))
     {
@@ -289,7 +317,7 @@ pub fn extract(world: &mut World, models: &Models, alpha: f32) -> render::Scene 
             shadow_distance: sun.shadow_distance,
         };
     }
-    if let Some(sky) = placed
+    if let Some(sky) = placed_if(skies)
         .iter()
         .find_map(|&(entity, _)| world.get::<Sky>(entity))
     {
