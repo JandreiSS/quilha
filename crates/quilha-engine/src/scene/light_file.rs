@@ -26,8 +26,8 @@ use thiserror::Error;
 
 use super::models::Fingerprints;
 use super::{
-    Body, Camera, ComponentData, ComponentKind, Document, EntityRecord, Fog, LightVolume, Material,
-    Model, PointLight, ReflectionProbe, Shape, Sky, SpotLight, Sun, Transform,
+    Body, Body2d, Camera, ComponentData, ComponentKind, Document, EntityRecord, Fog, LightVolume,
+    Material, Model, PointLight, ReflectionProbe, Shape, Sky, SpotLight, Sun, Transform,
 };
 
 const MAGIC: &[u8; 8] = b"QLHLIGHT";
@@ -322,8 +322,10 @@ pub(crate) fn static_entities(document: &Document) -> Vec<EntityRecord> {
             matches!(
                 data,
                 ComponentData::Walker(_)
+                    | ComponentData::Walker2d(_)
                     | ComponentData::Animation(_)
                     | ComponentData::Body(Body::Dynamic | Body::Kinematic)
+                    | ComponentData::Body2d(Body2d::Dynamic | Body2d::Kinematic)
             )
         });
         let carried = entity
@@ -427,7 +429,7 @@ pub(crate) fn scene_key(document: &Document, loaded: Fingerprints) -> Result<u64
 /// It is made of the values written in the scene, not of matrices, whose sines
 /// and cosines differ between systems. The camera, the fog, the shadow distance
 /// of the sun, names and ids do not count, and neither does what moves (see
-/// [`Body`], [`Walker`](super::Walker) and [`Animation`](super::Animation)) nor
+/// [`Body`], [`Body2d`], [`Walker`](super::Walker), [`Walker2d`](super::Walker2d) and [`Animation`](super::Animation)) nor
 /// physics.
 pub fn light_key(document: &Document, models: &HashMap<String, u64>) -> u64 {
     let entities = static_entities(document);
@@ -818,6 +820,24 @@ mod tests {
         let document = Document::from_ron(text, Path::new("test.ron")).unwrap();
         // Else it would ask for a bake that finds nothing to do.
         assert_eq!(check_light(&document).unwrap(), LightStatus::NotUsed);
+    }
+
+    #[test]
+    fn what_moves_in_2d_is_left_out_as_in_3d() {
+        let text = r#"(version: 1, entities: [
+            (id: "eye", components: [Camera2d()]),
+            (id: "ground", components: [BoxCollider2d()]),
+            (id: "crate", components: [Body2d(Dynamic), BoxCollider2d()]),
+            (id: "gate", components: [Body2d(Kinematic), BoxCollider2d()]),
+            (id: "hero", components: [Walker2d()]),
+            (id: "picture", parent: "hero", components: [Sprite(image: "a.png")]),
+        ])"#;
+        let document = Document::from_ron(text, Path::new("test.ron")).unwrap();
+        let still: Vec<String> = static_entities(&document)
+            .into_iter()
+            .map(|entity| entity.id)
+            .collect();
+        assert_eq!(still, ["eye", "ground"]);
     }
 
     #[test]
