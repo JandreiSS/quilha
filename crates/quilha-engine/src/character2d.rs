@@ -29,7 +29,7 @@ const CUT: f32 = 0.5;
 
 /// What a [`Walker2d`](crate::scene::Walker2d) is doing. [`Stage::walk2d`] adds
 /// and writes it; for the rules of a game it is only to read.
-#[derive(Component, Debug, Clone, Default, PartialEq)]
+#[derive(Component, Debug, Clone, PartialEq)]
 pub struct Walker2dState {
     /// Stands on something, not too steep.
     pub grounded: bool,
@@ -51,6 +51,25 @@ pub struct Walker2dState {
     jumped: bool,
     /// Letting the key go still shortens the jump.
     cuttable: bool,
+}
+
+impl Default for Walker2dState {
+    /// As one that has long left the ground: what starts or is put in the air
+    /// does not jump there.
+    fn default() -> Self {
+        Self {
+            grounded: false,
+            velocity: Vec2::ZERO,
+            facing_left: false,
+            leaning: false,
+            going: 0.0,
+            rising: 0.0,
+            air: u8::MAX,
+            asked: 0,
+            jumped: false,
+            cuttable: false,
+        }
+    }
 }
 
 impl Stage<'_> {
@@ -188,15 +207,20 @@ fn go(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use quilha_render::{Overlay, View};
 
     use super::*;
+    use crate::Impact2d;
     use crate::scene::Document;
     use crate::{App, EngineError, Game, GameApp, simulate};
 
-    /// Walks with the walker, and pauses with [`Action::Pause`].
+    /// Walks with the walker, and pauses with [`Action::Pause`]. It puts the
+    /// walker where the second says, once, and keeps the hits of the last step
+    /// in the third.
     #[derive(Default)]
-    struct Walks(Option<Entity>);
+    struct Walks(Option<Entity>, Cell<Option<Vec2>>, Vec<Impact2d>);
 
     impl Game for Walks {
         fn start(&mut self, stage: &mut Stage) -> Result<(), EngineError> {
@@ -207,6 +231,11 @@ mod tests {
         fn step(&mut self, stage: &mut Stage, input: &Input) {
             if input.pressed(Action::Pause) {
                 *stage.paused = !*stage.paused;
+            }
+            self.2 = stage.physics2d.impacts().to_vec();
+            if let Some(to) = self.1.take() {
+                stage.physics2d.place(stage.world, self.0.unwrap(), to, 0.0);
+                return;
             }
             stage.walk2d(self.0.unwrap(), input);
         }
@@ -242,6 +271,14 @@ mod tests {
              Body2d(Dynamic), \
              BoxCollider2d(width: {side:?}, height: {side:?}, friction: 0.5, mass: {mass:?})])"
         )
+    }
+
+    /// As a game moves what is kinematic, before a step.
+    fn move_to(app: &mut GameApp<Walks>, id: &str, to: Vec2) {
+        let entity = app.scene().entity(id).unwrap();
+        let world = app.scene_mut().world_mut();
+        let mut place = world.get_mut::<Transform>(entity).unwrap();
+        (place.position[0], place.position[1]) = (to.x, to.y);
     }
 
     fn hold(actions: &[Action], steps: usize) -> impl Iterator<Item = Input> {
@@ -362,6 +399,123 @@ mod tests {
             simulate(&mut app, [press(Action::Jump)]);
             simulate(&mut app, hold(&[Action::Jump], before + 2));
             assert_eq!(!state(&app).grounded, taken, "{before} of {total}");
+        }
+    }
+
+    #[test]
+    fn it_does_not_jump_in_the_air_it_starts_or_is_put_in() {
+        let jumps = |app: &mut GameApp<Walks>| {
+            simulate(app, [press(Action::Jump)]);
+            state(app).velocity.y > 0.0
+        };
+        assert!(!jumps(&mut app(0.0, 3.0, "")));
+
+        let mut placed = app(0.0, 0.0, "");
+        simulate(&mut placed, hold(&[], 20));
+        let walker = placed.game().0.unwrap();
+        placed.game().1.set(Some(Vec2::new(0.0, 3.0)));
+        simulate(&mut placed, hold(&[], 1));
+        assert!(feet(&placed).y > 2.9, "{walker:?} {}", feet(&placed));
+        assert!(!jumps(&mut placed));
+    }
+
+    #[test]
+    fn a_gate_that_moves_into_it_leaves_it_outside() {
+        let gate = "(id: \"gate\", components: [Transform(position: (3.0, 1.5, 0.0)), \
+             Body2d(Kinematic), BoxCollider2d(width: 0.5, height: 3.0)])";
+        let mut app = app(0.0, 0.0, gate);
+        simulate(&mut app, hold(&[], 10));
+        for step in 1..=90 {
+            let gate = 3.0 - step as f32 / 30.0;
+            move_to(&mut app, "gate", Vec2::new(gate, 1.5));
+            simulate(&mut app, hold(&[], 1));
+            // A step late, it may still be in by what the gate moves in one.
+            let apart = gate - 0.25 - (feet(&app).x + 0.28);
+            assert!(apart > -0.05, "{step}: {apart} {}", feet(&app));
+        }
+        assert!(feet(&app).x < -0.4 && feet(&app).y < 0.02, "{}", feet(&app));
+        assert!(state(&app).grounded);
+    }
+
+    #[test]
+    fn a_rising_platform_carries_it() {
+        for speed in [0.5, 2.0, 4.0] {
+            let lift = "(id: \"lift\", components: [Transform(position: (0.0, 0.1, 0.0)), \
+                 Body2d(Kinematic), BoxCollider2d(width: 6.0, height: 0.2)])";
+            let mut app = app(0.0, 0.2, lift);
+            simulate(&mut app, hold(&[], 10));
+            let mut height = 0.1;
+            for step in 0..120 {
+                let way = if step % 40 < 20 {
+                    Action::Right
+                } else {
+                    Action::Left
+                };
+                height += speed / 60.0;
+                move_to(&mut app, "lift", Vec2::new(0.0, height));
+                simulate(&mut app, hold(&[way], 1));
+                let above = feet(&app).y - height - 0.1;
+                assert!(above.abs() < 0.03 + speed / 60.0, "{speed} {step}: {above}");
+            }
+            assert!(state(&app).grounded);
+        }
+    }
+
+    #[test]
+    fn its_weight_and_its_pushes_are_no_hits_and_a_fall_still_is() {
+        let hits = |app: &mut GameApp<Walks>, actions: &[Action], steps: usize| {
+            let mut found = Vec::new();
+            for input in hold(actions, steps) {
+                simulate(app, [input]);
+                found.extend_from_slice(&app.game().2);
+            }
+            found
+        };
+        // Standing on a crate.
+        let mut standing = app(0.0, 0.81, &loose("crate", [0.0, 0.4], 0.8, 10.0));
+        simulate(&mut standing, hold(&[], 30));
+        assert_eq!(hits(&mut standing, &[], 90), []);
+        assert!(state(&standing).grounded && feet(&standing).y > 0.75);
+
+        // Pushing one against a wall, and one that is free.
+        let wall = solid("wall", [1.6, 2.0], [1.0, 4.0]);
+        let held = format!("{}, {wall}", loose("crate", [0.7, 0.4], 0.8, 10.0));
+        for others in [held, loose("crate", [0.7, 0.4], 0.8, 10.0)] {
+            let mut pushing = app(0.0, 0.0, &others);
+            simulate(&mut pushing, hold(&[], 20));
+            assert_eq!(hits(&mut pushing, &[Action::Right], 90), [], "{others}");
+        }
+
+        // What falls on the floor is still heard.
+        let mut falling = app(-5.0, 0.0, &loose("crate", [0.0, 3.0], 0.8, 10.0));
+        assert_eq!(hits(&mut falling, &[], 90).len(), 1);
+    }
+
+    #[test]
+    fn standing_on_a_light_bouncy_ball_neither_throws_it_nor_shakes_it() {
+        // The ball of the grove, under 70 times its weight.
+        let ball = "(id: \"ball\", components: [Transform(position: (0.0, 0.35, 0.0)), \
+             Body2d(Dynamic), BallCollider2d(radius: 0.35, friction: 0.7, bounce: 0.6, \
+             rolling: 0.4, mass: 1.0)])";
+        for (x, y) in [(0.0, 0.72), (0.05, 0.72), (0.3, 0.75), (0.1, 1.5)] {
+            let mut app = app(x, y, ball);
+            simulate(&mut app, hold(&[], 120));
+            let settled = at(&app, "ball");
+            for _ in 0..240 {
+                let before = at(&app, "ball");
+                simulate(&mut app, hold(&[], 1));
+                let now = at(&app, "ball");
+                assert!(now.distance(before) < 5e-3, "{x}: {before} {now}");
+                // It sinks no more than 2 cm into the floor.
+                assert!((0.33..0.36).contains(&now.y), "{x}: {now}");
+            }
+            assert!(at(&app, "ball").distance(settled) < 0.05, "{x}: {settled}");
+            assert!(settled.x.abs() < 0.4, "{x}: {settled}");
+            assert!(
+                state(&app).grounded && feet(&app).y > 0.65,
+                "{x}: {}",
+                feet(&app)
+            );
         }
     }
 
