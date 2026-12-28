@@ -6,6 +6,7 @@ use egui::{
     Sense, Ui, pos2, vec2,
 };
 use quilha_engine::AssetKind;
+use quilha_engine::render::Lighting;
 use quilha_engine::scene::{ComponentKind, LightStatus};
 
 use super::assets::Assets;
@@ -364,6 +365,7 @@ fn view(ui: &mut Ui, pass: &mut Pass<'_>) {
     submenu(ui, pass, "menubar/view/colliders", item, |ui, pass| {
         collider_choices(ui, pass, "menubar/view/colliders", colliders);
     });
+    ray_light(ui, pass);
     ui.separator();
     for (name, label, tab) in [
         ("hierarchy", label::HIERARCHY, None),
@@ -420,6 +422,32 @@ fn view(ui: &mut Ui, pass: &mut Pass<'_>) {
             }
         }
     });
+}
+
+/// Off and out of reach where there are no rays: what was chosen elsewhere stays
+/// chosen, and the picture has the baked light.
+fn ray_light(ui: &mut Ui, pass: &mut Pass<'_>) {
+    let language = pass.language;
+    let missing = pass.editor.no_ray_tracing();
+    let help = match missing {
+        Some(reason) => texts::no_ray_light(language, reason),
+        None => note::RAY_LIGHT_HELP.get(language).to_owned(),
+    };
+    let enabled = missing.is_none();
+    let traced = enabled && pass.editor.options.lighting == Lighting::Traced;
+    let item = Item {
+        enabled,
+        ..Item::choice(label::RAY_LIGHT.get(language), traced)
+    };
+    let response = item.show(ui, pass, "menubar/view/lighting");
+    let response = response.on_hover_text(&help).on_disabled_hover_text(&help);
+    if response.clicked() {
+        pass.editor.options.lighting = if traced {
+            Lighting::Baked
+        } else {
+            Lighting::Traced
+        };
+    }
 }
 
 fn choice(ui: &mut Ui, pass: &mut Pass<'_>, mark: &str, label: Text, on: bool) -> bool {

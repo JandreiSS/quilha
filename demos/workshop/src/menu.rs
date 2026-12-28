@@ -1,11 +1,14 @@
 //! The pause menu, for the keyboard and the mouse.
 
 use quilha_engine::glam::{Vec2, Vec4};
-use quilha_engine::render::{OverlayItem, Place, text_width};
+use quilha_engine::render::{Lighting, OverlayItem, Place, text_width};
 use quilha_engine::{Action, Input};
 
-const ITEMS: [&str; 3] = ["Continuar", "Volume", "Sair"];
+const ITEMS: [&str; 4] = ["Continuar", "Volume", "Luz", "Sair"];
+const CONTINUE: usize = 0;
 const VOLUME: usize = 1;
+const LIGHT: usize = 2;
+const QUIT: usize = 3;
 /// The volume has as many marks.
 pub const MARKS: u32 = 10;
 
@@ -18,7 +21,7 @@ const ROW_STEP: f32 = 60.0;
 const TEXT: f32 = 28.0;
 const MARK: Vec2 = Vec2::new(10.0, 22.0);
 const MARK_STEP: f32 = 17.0;
-/// Between the word and the marks.
+/// Between the word and what it is set to.
 const GAP: f32 = 22.0;
 
 /// What the game does about it.
@@ -28,11 +31,14 @@ pub enum Choice {
     Quit,
     /// How many marks are on.
     Volume(u32),
+    Lighting(Lighting),
 }
 
 pub struct Menu {
     selected: usize,
     volume: u32,
+    lighting: Lighting,
+    can_trace: bool,
     cursor: Option<Vec2>,
 }
 
@@ -41,6 +47,8 @@ impl Menu {
         Self {
             selected: 0,
             volume: (volume * MARKS as f32).round() as u32,
+            lighting: Lighting::default(),
+            can_trace: true,
             cursor: None,
         }
     }
@@ -49,6 +57,12 @@ impl Menu {
     #[cfg(test)]
     pub fn volume(&self) -> u32 {
         self.volume
+    }
+
+    /// What lights the game now, which may have been chosen outside of it.
+    pub fn show_lighting(&mut self, lighting: Lighting, can_trace: bool) {
+        self.lighting = lighting;
+        self.can_trace = can_trace;
     }
 
     pub fn open(&mut self) {
@@ -87,6 +101,9 @@ impl Menu {
                 return self.set_volume(self.volume + 1);
             }
         }
+        if self.selected == LIGHT && (input.pressed(Action::Left) || input.pressed(Action::Right)) {
+            return Some(self.switch_lighting());
+        }
         let clicked = input.pressed(Action::Click).then_some(under).flatten();
         if let (Some(VOLUME), Some(cursor)) = (clicked, input.cursor()) {
             self.selected = VOLUME;
@@ -94,9 +111,31 @@ impl Menu {
         }
         let confirmed = input.pressed(Action::Confirm).then_some(self.selected);
         match clicked.or(confirmed)? {
-            0 => Some(Choice::Resume),
-            2 => Some(Choice::Quit),
+            CONTINUE => Some(Choice::Resume),
+            LIGHT => {
+                self.selected = LIGHT;
+                Some(self.switch_lighting())
+            }
+            QUIT => Some(Choice::Quit),
             _ => None,
+        }
+    }
+
+    /// There are two, so any way of changing it goes to the other. Also without
+    /// rays: what a script does must not depend on the GPU.
+    fn switch_lighting(&mut self) -> Choice {
+        self.lighting = match self.lighting {
+            Lighting::Baked => Lighting::Traced,
+            Lighting::Traced => Lighting::Baked,
+        };
+        Choice::Lighting(self.lighting)
+    }
+
+    fn lighting_name(&self) -> &'static str {
+        match (self.lighting, self.can_trace) {
+            (Lighting::Baked, _) => "Pré-calculada",
+            (Lighting::Traced, true) => "Raios",
+            (Lighting::Traced, false) => "Raios (sem suporte)",
         }
     }
 
@@ -141,13 +180,20 @@ impl Menu {
         };
         text("Pausado", Vec2::new(0.0, TITLE_Y), 52.0, 1.0);
         for (index, name) in ITEMS.into_iter().enumerate() {
-            let x = if index == VOLUME {
-                (text_width(name, TEXT) - volume_width()) / 2.0
-            } else {
-                0.0
+            let value = (index == LIGHT).then(|| self.lighting_name());
+            // The word goes to the left of what it is set to, both centered.
+            let width = match value {
+                Some(value) => text_width(name, TEXT) + GAP + text_width(value, TEXT),
+                None if index == VOLUME => volume_width(),
+                None => text_width(name, TEXT),
             };
+            let x = (text_width(name, TEXT) - width) / 2.0;
             let alpha = if index == self.selected { 1.0 } else { 0.7 };
             text(name, Vec2::new(x, row_y(index)), TEXT, alpha);
+            if let Some(value) = value {
+                let x = (width - text_width(value, TEXT)) / 2.0;
+                text(value, Vec2::new(x, row_y(index)), TEXT, alpha);
+            }
         }
     }
 }
@@ -203,6 +249,13 @@ mod tests {
         assert_eq!(press(&mut menu, Action::Left), Some(Choice::Volume(9)));
         assert_eq!(press(&mut menu, Action::Confirm), None);
         press(&mut menu, Action::Back);
+        let traced = Some(Choice::Lighting(Lighting::Traced));
+        let baked = Some(Choice::Lighting(Lighting::Baked));
+        assert_eq!(press(&mut menu, Action::Right), traced);
+        assert_eq!(press(&mut menu, Action::Right), baked);
+        assert_eq!(press(&mut menu, Action::Left), traced);
+        assert_eq!(press(&mut menu, Action::Confirm), baked);
+        press(&mut menu, Action::Back);
         assert_eq!(press(&mut menu, Action::Confirm), Some(Choice::Quit));
         press(&mut menu, Action::Back);
         assert_eq!(press(&mut menu, Action::Confirm), Some(Choice::Resume));
@@ -230,6 +283,11 @@ mod tests {
             Some(Choice::Resume)
         );
         assert_eq!(menu.step(&click(place_of("Sair"))), Some(Choice::Quit));
+        for name in ["Luz", "Pré-calculada"] {
+            menu.show_lighting(Lighting::Baked, true);
+            let traced = Some(Choice::Lighting(Lighting::Traced));
+            assert_eq!(menu.step(&click(place_of(name))), traced, "{name}");
+        }
         assert_eq!(
             menu.step(&click(place_of("Volume"))),
             Some(Choice::Volume(0))
@@ -252,7 +310,7 @@ mod tests {
     fn a_cursor_at_rest_lets_the_keys_choose() {
         let mut menu = Menu::new(1.0);
         let over = |row| Input::default().with_cursor(Vec2::new(0.0, row_y(row)));
-        let over_quit = over(2);
+        let over_quit = over(QUIT);
         // Where it already was when the menu opened.
         for _ in 0..2 {
             menu.open();
@@ -263,9 +321,38 @@ mod tests {
         }
         menu.step(&over(0));
         menu.step(&over_quit);
-        assert_eq!(menu.selected, 2);
+        assert_eq!(menu.selected, QUIT);
         menu.step(&over_quit.clone().with_pressed(Action::Forward));
         menu.step(&over_quit);
-        assert_eq!(menu.selected, VOLUME);
+        assert_eq!(menu.selected, LIGHT);
+    }
+
+    #[test]
+    fn the_light_says_when_it_cannot_be_traced() {
+        let mut menu = Menu::new(1.0);
+        let shown = |menu: &Menu| {
+            let mut items = Vec::new();
+            menu.draw(&mut items);
+            let texts = items.into_iter().filter_map(|item| match item {
+                OverlayItem::Text {
+                    text, place, size, ..
+                } => Some((text, place, size)),
+                _ => None,
+            });
+            let found: Vec<_> = texts.collect();
+            let at = found.iter().position(|(text, ..)| text == "Luz").unwrap();
+            let (value, place, size) = found[at + 1].clone();
+            // It fits in its row, after the word.
+            let (_, word, _) = found[at];
+            assert!(place.offset.x + text_width(&value, size) / 2.0 <= ROW.x / 2.0);
+            assert!(word.offset.x - text_width("Luz", size) / 2.0 >= -ROW.x / 2.0);
+            value
+        };
+        menu.show_lighting(Lighting::Baked, false);
+        assert_eq!(shown(&menu), "Pré-calculada");
+        menu.show_lighting(Lighting::Traced, true);
+        assert_eq!(shown(&menu), "Raios");
+        menu.show_lighting(Lighting::Traced, false);
+        assert_eq!(shown(&menu), "Raios (sem suporte)");
     }
 }

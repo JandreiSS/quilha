@@ -29,6 +29,7 @@ fn draw(app: &mut dyn App) -> Option<RgbaImage> {
         CaptureOptions {
             size: SIZE,
             frames: 1,
+            ..Default::default()
         },
     ) {
         Ok(image) => Some(image),

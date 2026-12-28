@@ -55,6 +55,7 @@ fn table(profile: &Profile) -> String {
             "{width}x{height}, {} frames after {} of warm-up, times in ms",
             profile.frames, profile.warmup
         ),
+        lighting(profile),
         String::new(),
         line("pass", header.map(str::to_owned)),
     ];
@@ -74,8 +75,19 @@ fn table(profile: &Profile) -> String {
     lines.join("\n")
 }
 
+/// What lit the frames, and what was asked for when it could not be done.
+fn lighting(profile: &Profile) -> String {
+    let (asked, used) = (profile.asked_lighting, profile.lighting);
+    if asked == used {
+        format!("{used} light")
+    } else {
+        format!("{used} light, as this GPU cannot do {asked}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use quilha_engine::render::Lighting;
     use quilha_engine::{Device, PassProfile, Spread};
 
     use super::*;
@@ -102,6 +114,8 @@ mod tests {
             size: [2560, 1440],
             frames: 120,
             warmup: 30,
+            asked_lighting: Lighting::Traced,
+            lighting: Lighting::Baked,
             total: times(10.0),
             update: Spread {
                 median: 0.25,
@@ -122,6 +136,7 @@ mod tests {
             table(&measured(true)),
             "Some GPU | Vulkan | 1.0\n\
              2560x1440, 120 frames after 30 of warm-up, times in ms\n\
+             baked light, as this GPU cannot do traced\n\
              \n\
              pass         frames  CPU median   CPU p95   CPU max  GPU median   GPU p95\n\
              a long pass       7       0.500     1.000     2.500       1.500     2.000\n\
@@ -140,6 +155,8 @@ mod tests {
             "size": [2560, 1440],
             "frames": 120,
             "warmup": 30,
+            "asked_lighting": "traced",
+            "lighting": "baked",
             "total": {
                 "cpu": { "median": 10.0, "p95": 20.0, "max": 50.0 },
                 "gpu": { "median": 30.0, "p95": 40.0, "max": 60.0 },

@@ -4,7 +4,7 @@ use bevy_ecs::entity::Entity;
 use bevy_ecs::world::World;
 use glam::{EulerRot, Mat4, Vec2};
 use quilha_core::FIXED_DT;
-use quilha_render::{Gpu, Overlay, OverlayItem, Renderer, View};
+use quilha_render::{Gpu, Lighting, Overlay, OverlayItem, Renderer, View};
 use serde::Serialize;
 
 use crate::animation::advance;
@@ -55,6 +55,14 @@ pub struct Stage<'a> {
     pub paused: &'a mut bool,
     /// Closes the window.
     pub quit: &'a mut bool,
+    /// What lights the scene. Rules may change it, and must not depend on it:
+    /// it is chosen by whoever plays. [`Game::start`] comes before the choice
+    /// made when the game was opened, which replaces what it sets.
+    pub lighting: &'a mut Lighting,
+    /// Whether this GPU can trace rays. Only for telling the player. `false`
+    /// only once a GPU is known not to: without one there is nothing to tell,
+    /// and the same script gives the same texts.
+    pub can_trace: bool,
     ids: &'a [(String, Entity)],
     step: u64,
 }
@@ -95,6 +103,8 @@ pub struct GameApp<G> {
     /// What no step has used yet.
     pending: Input,
     recording: Option<InputScript>,
+    lighting: Lighting,
+    can_trace: bool,
     loaded: bool,
 }
 
@@ -120,6 +130,8 @@ impl<G: Game> GameApp<G> {
             ahead: 0.0,
             pending: Input::default(),
             recording: None,
+            lighting: Lighting::default(),
+            can_trace: true,
             loaded: false,
         };
         let (world, files) = app.scene.world_and_files()?;
@@ -130,6 +142,8 @@ impl<G: Game> GameApp<G> {
             audio: &mut app.audio,
             paused: &mut app.paused,
             quit: &mut app.quit,
+            lighting: &mut app.lighting,
+            can_trace: app.can_trace,
             ids: &app.ids,
             step: 0,
         })?;
@@ -174,6 +188,8 @@ impl<G: Game> GameApp<G> {
                 audio: &mut self.audio,
                 paused: &mut self.paused,
                 quit: &mut self.quit,
+                lighting: &mut self.lighting,
+                can_trace: self.can_trace,
                 ids: &self.ids,
                 step: self.steps,
             },
@@ -219,6 +235,8 @@ impl<G: Game> App for GameApp<G> {
 
     fn load(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<(), EngineError> {
         self.scene.load(gpu, renderer)?;
+        self.lighting = renderer.lighting();
+        self.can_trace = gpu.no_ray_tracing().is_none();
         self.loaded = true;
         self.refresh();
         Ok(())
@@ -248,6 +266,11 @@ impl<G: Game> App for GameApp<G> {
 
     fn view(&self) -> View<'_> {
         self.scene.view()
+    }
+
+    /// Once loaded, what the window chose or the rules changed it to.
+    fn lighting(&self) -> Option<Lighting> {
+        self.loaded.then_some(self.lighting)
     }
 
     fn window_mode(&self) -> WindowMode {
@@ -714,6 +737,61 @@ pub(crate) mod tests {
         assert_eq!(drawn(&app).camera.pitch, camera.pitch);
         simulate(&mut app, [ahead]);
         assert_ne!(drawn(&app).camera.yaw, camera.yaw);
+    }
+
+    /// Switches the light with a jump, and keeps what it saw.
+    #[derive(Default)]
+    struct Lights(Option<(Lighting, bool)>);
+
+    impl Game for Lights {
+        fn start(&mut self, _: &mut Stage) -> Result<(), EngineError> {
+            Ok(())
+        }
+
+        fn step(&mut self, stage: &mut Stage, input: &Input) {
+            if input.pressed(Action::Jump) {
+                *stage.lighting = match *stage.lighting {
+                    Lighting::Baked => Lighting::Traced,
+                    Lighting::Traced => Lighting::Baked,
+                };
+            }
+            self.0 = Some((*stage.lighting, stage.can_trace));
+        }
+
+        fn overlay(&self) -> Overlay {
+            Overlay::default()
+        }
+    }
+
+    #[test]
+    fn the_rules_find_the_lighting_of_the_window_and_may_change_it() {
+        let text = format!("(version: 1, entities: [{FLOOR}])");
+        let document = Document::from_ron(&text, "test.ron".as_ref()).unwrap();
+        let mut app = GameApp::open("Test", &document, Lights::default()).unwrap();
+        simulate(&mut app, [Input::default()]);
+        // Without a window there is no choice to keep, nor a GPU to blame.
+        assert_eq!(app.game().0, Some((Lighting::Baked, true)));
+        assert_eq!(app.lighting(), None);
+
+        let gpu = match Gpu::headless() {
+            Ok(gpu) => gpu,
+            Err(quilha_render::RenderError::NoAdapter { .. })
+                if std::env::var("QUILHA_REQUIRE_GPU").is_err() =>
+            {
+                eprintln!("SKIPPED: no GPU available");
+                return;
+            }
+            Err(error) => panic!("{error}"),
+        };
+        let mut renderer = Renderer::new(&gpu, quilha_render::OffscreenTarget::FORMAT);
+        renderer.set_lighting(Lighting::Traced);
+        app.load(&gpu, &mut renderer).unwrap();
+        assert_eq!(app.lighting(), Some(Lighting::Traced));
+        simulate(&mut app, [Input::default()]);
+        let can = gpu.no_ray_tracing().is_none();
+        assert_eq!(app.game().0, Some((Lighting::Traced, can)));
+        simulate(&mut app, [Input::default().with_pressed(Action::Jump)]);
+        assert_eq!(app.lighting(), Some(Lighting::Baked));
     }
 
     #[test]

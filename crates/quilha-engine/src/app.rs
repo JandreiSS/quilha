@@ -1,4 +1,4 @@
-use quilha_render::{Gpu, Renderer, View};
+use quilha_render::{Gpu, Lighting, Renderer, View};
 
 use crate::{EngineError, Input};
 
@@ -52,6 +52,13 @@ pub trait App {
     /// What to draw after the latest update.
     fn view(&self) -> View<'_>;
 
+    /// The lighting to draw with from now on. `None` keeps what was chosen
+    /// outside of the app, which [`load`](App::load) finds in the renderer. Read
+    /// after every update.
+    fn lighting(&self) -> Option<Lighting> {
+        None
+    }
+
     /// How the window treats the cursor and Escape. Read after every update.
     fn window_mode(&self) -> WindowMode {
         WindowMode::default()
@@ -64,4 +71,11 @@ pub trait App {
     /// The window was minimized: there are no updates until it is back, so what
     /// goes on by itself, as sounds do, has to stop here.
     fn window_minimized(&mut self) {}
+}
+
+/// Draws with the lighting `app` asks for, if it asks for one.
+pub(crate) fn follow_lighting(app: &dyn App, renderer: &mut Renderer) {
+    if let Some(lighting) = app.lighting() {
+        renderer.set_lighting(lighting);
+    }
 }

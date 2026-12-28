@@ -155,6 +155,16 @@ pub fn fold(text: &str) -> String {
 }
 
 /// Labels of buttons and panels.
+/// Why the traced light cannot be chosen. `reason` comes from the engine, in
+/// English.
+pub fn no_ray_light(language: Language, reason: &str) -> String {
+    say!(
+        language,
+        "This computer cannot trace rays ({reason}), so the baked light is used",
+        "Este computador não traça raios ({reason}), então vale a luz pré-calculada",
+    )
+}
+
 pub mod label {
     use super::{Text, text};
 
@@ -264,6 +274,7 @@ pub mod label {
     pub const NOT_THERE: Text = text("none", "não há");
     pub const NOT_FOR_THIS: Text = text("Not possible here", "Não é possível aqui");
     pub const INTERFACE_SIZE: Text = text("Size of the interface", "Tamanho da interface");
+    pub const RAY_LIGHT: Text = text("Ray-traced light", "Luz por raios");
     pub const LIGHT_AND_NOTICES: Text = text("Light and messages", "Luz e avisos");
     pub const OBJECT: Text = text("Object", "Objeto");
     pub const WORLD: Text = text("World", "Mundo");
@@ -311,6 +322,10 @@ pub mod note {
     pub const CONFLICT_REDO: Text = text(
         "The file changed on disk. Reloading drops what you can still redo",
         "O arquivo mudou no disco. Recarregar apaga o que você ainda pode refazer",
+    );
+    pub const RAY_LIGHT_HELP: Text = text(
+        "Traces the light that bounces in every frame, so that it follows what changes",
+        "Traça a cada quadro a luz que rebate, que assim acompanha o que muda",
     );
     pub const SCALE_HELP: Text = text(
         "Ctrl+= makes it larger, Ctrl+- smaller and Ctrl+0 goes back to 100%. Sizes for which \
@@ -538,6 +553,14 @@ pub mod cli {
     pub const FOLDER_VALUE: Text = text("FOLDER", "PASTA");
     pub const SHOT_VALUE: Text = text("FILE.png", "ARQUIVO.png");
     pub const LANGUAGE_VALUE: Text = text("LANGUAGE", "IDIOMA");
+    pub const LIGHTING: Text = text(
+        "Light that bounces: baked or traced (rays in every frame). Only for this time. Without \
+         it, the one chosen in the editor; with --shot, baked",
+        "Luz que rebate: baked (pré-calculada) ou traced (raios a cada quadro). Só desta vez. \
+         Sem ela, vale a escolhida no editor; com --shot, baked",
+    );
+    pub const LIGHTING_VALUE: Text = text("MODE", "MODO");
+    pub const BAD_LIGHTING: Text = text("use baked or traced", "use baked ou traced");
     pub const BAD_PNG: Text = text(
         "use a name that ends in .png, such as out/editor.png",
         "use um nome que termine em .png, como out/editor.png",

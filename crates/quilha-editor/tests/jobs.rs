@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use quilha_editor::{Edit, Editor, Jobs, Language, Level, Playing, recover};
 use quilha_engine::Project;
-use quilha_engine::render::{Gpu, RenderError};
+use quilha_engine::render::{Gpu, Lighting, RenderError};
 use quilha_engine::scene::{
     self, ComponentData, Document, LightStatus, Model, check_light, light_path,
 };
@@ -101,6 +101,8 @@ fn missing_model(editor: &mut Editor) {
 fn a_game_that_ends_leaves_the_editor_as_it_was() {
     let folder = Folder::new("ends");
     let mut editor = folder.open(WALKER);
+    // The child takes it, also where nothing can trace.
+    editor.options.lighting = Lighting::Traced;
     let (mut jobs, woken) = jobs();
     editor.perform(Edit::Play);
     assert!(!jobs.serve(&mut editor));

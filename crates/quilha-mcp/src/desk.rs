@@ -571,7 +571,8 @@ impl Desk {
             return Reply::of(&game.report());
         }
         let size = CaptureOptions::default().size;
-        let image = quilha_engine::capture_after(&mut game, inputs, size).map_err(say)?;
+        let image = quilha_engine::capture_after(&mut game, inputs, size, Default::default())
+            .map_err(say)?;
         Reply::of(&game.report())?.with_image(&image)
     }
 

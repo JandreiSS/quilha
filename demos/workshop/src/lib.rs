@@ -188,6 +188,7 @@ impl Game for Workshop {
 
 impl Playing {
     fn step(&mut self, stage: &mut Stage, input: &Input) {
+        self.menu.show_lighting(*stage.lighting, stage.can_trace);
         if self.paused {
             self.step_menu(stage, input);
             return;
@@ -229,6 +230,7 @@ impl Playing {
             Choice::Resume => self.set_paused(stage, false),
             Choice::Quit => *stage.quit = true,
             Choice::Volume(marks) => stage.audio.set_volume(marks as f32 / MARKS as f32),
+            Choice::Lighting(lighting) => *stage.lighting = lighting,
         }
         stage.audio.play(self.sounds.click, Play::default());
     }

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use glam::Vec2;
 use quilha_core::FrameClock;
-use quilha_render::{Gpu, Renderer, WindowSurface, point_size};
+use quilha_render::{Gpu, Lighting, Renderer, WindowSurface, point_size};
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
@@ -12,6 +12,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
+use crate::app::follow_lighting;
 use crate::{Action, App, CursorMode, EngineError, Input, WindowMode};
 
 /// Pause before trying again when the window cannot receive a frame.
@@ -24,6 +25,8 @@ pub struct RunOptions {
     pub size: (u32, u32),
     /// Closes the window after presenting this many frames.
     pub frames: Option<u64>,
+    /// What lights the scene at first. The app may change it.
+    pub lighting: Lighting,
 }
 
 impl Default for RunOptions {
@@ -31,6 +34,7 @@ impl Default for RunOptions {
         Self {
             size: (1280, 720),
             frames: None,
+            lighting: Lighting::Baked,
         }
     }
 }
@@ -89,8 +93,9 @@ impl State {
     fn new(
         event_loop: &ActiveEventLoop,
         title: &str,
-        size: (u32, u32),
+        options: RunOptions,
     ) -> Result<Self, EngineError> {
+        let size = options.size;
         let attributes = Window::default_attributes()
             .with_title(title)
             .with_inner_size(PhysicalSize::new(size.0, size.1));
@@ -101,7 +106,8 @@ impl State {
             Arc::clone(&window),
             (physical.width, physical.height),
         )?;
-        let renderer = Renderer::new(&gpu, surface.format());
+        let mut renderer = Renderer::new(&gpu, surface.format());
+        renderer.set_lighting(options.lighting);
         Ok(Self {
             surface,
             renderer,
@@ -185,6 +191,7 @@ impl Runner<'_> {
             state.window.set_title(&title);
         }
 
+        follow_lighting(&*self.app, &mut state.renderer);
         let window = &state.window;
         let drawn = state
             .surface
@@ -248,7 +255,7 @@ impl ApplicationHandler for Runner<'_> {
             return;
         }
         let loaded =
-            State::new(event_loop, self.app.title(), self.options.size).and_then(|mut state| {
+            State::new(event_loop, self.app.title(), self.options).and_then(|mut state| {
                 self.app.load(&state.gpu, &mut state.renderer)?;
                 Ok(state)
             });

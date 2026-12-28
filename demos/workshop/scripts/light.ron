@@ -1,0 +1,20 @@
+(
+    version: 1,
+    steps: [
+        // Pause and go down to the light.
+        (count: 30),
+        (press: [Pause]),
+        (count: 30),
+        (press: [Back]),
+        (count: 10),
+        (press: [Back]),
+        (count: 20),
+        // Trace it, look, and go back to the baked one.
+        (press: [Right]),
+        (count: 90),
+        (press: [Confirm]),
+        (count: 30),
+        (press: [Pause]),
+        (count: 30),
+    ],
+)

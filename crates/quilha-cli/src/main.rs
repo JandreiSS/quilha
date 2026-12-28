@@ -10,10 +10,11 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use demo_basic::{BasicDemo, TriangleDemo};
 use demo_model::{AssetError, ModelDemo};
+use quilha_engine::render::Lighting;
 use quilha_engine::scene::{BatchError, Document, LightFileError, SceneApp, SceneErrors};
 use quilha_engine::{
-    App, CaptureOptions, EngineError, Game, GameApp, Input, InputScript, ProfileOptions,
-    RunOptions, render,
+    App, CaptureLight, CaptureOptions, EngineError, Game, GameApp, Input, InputScript,
+    ProfileOptions, RunOptions, render,
 };
 
 #[derive(Parser)]
@@ -62,6 +63,14 @@ enum Command {
         /// Size of the image in pixels, as WIDTHxHEIGHT
         #[arg(long, default_value = "1280x720", value_parser = parse_size)]
         size: (u32, u32),
+        /// Light of the picture of --out: baked or traced [default: baked]
+        #[arg(long, value_name = "MODE")]
+        lighting: Option<Lighting>,
+        /// Draw the picture of --out as the reference: the mean of N unfiltered
+        /// pictures. Slow, and only on a GPU that traces rays
+        #[arg(long, value_name = "N", requires = "out", conflicts_with = "lighting")]
+        #[arg(value_parser = clap::value_parser!(u32).range(1..))]
+        reference: Option<u32>,
     },
     /// Draw a scene without a window and save it as PNG
     Shot {
@@ -73,6 +82,11 @@ enum Command {
         /// Where to save the image
         #[arg(long, short, default_value = "out/shot.png", value_parser = parse_png)]
         out: PathBuf,
+        /// Draw the reference: the mean of N unfiltered pictures. Slow, and only
+        /// on a GPU that traces rays
+        #[arg(long, value_name = "N", conflicts_with = "lighting")]
+        #[arg(value_parser = clap::value_parser!(u32).range(1..))]
+        reference: Option<u32>,
     },
     /// Measure how long a scene takes to draw, without a window
     ///
@@ -147,6 +161,10 @@ struct ViewArgs {
     /// glTF or GLB file for the model scenes, instead of the built-in boat
     #[arg(long, value_name = "PATH")]
     file: Option<PathBuf>,
+    /// Where the light that bounces comes from: baked or traced (rays in every
+    /// frame; a GPU without them stays baked and says why)
+    #[arg(long, value_name = "MODE", default_value_t)]
+    lighting: Lighting,
 }
 
 impl ViewArgs {
@@ -407,6 +425,7 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
             let options = RunOptions {
                 size: view.size,
                 frames,
+                lighting: view.lighting,
             };
             match record {
                 Some(path) => run_recording(&view, game, options, &path)?,
@@ -420,22 +439,34 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
             steps,
             out,
             size,
+            lighting,
+            reference,
         }) => {
             let script = read_script(&input)?;
             let inputs = script.inputs().take(steps.unwrap_or(usize::MAX));
             let mut app = game.open()?;
             if let Some(out) = out {
-                let image = quilha_engine::capture_after(&mut app, inputs, size)?;
+                let light = capture_light(lighting.unwrap_or_default(), reference);
+                let image = quilha_engine::capture_after(&mut app, inputs, size, light)?;
                 save(&image, &out)?;
             } else {
+                if lighting.is_some() {
+                    tracing::warn!("--lighting only changes a picture: add --out to draw one");
+                }
                 quilha_engine::simulate(&mut app, inputs);
             }
             print(&serde_json::to_string_pretty(&app.report())?)?;
         }
-        Some(Command::Shot { view, frames, out }) => {
+        Some(Command::Shot {
+            view,
+            frames,
+            out,
+            reference,
+        }) => {
             let options = CaptureOptions {
                 size: view.size,
                 frames,
+                light: capture_light(view.lighting, reference),
             };
             let image = quilha_engine::capture(view.open()?.as_mut(), options)?;
             save(&image, &out)?;
@@ -452,6 +483,7 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
             let defaults = ProfileOptions::default();
             let options = ProfileOptions {
                 size: view.size,
+                lighting: view.lighting,
                 frames: frames.unwrap_or(if script.is_some() {
                     (inputs.len() as u32).saturating_sub(defaults.warmup).max(1)
                 } else {
@@ -473,6 +505,14 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
         }
     }
     Ok(())
+}
+
+/// `--reference` wins: the command line refuses it next to `--lighting`.
+fn capture_light(lighting: Lighting, reference: Option<u32>) -> CaptureLight {
+    match reference {
+        Some(samples) => CaptureLight::Reference { samples },
+        None => CaptureLight::Mode(lighting),
+    }
 }
 
 fn run_recording(
@@ -586,6 +626,65 @@ mod tests {
     }
 
     #[test]
+    fn the_lighting_is_chosen_or_the_reference_drawn() {
+        let parse = |args: &[&str]| Cli::try_parse_from(args).map(|cli| cli.command);
+        for command in ["run", "shot", "profile"] {
+            let args = ["quilha", command, "--lighting", "traced"];
+            let Ok(Some(
+                Command::Run { view, .. }
+                | Command::Shot { view, .. }
+                | Command::Profile { view, .. },
+            )) = parse(&args)
+            else {
+                panic!("{command} takes --lighting");
+            };
+            assert_eq!(view.lighting, Lighting::Traced);
+        }
+        let play = ["quilha", "play", "workshop", "--input", "a.ron"];
+        let with = |more: &[&'static str]| parse(&[&play[..], more].concat());
+        let Ok(Some(Command::Play { lighting, .. })) = with(&["--lighting", "traced"]) else {
+            panic!("play takes --lighting");
+        };
+        assert_eq!(lighting, Some(Lighting::Traced));
+
+        let refused = |args: Result<Option<Command>, clap::Error>| match args {
+            Ok(_) => panic!("it was accepted"),
+            Err(error) => error.to_string(),
+        };
+        let error = refused(parse(&["quilha", "shot", "--lighting", "rays"]));
+        assert!(error.contains("baked or traced"), "{error}");
+        for args in [
+            &["quilha", "shot", "--reference", "8", "--lighting", "baked"][..],
+            &["quilha", "shot", "--reference", "0"],
+            &["quilha", "run", "--reference", "8"],
+        ] {
+            refused(parse(args));
+        }
+        // A reference is a picture, which play only draws with --out.
+        let error = refused(with(&["--reference", "8"]));
+        assert!(error.contains("--out"), "{error}");
+        refused(with(&[
+            "--out",
+            "a.png",
+            "--reference",
+            "8",
+            "--lighting",
+            "traced",
+        ]));
+        assert!(with(&["--out", "a.png", "--reference", "8"]).is_ok());
+        assert!(parse(&["quilha", "shot", "--reference", "8"]).is_ok());
+
+        assert_eq!(
+            capture_light(Lighting::Baked, Some(8)),
+            CaptureLight::Reference { samples: 8 }
+        );
+        assert_eq!(
+            capture_light(Lighting::Traced, None),
+            CaptureLight::Mode(Lighting::Traced)
+        );
+    }
+
+    #[test]
     fn playing_needs_a_game_and_a_script() {
         let parse = |args: &[&str]| Cli::try_parse_from(args).map(|cli| cli.command);
         let play = ["quilha", "play", "workshop", "--input", "a.ron"];
@@ -610,6 +709,7 @@ mod tests {
             scene: SceneSource::Named(SceneName::Demo),
             size: (1, 1),
             file: None,
+            lighting: Lighting::Baked,
         };
         let record = |game| run_recording(&view, game, RunOptions::default(), Path::new("a.ron"));
         let error = record(false).unwrap_err().to_string();
@@ -665,6 +765,7 @@ mod tests {
                 scene: SceneSource::Named(scene),
                 size: (1, 1),
                 file: Some(file.into()),
+                lighting: Lighting::Baked,
             };
             view.open().err().map(|error| error.to_string())
         };
@@ -674,6 +775,7 @@ mod tests {
             scene: SceneSource::File("scene.ron".into()),
             size: (1, 1),
             file: Some("boat.glb".into()),
+            lighting: Lighting::Baked,
         };
         let error = scene.open().err().unwrap().to_string();
         assert!(error.contains("--file"), "{error}");

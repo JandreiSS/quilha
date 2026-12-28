@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use egui::epaint::{ClippedShape, textures::TexturesDelta};
 use egui::{Context, PlatformOutput, RawInput, TextureId, ViewportId};
 use egui_wgpu::{RendererOptions, ScreenDescriptor};
-use quilha_engine::render::{Gpu, OffscreenTarget, RenderError, Renderer, View};
+use quilha_engine::render::{Gpu, Lighting, OffscreenTarget, RenderError, Renderer, View};
 use quilha_engine::{EngineError, ProjectError};
 
 use crate::prefs::PanelSizes;
@@ -21,6 +21,8 @@ use crate::ui::{Interface, Marks, Picture, UiOutput};
 /// Frames of the scene after the last change, for its edges and shadows to
 /// settle.
 const SETTLE: u32 = 32;
+/// The same with traced light, which takes longer to gather.
+const SETTLE_TRACED: u32 = 64;
 /// Frames that a new size has to last before the picture is made again. Until
 /// then the last picture is shown, as while the panels are being resized.
 const PATIENCE: u32 = 8;
@@ -152,11 +154,13 @@ struct Drawn {
     camera: [u32; 5],
     shot: u64,
     size: (u32, u32),
+    lighting: Lighting,
 }
 
 impl Workbench {
     /// To paint on targets of `format`.
-    pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, editor: Editor) -> Self {
+    pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, mut editor: Editor) -> Self {
+        editor.set_no_ray_tracing(gpu.no_ray_tracing());
         let ctx = Context::default();
         let options = RendererOptions {
             // It would change the pixels of the scene.
@@ -338,6 +342,8 @@ impl Workbench {
         let Some(canvas) = &self.canvas else {
             return Ok(());
         };
+        let lighting = self.editor.options.lighting;
+        let traced = lighting == Lighting::Traced && self.editor.no_ray_tracing().is_none();
         let camera = &self.editor.view.camera;
         let [x, y, z] = camera.position.to_array();
         let drawn = Drawn {
@@ -345,16 +351,19 @@ impl Workbench {
             camera: [x, y, z, camera.yaw, camera.pitch].map(f32::to_bits),
             shot: camera.shot,
             size: canvas.size,
+            lighting,
         };
         if self.drawn.as_ref() != Some(&drawn) {
             self.drawn = Some(drawn);
-            self.left = SETTLE;
+            self.left = if traced { SETTLE_TRACED } else { SETTLE };
         }
         if self.left == 0 {
             return Ok(());
         }
         let scene = self.editor.scene();
         let renderer = &mut self.renderer;
+        // Each scene has a new renderer, so it is told every time.
+        renderer.set_lighting(lighting);
         let result = canvas.target.draw_with(gpu, |target, size| {
             renderer.render(gpu, target, size, View::Scene(&scene))
         });
@@ -376,6 +385,7 @@ impl Workbench {
         };
         let scene = self.editor.scene();
         let renderer = &mut self.renderer;
+        renderer.set_lighting(self.editor.options.lighting);
         let result = canvas.target.draw_with(gpu, |target, size| {
             renderer.render_still(gpu, target, size, View::Scene(&scene))
         });
