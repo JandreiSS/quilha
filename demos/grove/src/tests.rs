@@ -298,8 +298,41 @@ fn four_lanterns_wake_the_portal_and_crossing_it_ends_the_level() {
 #[test]
 fn restarting_from_the_menu_puts_everything_back() {
     let mut run = Run::new();
-    run.put("crate-heavy", 34.0, 0.5);
+    const MOVING: [&str; 7] = [
+        "crate-light",
+        "crate-heavy",
+        "ball",
+        "log",
+        "boulder",
+        "seesaw",
+        "gate",
+    ];
+    run.wait(1);
+    let home: Vec<(Vec2, f32)> = MOVING.map(|id| (run.at(id), run.rotation(id))).into();
+    for (id, x) in [
+        ("crate-light", 4.0),
+        ("ball", 8.0),
+        ("log", 12.0),
+        ("boulder", 16.0),
+    ] {
+        run.put(id, x, 0.6);
+    }
+    run.change(|_, stage| {
+        let seesaw = stage.entity("seesaw").expect("it is there");
+        sense::put(stage, seesaw, Vec2::new(44.0, 0.8), -0.2);
+        for id in ["crate-light", "crate-heavy", "log", "boulder", "gate-light"] {
+            let entity = stage.entity(id).expect("it is there");
+            set_opacity(stage, entity, 0.5);
+        }
+    });
+    // Onto the plate, and restarting while the gate is on its way.
+    run.put("crate-heavy", 34.0, 0.6);
+    run.wait(20);
     run.stand(6.0, 0.0);
+    for (id, (at, angle)) in MOVING.into_iter().zip(&home) {
+        let moved = run.at(id).distance(*at) + (run.rotation(id) - angle).abs();
+        assert!(moved > 0.3, "{id} was not moved");
+    }
     run.press(Action::Pause);
     assert_eq!(
         run.report().texts,
@@ -316,11 +349,23 @@ fn restarting_from_the_menu_puts_everything_back() {
     run.press(Action::Confirm);
     assert!(!run.report().paused);
     assert_eq!(run.feet(), Vec2::new(2.0, 0.0));
-    // It already rests on the ground, by a hair inside of it.
-    let crate_at = run.at("crate-heavy");
-    assert!(crate_at.distance(Vec2::new(31.9, 0.5)) < 1e-3, "{crate_at}");
+    // The grinding of the gate stopped with it.
+    let sounds = run.report().sounds;
+    let gate = sounds.iter().find(|sound| sound.name == "gate");
+    assert!(gate.expect("it moved").stopped.is_some());
+    for (id, (at, angle)) in MOVING.into_iter().zip(&home) {
+        // What rests on the ground may already be a hair inside of it.
+        let (now, turned) = (run.at(id), run.rotation(id));
+        assert!(now.distance(*at) < 0.01, "{id}: {now} and not {at}");
+        assert!(
+            (turned - angle).abs() < 0.2,
+            "{id}: {turned} and not {angle}"
+        );
+        assert_eq!(run.sprite(id).opacity, 1.0, "{id}");
+    }
+    assert_eq!(run.sprite("gate-light").opacity, 0.0);
+    assert_eq!(run.sprite("plate").frame, 0.0);
     assert_eq!(run.sprite("lantern-1").frame, 0.0);
-    assert_eq!(run.rotation("seesaw"), 16.0);
 }
 
 #[test]
@@ -399,9 +444,10 @@ fn the_same_inputs_give_the_same_game() {
     assert_eq!(play(), play());
 }
 
-/// Holds `toward`, and jumps when it does not get anywhere, until `done`. On
-/// the block, behind the boulder, it only pushes: jumping over it would leave the
-/// seesaw with nothing to hold it.
+/// Holds `toward`, and jumps when it does not get anywhere, until `done`.
+/// Behind the heavy crate before the plate, and behind the boulder on the block,
+/// it only pushes: jumping over them would leave the gate shut, or the seesaw
+/// with nothing to hold it.
 fn walk_until(run: &mut Run, toward: Action, seconds: usize, done: impl Fn(Vec2) -> bool) -> bool {
     let mut before = run.feet().x;
     for _ in 0..seconds * 4 {
@@ -412,10 +458,16 @@ fn walk_until(run: &mut Run, toward: Action, seconds: usize, done: impl Fn(Vec2)
         }
         let boulder = run.at("boulder");
         let pushing = toward == Action::Right && boulder.x > feet.x && boulder.y > 1.2;
-        let behind = pushing && (39.2..41.4).contains(&feet.x) && feet.y > 1.0;
+        let crate_at = run.at("crate-heavy");
+        let at_crate =
+            toward == Action::Right && (crate_at.x - feet.x - 0.8).abs() < 0.2 && feet.y < 0.5;
+        let loading = at_crate && crate_at.x < 33.8;
+        // On the plate: left there, and jumped over.
+        let loaded = at_crate && (33.8..34.6).contains(&crate_at.x);
+        let behind = loading || pushing && (39.2..41.4).contains(&feet.x) && feet.y > 1.0;
         // From the raised end of the seesaw, over the gap to the hill.
         let edge = toward == Action::Right && (45.4..46.5).contains(&feet.x) && feet.y > 1.2;
-        if edge || ((feet.x - before).abs() < 0.2 && !behind) {
+        if edge || loaded || ((feet.x - before).abs() < 0.2 && !behind) {
             run.press(Action::Jump);
             run.hold(&[toward, Action::Jump], 30);
         }
@@ -505,7 +557,7 @@ fn what_is_lost_comes_back_when_the_walker_is_not_in_its_place() {
         let mut run = Run::new();
         run.put("crate-light", 13.6, 0.4);
         // Where it goes back to.
-        run.stand(home.x, home.y - 0.4);
+        run.stand(home.x - 0.85, home.y - 0.29);
         run.put(id, lost.x, lost.y);
         run.wait(150);
         assert!(run.at(id).distance(home) > 1.0, "{id}: {}", run.at(id));
@@ -588,6 +640,48 @@ fn the_gate_does_not_come_up_into_what_was_pushed_under_it() {
     run.put("crate-heavy", 31.9, 0.5);
     run.wait(200);
     assert_eq!(run.at("gate").y, 1.5);
+}
+
+/// The gate is 36.35 to 36.85: past it is past this.
+const PAST_THE_GATE: f32 = 37.0;
+
+#[test]
+fn who_steps_on_the_plate_does_not_get_past_the_gate() {
+    // From the plate and from a run up to it, jumping at any moment or not at
+    // all, and jumping again and again.
+    for start in [34.0, 34.8, 32.6, 30.5] {
+        for first in (0..=48).step_by(6).map(Some).chain([None]) {
+            for again in [false, true] {
+                let mut run = Run::new();
+                // Out of the way: the walker would push it onto the plate.
+                run.put("crate-heavy", 22.0, 2.5);
+                run.stand(start, 0.0);
+                if start >= 34.0 {
+                    run.wait(120);
+                    assert_eq!(run.at("gate").y, -1.6);
+                }
+                for step in 0..150 {
+                    let mut input = Input::default()
+                        .with_held(Action::Right)
+                        .with_held(Action::Fast);
+                    if let Some(first) = first
+                        && step >= first
+                    {
+                        input = input.with_held(Action::Jump);
+                        if step == first || (again && (step - first) % 20 == 0) {
+                            input = input.with_pressed(Action::Jump);
+                        }
+                    }
+                    simulate(&mut run.0, [input]);
+                }
+                let feet = run.feet();
+                assert!(
+                    feet.x < PAST_THE_GATE,
+                    "from {start}, jump at {first:?}, again {again}: {feet}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

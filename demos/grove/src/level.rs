@@ -31,8 +31,11 @@ const WALKER_MASS: f32 = 70.0;
 /// Height of the middle of the gate, shut and open: open, it is in the ground.
 const SHUT: f32 = 1.5;
 const OPEN: f32 = -1.6;
-/// Meters per second of the gate.
-const SPEED: f32 = 2.0;
+/// Meters per second of the gate, going into the ground and coming back. It
+/// slams shut: whoever leaves the plate at a run is still a meter away when it
+/// is higher than a jump.
+const OPENING: f32 = 2.0;
+const SHUTTING: f32 = 16.0;
 /// Meters to a side of the gate where it does not come up, not to crush the
 /// walker or what was pushed there.
 const UNDER: f32 = 0.7;
@@ -195,11 +198,12 @@ impl Level {
         } else {
             SHUT
         };
-        let step = (to - gate.y).clamp(-SPEED * DT, SPEED * DT);
+        let step = (to - gate.y).clamp(-OPENING * DT, SHUTTING * DT);
         let way = if step == 0.0 { 0.0 } else { step.signum() };
         events.gate_started = way != 0.0 && way != self.moving;
         self.moving = way;
-        let height = if (to - gate.y).abs() <= SPEED * DT {
+        // The last step stops exactly there.
+        let height = if step == to - gate.y {
             to
         } else {
             gate.y + step

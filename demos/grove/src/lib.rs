@@ -342,6 +342,9 @@ impl Playing {
         self.finished = false;
         self.menu.open();
         self.set_paused(stage, false);
+        if let Some(grinding) = self.grinding.take() {
+            stage.audio.stop(grinding);
+        }
         self.look_at_once(stage);
     }
 
