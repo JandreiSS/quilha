@@ -15,6 +15,10 @@ use super::{GRAZE, SIDE, WALKER_GAP};
 
 /// Longest part of a movement done at once: far less than any walker is wide.
 const PART: f32 = 0.05;
+/// Parts of one movement: a speed that only code can ask for may not freeze the game.
+const PARTS: f32 = 400.0;
+/// Meters of the highest step, for the same reason.
+const HIGHEST_STEP: f32 = 2.0;
 /// Times that a part is taken out of what it went into.
 const ROUNDS: usize = 16;
 /// Meters short of the gap that are not worth a push.
@@ -127,7 +131,7 @@ impl Slide<'_> {
     }
 
     fn go(&mut self, mut pose: Pose, delta: Vector, way: Way) -> Pose {
-        let parts = (delta.length() / PART).ceil().max(1.0);
+        let parts = (delta.length() / PART).ceil().clamp(1.0, PARTS);
         let part = delta / parts;
         for _ in 0..parts as usize {
             let mut next = Pose::from_translation(pose.translation + part);
@@ -199,8 +203,8 @@ impl Slide<'_> {
     }
 
     /// Moves by `desired`: sideways, then up or down. On the ground it climbs
-    /// steps of up to `step` and follows the ground that much down. Returns where
-    /// it ends and whether it climbed.
+    /// steps of up to `step` and follows the ground down: that much, or as far as
+    /// the steepest floor goes. Returns where it ends and whether it climbed.
     pub fn slide(
         &mut self,
         start: Pose,
@@ -208,6 +212,7 @@ impl Slide<'_> {
         on_ground: bool,
         step: f32,
     ) -> (Pose, bool) {
+        let step = step.clamp(0.0, HIGHEST_STEP);
         let across = Vector::new(desired.x, 0.0);
         let mut pose = self.go(start, across, Way::Walk);
         let gone = |pose: &Pose| (pose.translation.x - start.translation.x) * desired.x.signum();
@@ -228,12 +233,13 @@ impl Slide<'_> {
                 Way::Rise
             };
             pose = self.go(pose, Vector::new(0.0, desired.y), way);
-        } else if on_ground
-            && !climbed
-            && step > 0.0
-            && let Some((down, _)) = self.drop(pose, step + WALKER_GAP)
-        {
-            pose = down;
+        } else if on_ground && !climbed {
+            let level = self.level.clamp(UPWARD, 1.0);
+            let slant = desired.x.abs() * (1.0 - level * level).sqrt() / level;
+            let most = step.max(slant.min(HIGHEST_STEP)) + WALKER_GAP;
+            if let Some((down, _)) = self.drop(pose, most) {
+                pose = down;
+            }
         }
         (pose, climbed)
     }

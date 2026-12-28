@@ -464,14 +464,16 @@ impl Physics2d {
         let held = footing == Footing::None && still && side(1.0) && side(-1.0);
         let rests = climbed || touching.iter().any(|touch| touch.normal.y > SIDE / 2.0);
         let grounded = desired.y <= 0.0 && (held || (rests && footing != Footing::None));
-        let pushed = slide.pushed;
-        let pushed: Vec<(RigidBodyHandle, f32)> = pushed
-            .into_iter()
-            .filter_map(|(collider, away)| {
-                let handle = self.rapier.colliders.get(collider)?.parent()?;
-                Some((handle, -away.signum()))
-            })
-            .collect();
+        let mut pushed: Vec<(RigidBodyHandle, f32)> = Vec::new();
+        for (collider, away) in slide.pushed {
+            let collider = self.rapier.colliders.get(collider);
+            // Once each, however many of its colliders are touched.
+            if let Some(handle) = collider.and_then(Collider::parent)
+                && !pushed.iter().any(|(other, _)| *other == handle)
+            {
+                pushed.push((handle, -away.signum()));
+            }
+        }
         for (handle, way) in pushed {
             let body = &mut self.rapier.bodies[handle];
             let had = body.linvel();

@@ -704,6 +704,80 @@ mod tests {
         }
     }
 
+    /// Opens `others` with a walker as `form` says, on either side.
+    fn open(at: [f32; 2], form: &str, others: &str) -> GameApp<Walks> {
+        let [x, y] = at;
+        let text = format!(
+            "(version: 1, entities: [{others}, (id: \"walker\", components: [\
+             Transform(position: ({x:?}, {y:?}, 0.0)), \
+             Walker2d(height: 1.5, radius: 0.28, {form})])])"
+        );
+        let document = Document::from_ron(&text, "test.ron".as_ref()).unwrap();
+        GameApp::open("Test", &document, Walks::default()).unwrap()
+    }
+
+    #[test]
+    fn it_stays_on_the_ground_down_a_ramp_even_if_it_climbs_no_step() {
+        for way in [1.0, -1.0] {
+            let key = [if way > 0.0 {
+                Action::Left
+            } else {
+                Action::Right
+            }];
+            let mut app = open(
+                [4.0 * way, 1.6],
+                "step: 0.0",
+                &text(&[ramp(0.0, 20.0)], way),
+            );
+            simulate(&mut app, hold(&[], 60));
+            let before = feet(&app);
+            for input in hold(&key, 40) {
+                simulate(&mut app, [input]);
+                assert!(state(&app).grounded, "{way}: {}", feet(&app));
+            }
+            assert!(feet(&app).y < before.y - 0.4, "{way}: {}", feet(&app));
+        }
+    }
+
+    #[test]
+    fn a_step_and_a_speed_out_of_bounds_do_not_freeze() {
+        let form = "step: 0.2";
+        let mut app = open([0.0, 0.0], form, &solid("floor", [0.0, -1.0], [80.0, 2.0]));
+        let walker = app.scene().entity("walker").unwrap();
+        let ecs = app.scene_mut().world_mut();
+        let mut form = ecs.get_mut::<Walker2d>(walker).unwrap();
+        (form.speed, form.step) = (1e9, f32::INFINITY);
+        simulate(&mut app, hold(RIGHT, 3));
+    }
+
+    #[test]
+    fn a_body_of_two_colliders_is_pushed_once() {
+        let moved = |parts: usize| {
+            let height = 1.0 / parts as f32;
+            let pieces: String = (0..parts)
+                .map(|part| {
+                    let y = (part as f32 + 0.5) * height - 0.5;
+                    format!(
+                        ", (id: \"piece-{part}\", parent: \"crate\", components: [\
+                         Transform(position: (0.0, {y:?}, 0.0)), BoxCollider2d(width: 1.0, \
+                         height: {height:?}, friction: 0.5, mass: {:?})])",
+                        60.0 / parts as f32
+                    )
+                })
+                .collect();
+            let floor = solid("floor", [0.0, -1.0], [80.0, 2.0]);
+            let others = format!(
+                "{floor}, (id: \"crate\", components: [\
+                 Transform(position: (1.0, 0.5, 0.0)), Body2d(Dynamic)]){pieces}"
+            );
+            let mut app = open([0.0, 0.0], "step: 0.2", &others);
+            simulate(&mut app, hold(RIGHT, 120));
+            feet(&app).x
+        };
+        let (one, two) = (moved(1), moved(2));
+        assert!((one - two).abs() < 0.02, "{one} {two}");
+    }
+
     #[test]
     fn a_slope_of_five_degrees_does_not_hold_on_ten() {
         let text = format!(
