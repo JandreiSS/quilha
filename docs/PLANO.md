@@ -107,7 +107,7 @@ O núcleo não pressupõe 3D: câmera ortográfica já no M2. Sprites, atlas e `
 | **M6 Fatia jogável** (concluído) | Física, entrada, áudio, animação, interface de jogo | Uma sala de demonstração com personagem, porta e objetos físicos. Ver `docs/M6.md` |
 | **M7 Editor e MCP** (concluído) | Hierarquia, inspetor, gizmos, assets, desfazer, servidor MCP | Uma pessoa e uma IA montam a mesma sala, cada uma pelo seu caminho. Ver `docs/M7.md` |
 | **M8 Ray tracing** (concluído) | Iluminação global e reflexos com ray query, opcionais | Ganho visual medido, com alternativa funcional sem ray tracing. Ver `docs/M8.md` |
-| **M9 2D e distribuição** | Sprites, `rapier2d`, empacotamento, Linux | Uma demo 2D e a demo 3D empacotadas |
+| **M9 2D e distribuição** (em andamento: falta a física 2D) | Sprites, `rapier2d`, empacotamento, Linux | Uma demo 2D e a demo 3D empacotadas. Ver `docs/M9.md` |
 | **M10 DLSS** | Imagem desenhada em resolução menor e ampliada pelo DLSS, opcional | Ganho de tempo medido com ray tracing em 1440p, sem rastro visível, com alternativa funcional sem DLSS |
 
 Os detalhes de cada marco são definidos quando o anterior termina.

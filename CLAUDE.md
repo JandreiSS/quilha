@@ -1,6 +1,6 @@
 # Quilha
 
-Engine de jogos em Rust, 2D e 3D, com foco inicial em 3D realista e feita para ser operada por pessoas e por IA. Plano e marcos: `docs/PLANO.md`. O jogo de RPG do dono é um projeto separado: nada dele entra aqui.
+Engine de jogos em Rust, 2D e 3D, com foco inicial em 3D realista e feita para ser operada por pessoas e por IA. Plano e marcos: `docs/PLANO.md`. Marco atual (2D e distribuição): `docs/M9.md`. O jogo de RPG do dono é um projeto separado: nada dele entra aqui.
 
 ## Comandos
 
@@ -35,6 +35,11 @@ cargo run --release -- run cena.ron --lighting traced   luz por raios (padrão `
 cargo run --release -- shot cena.ron --reference 8192 --out out/ref.png   referência por caminhos, muito lenta; não combina com `--lighting`
 cargo run --release -- bake demos/model/scenes/proof-room.ron   luz da sala de prova
 QUILHA_UPDATE_GOLDEN=1 cargo test -p quilha-mcp --test server   regrava `proof-room.ron`
+cargo run --release -- run grove           abre o bosque, cena 2D com regras (o personagem ainda não anda: `docs/M9.md`)
+cargo run -p demo-grove --release --example make_grove   regera a arte do bosque (nomes das imagens depois de `--`)
+cargo run --release -- package demos/workshop/scenes/workshop.ron --name "Oficina" --out out/oficina   monta a pasta do jogo (`--skip-run`, `--overwrite`)
+cargo run --release -p quilha-engine --example sprite_scene   mede a CPU de 5.000 sprites animados
+cargo run --release -p quilha-render --example many_sprites   mede o passe de sprites
 ```
 
 Dados saem em stdout; log e erros, em stderr. Erro termina com código diferente de 0.
@@ -47,7 +52,7 @@ Variáveis:
 
 - `QUILHA_LOG=debug`: log.
 - `WGPU_BACKEND=dx12`: backend gráfico; o padrão é Vulkan.
-- `QUILHA_SHADER_DIR=crates/quilha-render/src/shaders`: lê os 36 arquivos `.wgsl` da lista em `crates/quilha-render/src/shaders.rs` (`mipmap.wgsl`, que só prepara texturas, fica de fora) e aplica cada edição na janela aberta. Um arquivo faltando ou um shader inválido vira erro no log e o anterior continua em uso. Sem a variável, valem os shaders embutidos.
+- `QUILHA_SHADER_DIR=crates/quilha-render/src/shaders`: lê os 37 arquivos `.wgsl` da lista em `crates/quilha-render/src/shaders.rs` (`mipmap.wgsl`, que só prepara texturas, fica de fora) e aplica cada edição na janela aberta. Um arquivo faltando ou um shader inválido vira erro no log e o anterior continua em uso. Sem a variável, valem os shaders embutidos.
 - `QUILHA_RAY_QUERY=0`: a GPU age como se não tivesse recursos de raio. `Traced` cai para `Baked`. Ver `docs/M8.md`.
 - `QUILHA_REQUIRE_RAYS=1`: nos testes, a falta de recursos de raio vira falha. Sem ela, os testes de raio são pulados. Use com `QUILHA_REQUIRE_GPU=1` em Vulkan; nunca em DX12.
 
@@ -72,17 +77,19 @@ QUILHA_REQUIRE_GPU=1 cargo test --workspace
 
 ```text
 quilha-core    log e tempo
-quilha-render  GPU, malhas, texturas, materiais, shaders e cena a desenhar; não conhece janela, entrada nem jogo
-quilha-assets  importa glTF e GLB para dados de CPU; não conhece a GPU
+quilha-render  GPU, malhas, texturas, materiais, sprites, shaders e cena a desenhar; não conhece janela, entrada nem jogo
+quilha-assets  importa glTF, GLB e PNG para dados de CPU; não conhece a GPU
 quilha-experimental  o único crate com `unsafe`: liga os recursos experimentais do wgpu (raios). Ver `docs/M8.md`
-quilha-engine  trait App, janela, entrada, câmera livre, captura sem janela, cenas, envio de modelos à GPU; módulos de física (`physics.rs`), personagem (`character.rs`), animação, áudio e o trait `Game`
-quilha-cli     comando `quilha`
+quilha-engine  trait App, janela, entrada, câmera livre, captura sem janela, cenas, envio de modelos e imagens à GPU; módulos de física (`physics.rs`, `physics2d.rs`), personagem (`character.rs`, `character2d.rs`), animação, áudio e o trait `Game`
+quilha-cli     comando `quilha`, com `package` (`src/package/`)
 quilha-editor  editor visual em egui (lib e programa)
 quilha-mcp     servidor MCP sobre stdin e stdout (lib e programa)
+quilha-player  o programa que a `package` entrega: lê `game.ron` ao lado e joga a cena (lib e programa)
 demos/basic   ambiente inicial e exemplo de uso
 demos/model   mostra um glTF, sozinho ou em uma cena (`scenes/harbor.ron`)
 demos/workshop oficina jogável: regras em `src/`, geradores dos modelos em `examples/`
-demos/catalog  `open_game`: a oficina ou, nas outras cenas, `Walkabout`
+demos/grove   bosque, cena 2D com regras: arte em `examples/make_grove`, regras em `src/`
+demos/catalog  `open_game`: a oficina, o bosque ou, nas outras cenas, `Walkabout`
 ```
 
 Um `App` tem `load` (opcional: envia recursos à GPU uma vez), `update` (entrada e tempo) e `view` (o que desenhar). `run` o executa em uma janela e `capture`, sem janela, com passo fixo. O mesmo `Renderer` atende aos dois.
@@ -102,9 +109,12 @@ Passes de um quadro, em ordem (`renderer.rs`):
 7. `temporal`: TAA. Não há MSAA.
 8. `bloom down` e `bloom up`.
 9. `tonemap`: AgX, para a tela.
-10. `overlay`: textos e caixas da interface sobre a imagem final. Só existe se houver itens.
+10. `sprites`: sprites, direto no alvo sRGB, para manter as cores da imagem. Só existe se houver sprites.
+11. `overlay`: textos e caixas da interface sobre a imagem final. Só existe se houver itens.
 
 Com `Lighting::Traced`, `bend meshes`, `structures` e os `probe *` vêm antes do `prepass`. `diffuse *` troca `occlusion`, e `mirror *` troca `reflections`. Ver `docs/M8.md`.
+
+Com `Scene::backdrop` (cena com `Camera2d`), nenhum passe 3D roda: só `sprites` e `overlay`. Ver `docs/M9.md`.
 
 
 - `graph.rs` roda os passes na ordem em que são declarados. A partir do que cada um lê e escreve, deduz limpeza, uso das texturas e timestamps. Para acrescentar um passe, use `Graph::pass` com um `PassSpec`; os outros não mudam. Trabalho que não é passe, como a montagem das estruturas de raio, usa `Graph::work`.
@@ -178,12 +188,22 @@ Os outros são `Delete` (com os filhos), `Rename`, `Duplicate` (com os filhos), 
 - `SetComponent` troca o componente inteiro: campo omitido volta ao padrão.
 - `Load` apaga o histórico e recusa descartar mudanças não salvas sem `discard_changes: true`.
 
-Componente novo: uma struct em `component.rs`, com `///` em cada campo (vira a descrição do esquema) e limite em `#[reflect(@min..=max)]` (vale para o esquema e a validação). Depois, o nome em `components!` e o uso em `extract`. Novos entram no fim de `components!`: a ordem entra na chave da luz (`kind as u64`), e inserir antes invalida `room.light`.
+Cenas 2D (`Camera2d`, `Sprite`, `SpriteAnimation` e os componentes `*2d`, `Hinge2d` e `Walker2d`):
+
+- `Camera2d` torna a cena 2D: olha para `-Z`, de frente, e não aceita rotação. Componente 3D numa cena 2D dá `FlatScene`. Sprites numa cena 3D aparecem na frente.
+- `Sprite.image` é PNG relativo à cena, com `/`. `columns` × `rows` são até 256 quadros no total. A imagem precisa dividir-se exatamente pela grade. Lado até 8192 px, e até 1 GiB de imagens por cena.
+- A ordem é `layer`, depois `order`, depois a hierarquia. `Transform.position.z` não muda a ordem.
+- Cena 2D não tem luz: `bake` recusa.
+- `SpriteAnimation` exige `Sprite` na mesma entidade. `Hinge2d` exige `Body2d(Dynamic)`.
+- Colisores e sprites são centrados na entidade; deslocamento é com filho.
+
+Componente novo: uma struct em `component.rs`, com `///` em cada campo (vira a descrição do esquema) e limite em `#[reflect(@min..=max)]` (vale para o esquema e a validação). Depois, o nome em `components!` e o uso em `extract`. Novos entram no fim de `components!`: a ordem entra na chave da luz (`kind as u64`), e inserir antes invalida `room.light`. Componente que não entra na luz (os 2D, por exemplo) também vai na lista de `continue` de `light_file.rs`.
 
 ## Jogo
 
 - Regras usam só o `Input` e o passo (`FIXED_DT`, 1/60 s), nunca o tempo real. A imagem interpola entre dois passos. Por isso um roteiro gravado (`run --record`) repete o jogo com `play`.
 - Na física, nunca iterar `HashMap` nem query sem ordenar: a repetição depende da ordem.
+- 2D: `Stage::glide(entity)` marca que as regras moveram a entidade, e ela é desenhada entre os dois passos. `Stage::cut(entity)` é para quem foi colocado em outro lugar. Os módulos `physics2d.rs` e `character2d.rs` ainda são cascas: `walk2d` e `Physics2d` não fazem nada. Ver `docs/M9.md`.
 - Física atrás de `Physics`; o rapier fica em `physics.rs` e `character.rs`. `Body` (`Fixed`, `Dynamic`, `Kinematic`), `BoxCollider`, `BallCollider`, `CylinderCollider`, `MeshCollider`, `Walker` e `Animation` são componentes. `validate.rs` recusa combinações inválidas e diz como corrigir. Um `Walker` por cena. Use `MeshCollider` só em malha simples: milhares de triângulos em volta do personagem custam milissegundos por passo. Peça detalhada recebe caixas, como a plataforma da oficina. `bounce` é o quique (vale o maior dos dois que se tocam) e `rolling` freia a bola e o cilindro. O colisor é a forma na física: use o que mais se parece com o modelo (uma lata é um cilindro, não uma caixa).
 - Esqueleto: `Scene::poses` leva as juntas de cada malha. O shader de vértice (`common.wgsl`, `bend`) lê influências e juntas de buffers de armazenamento (bindings 14 e 15). A pose anterior dá o vetor de movimento. Limites: 1024 ossos por pele, 256 clipes.
 - Áudio fica mudo até `window_opened`. Teste e captura nunca tocam som.
@@ -201,11 +221,13 @@ Detalhes, atalhos, medidas e limites do editor e do MCP: `docs/M7.md`.
 - `prefs.rs` guarda as preferências do usuário. Só a janela as usa: teste nunca lê nem grava. O `Editor` de um teste começa em português.
 - Mudança na interface: `cargo test -p quilha-editor --test pictures -- --ignored`, e abra `out/editor-en-*.png` e `out/editor-pt-*.png`.
 - A sala de prova é feita por `quilha-editor/tests/proof.rs` e por `quilha-mcp/tests/data/proof-room.json`. Os dois precisam dar `proof-room.ron` byte a byte.
+- Cena com `Camera2d` abre de frente, sem perspectiva. Criar tem Caixa 2D, Bola 2D e Personagem 2D; "Nova cena 2D" cria a câmera. Imagens são `AssetKind::Image`. Textos novos vão em `texts/mod.rs` (nos dois idiomas) e os componentes em `texts/schema.rs`.
 
 ## MCP
 
 - `desk.rs` tem o que cada ferramenta faz e não conhece o protocolo. `server.rs` expõe as ferramentas, e `guide.rs`, o texto que a IA lê.
 - Todo caminho passa por `Project`. `apply` recusa `Load` e `Save`.
+- Cena 2D: `guide.rs` tem o exemplo completo (`the_2d_example_is_a_whole_scene`). `seen_from` usa o `Camera2d`; cena sem câmera nenhuma enquadra os sprites de frente.
 - Nada vai para stdout além do protocolo. Log e erros vão para stderr.
 
 ## Convenções
@@ -224,6 +246,8 @@ Detalhes, atalhos, medidas e limites do editor e do MCP: `docs/M7.md`.
 - Construa `Scene`, `Camera` e `MaterialData` com `..Default::default()`, pois ganham campos a cada marco.
 - Sem `unsafe`, salvo em `quilha-experimental`; sem `unwrap` fora de testes. Mensagens de erro dizem a causa e como corrigir.
 - Um recurso só entra quando a demo precisa dele.
+- Código que vai para o pacote não usa `CARGO_MANIFEST_DIR`: só exemplos e testes usam.
+- Pacote: `quilha package` antes de entregar um jogo. Ele confere caminhos pessoais e roda o resultado. `game.ron` é do Quilha; não edite. Ver `docs/M9.md`.
 
 ## Divisão do trabalho
 
