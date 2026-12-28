@@ -1,0 +1,490 @@
+//! The rules, played without a window or a GPU.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+
+use quilha_engine::scene::{Sprite, SpriteAnimation};
+use quilha_engine::{App, CursorMode, Report, simulate};
+
+use super::*;
+
+type Change = Box<dyn FnOnce(&mut Playing, &mut Stage)>;
+
+/// The game, with a way to put things elsewhere and to look inside.
+#[derive(Default)]
+struct Probe {
+    game: Grove,
+    /// One is done before each step.
+    changes: RefCell<VecDeque<Change>>,
+}
+
+impl Game for Probe {
+    fn start(&mut self, stage: &mut Stage) -> Result<(), EngineError> {
+        self.game.start(stage)
+    }
+
+    fn step(&mut self, stage: &mut Stage, input: &Input) {
+        let change = self.changes.borrow_mut().pop_front();
+        if let (Some(change), Some(playing)) = (change, self.game.playing.as_mut()) {
+            change(playing, stage);
+        }
+        self.game.step(stage, input);
+    }
+
+    fn overlay(&self) -> Overlay {
+        self.game.overlay()
+    }
+}
+
+struct Run(GameApp<Probe>);
+
+fn scene() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes/grove.ron")
+}
+
+fn document() -> Document {
+    Document::open(scene()).expect("the scene is valid")
+}
+
+impl Run {
+    fn new() -> Self {
+        Self(GameApp::open("Test", &document(), Probe::default()).expect("the game starts"))
+    }
+
+    fn queue(&mut self, change: impl FnOnce(&mut Playing, &mut Stage) + 'static) {
+        let changes = &self.0.game().changes;
+        changes.borrow_mut().push_back(Box::new(change));
+    }
+
+    /// Does it in one step.
+    fn change(&mut self, change: impl FnOnce(&mut Playing, &mut Stage) + 'static) {
+        self.queue(change);
+        self.wait(1);
+    }
+
+    /// Puts the walker there.
+    fn stand(&mut self, x: f32, y: f32) {
+        self.change(move |playing, stage| {
+            sense::put(stage, playing.walker, Vec2::new(x, y), 0.0);
+        });
+    }
+
+    fn put(&mut self, id: &'static str, x: f32, y: f32) {
+        self.change(move |_, stage| {
+            let entity = stage.entity(id).expect("the scene has it");
+            sense::put(stage, entity, Vec2::new(x, y), 0.0);
+        });
+    }
+
+    fn hold(&mut self, actions: &[Action], steps: usize) {
+        let input = actions
+            .iter()
+            .fold(Input::default(), |input, &action| input.with_held(action));
+        simulate(&mut self.0, std::iter::repeat_n(input, steps));
+    }
+
+    fn wait(&mut self, steps: usize) {
+        self.hold(&[], steps);
+    }
+
+    fn press(&mut self, action: Action) {
+        simulate(&mut self.0, [Input::default().with_pressed(action)]);
+    }
+
+    fn report(&self) -> Report {
+        self.0.report()
+    }
+
+    /// Looks inside, in a step of its own.
+    fn look<T: 'static>(&mut self, of: impl FnOnce(&mut Playing, &mut Stage) -> T + 'static) -> T {
+        let found = std::rc::Rc::new(std::cell::Cell::new(None));
+        let into = found.clone();
+        self.change(move |playing, stage| into.set(Some(of(playing, stage))));
+        found.take().expect("the step was taken")
+    }
+
+    fn sprite(&mut self, id: &'static str) -> Sprite {
+        self.look(move |_, stage| {
+            let entity = stage.entity(id).expect("the scene has it");
+            let sprite = stage.world.get::<Sprite>(entity);
+            sprite.expect("it is drawn").clone()
+        })
+    }
+
+    fn at(&mut self, id: &'static str) -> Vec2 {
+        self.look(move |_, stage| {
+            let entity = stage.entity(id).expect("the scene has it");
+            position(stage, entity)
+        })
+    }
+
+    fn feet(&mut self) -> Vec2 {
+        self.at("walker")
+    }
+
+    fn rotation(&mut self, id: &'static str) -> f32 {
+        self.look(move |_, stage| {
+            let entity = stage.entity(id).expect("the scene has it");
+            let place = stage.world.get::<Transform>(entity);
+            place.expect("it is placed").rotation[2]
+        })
+    }
+
+    fn count(&self, sound: &str) -> usize {
+        let sounds = self.report().sounds;
+        sounds.iter().filter(|played| played.name == sound).count()
+    }
+}
+
+#[test]
+fn the_game_starts_with_the_grove_heard_and_the_keys_shown() {
+    let mut run = Run::new();
+    run.wait(1);
+    let report = run.report();
+    assert_eq!(report.texts, [CONTROLS]);
+    assert_eq!(run.count("grove"), 1);
+    assert_eq!(run.0.window_mode().cursor, CursorMode::Captured);
+    // The rules choose the frames of the walker.
+    let animated = run.look(|playing, stage| {
+        stage
+            .world
+            .get::<SpriteAnimation>(playing.picture)
+            .is_some()
+    });
+    assert!(!animated);
+    run.wait((LEGEND + 10) as usize);
+    assert!(run.report().texts.is_empty());
+}
+
+#[test]
+fn the_camera_follows_and_the_layers_go_with_it() {
+    let mut run = Run::new();
+    assert_eq!(run.at("camera").y, camera::REST);
+    run.stand(30.0, 0.0);
+    run.wait(300);
+    let camera = run.at("camera");
+    assert!(
+        (camera - Vec2::new(30.0, camera::REST)).length() < 0.01,
+        "{camera}"
+    );
+    for (id, factor) in camera::GROUPS {
+        let at = run.at(id);
+        assert!(
+            (at - camera::parallax(camera, factor)).length() < 1e-4,
+            "{id}: {at}"
+        );
+    }
+    run.stand(53.9, 2.8);
+    run.wait(300);
+    let camera = run.at("camera");
+    assert!((camera.x - 47.7).abs() < 0.01, "{camera}");
+    assert!((camera.y - 5.7).abs() < 0.01, "{camera}");
+}
+
+#[test]
+fn a_lantern_lights_when_passed_and_is_where_a_fall_returns_to() {
+    let mut run = Run::new();
+    run.stand(6.0, 3.0);
+    assert_eq!(run.sprite("lantern-1").frame, 0.0, "from too high");
+    run.stand(6.5, 0.0);
+    assert_eq!(run.sprite("lantern-1").frame, 1.0);
+    run.wait(60);
+    assert!((run.sprite("lantern-1-glow").opacity - 0.4).abs() < 1e-4);
+    assert_eq!(run.sprite("lantern-2").frame, 0.0);
+    run.stand(20.0, 2.0);
+    run.stand(6.0, 0.0);
+    assert_eq!(run.count("lantern"), 2, "each one once");
+
+    run.stand(12.0, -6.0);
+    let feet = run.feet();
+    assert!((feet - Vec2::new(20.0, 2.0)).length() < 1e-4, "{feet}");
+}
+
+#[test]
+fn a_fall_before_any_lantern_returns_to_the_start() {
+    let mut run = Run::new();
+    run.stand(12.0, -6.0);
+    assert_eq!(run.feet(), Vec2::new(2.0, 0.0));
+}
+
+#[test]
+fn the_gate_goes_into_the_ground_with_the_weight_and_comes_back() {
+    let mut run = Run::new();
+    let weigh = |run: &mut Run, load: f32, steps: usize| {
+        run.look(move |playing, stage| {
+            let feet = Vec2::new(10.0, 0.0);
+            let starts = (0..steps)
+                .filter(|_| playing.level.step(stage, feet, load).gate_started)
+                .count();
+            let gate = position(stage, playing.level.gate()).y;
+            let light = stage.entity("gate-light").expect("it is there");
+            let light = stage.world.get::<Sprite>(light).expect("it is drawn");
+            (gate, light.opacity, starts)
+        })
+    };
+    // The light crate is not enough.
+    assert_eq!(weigh(&mut run, 8.0, 100), (1.5, 0.0, 0));
+    // Heard once, for the whole way.
+    assert_eq!(weigh(&mut run, 60.0, 200), (-1.6, 1.0, 1));
+    run.wait(200);
+    assert_eq!(run.at("gate").y, 1.5);
+    assert_eq!(run.count("gate"), 1);
+}
+
+#[test]
+fn the_gate_waits_for_who_is_under_it() {
+    let mut run = Run::new();
+    let gate = run.look(|playing, stage| {
+        let feet = Vec2::new(36.6, 0.0);
+        for _ in 0..30 {
+            playing.level.step(stage, feet, 60.0);
+        }
+        let low = position(stage, playing.level.gate()).y;
+        for _ in 0..100 {
+            playing.level.step(stage, feet, 0.0);
+        }
+        (low, position(stage, playing.level.gate()).y)
+    });
+    assert_eq!(gate.0, gate.1);
+    assert!(gate.0 < 1.5);
+}
+
+#[test]
+fn four_lanterns_wake_the_portal_and_crossing_it_ends_the_level() {
+    let mut run = Run::new();
+    run.stand(52.0, 2.8);
+    run.wait(10);
+    assert!(!run.report().paused, "asleep, it is only a ring of stones");
+    for (x, ground) in [(6.0, 0.0), (20.0, 2.0), (37.9, 0.0)] {
+        run.stand(x, ground);
+    }
+    assert_eq!(run.sprite("portal").frame, 0.0);
+    run.stand(49.4, 2.8);
+    assert_eq!(run.sprite("portal").frame, 1.0);
+    run.wait(120);
+    assert!((run.sprite("portal-swirl").opacity - 0.55).abs() < 1e-4);
+    assert!((run.sprite("portal-glow").opacity - 0.3).abs() < 1e-4);
+    assert_eq!(run.count("portal"), 1);
+
+    run.stand(52.0, 2.8);
+    let report = run.report();
+    assert!(report.paused);
+    assert_eq!(report.texts, ["O portal se abriu", "Recomeçar", "Sair"]);
+    assert_eq!(run.0.window_mode().cursor, CursorMode::Free);
+    run.press(Action::Pause);
+    assert!(run.report().paused, "there is nothing to go back to");
+
+    run.press(Action::Confirm);
+    let report = run.report();
+    assert!(!report.paused);
+    assert_eq!(report.texts, [CONTROLS]);
+    assert_eq!(run.feet(), Vec2::new(2.0, 0.0));
+    assert_eq!(run.sprite("lantern-4").frame, 0.0);
+    assert_eq!(run.sprite("portal").frame, 0.0);
+    assert_eq!(run.sprite("portal-swirl").opacity, 0.0);
+    assert_eq!(run.look(|playing, _| playing.level.lit()), [false; 4]);
+}
+
+#[test]
+fn restarting_from_the_menu_puts_everything_back() {
+    let mut run = Run::new();
+    run.put("crate-heavy", 34.0, 0.5);
+    run.stand(6.0, 0.0);
+    run.press(Action::Pause);
+    assert_eq!(
+        run.report().texts,
+        [
+            "Pausado",
+            "Continuar",
+            "Recomeçar",
+            "Volume",
+            "Sair",
+            CONTROLS
+        ]
+    );
+    run.press(Action::Back);
+    run.press(Action::Confirm);
+    assert!(!run.report().paused);
+    assert_eq!(run.feet(), Vec2::new(2.0, 0.0));
+    assert_eq!(run.at("crate-heavy"), Vec2::new(31.9, 0.5));
+    assert_eq!(run.sprite("lantern-1").frame, 0.0);
+    assert_eq!(run.rotation("seesaw"), 16.0);
+}
+
+#[test]
+fn the_menu_stops_the_game_changes_the_volume_and_quits() {
+    let mut run = Run::new();
+    run.press(Action::Pause);
+    let still = run.at("firefly-1");
+    assert_eq!(run.at("firefly-1"), still);
+    run.press(Action::Back);
+    run.press(Action::Back);
+    run.press(Action::Left);
+    assert_eq!(run.look(|_, stage| stage.audio.volume()), 0.9);
+    run.press(Action::Back);
+    run.press(Action::Confirm);
+    assert!(run.0.window_mode().quit);
+    assert_eq!(run.count("click"), 2);
+    run.press(Action::Pause);
+    assert!(!run.report().paused);
+}
+
+#[test]
+fn the_same_inputs_give_the_same_game() {
+    let inputs: Vec<Input> = (0..600)
+        .map(|step| {
+            let mut input = Input::default().with_held(if step % 200 < 150 {
+                Action::Right
+            } else {
+                Action::Left
+            });
+            if step % 80 == 10 {
+                input = input.with_pressed(Action::Jump);
+            }
+            if step == 300 || step == 320 {
+                input = input.with_pressed(Action::Pause);
+            }
+            input
+        })
+        .collect();
+    let play = || {
+        let mut run = Run::new();
+        run.queue(|playing, stage| sense::put(stage, playing.walker, Vec2::new(6.0, 0.0), 0.0));
+        simulate(&mut run.0, inputs.iter().cloned());
+        let places: Vec<Vec2> = ["walker", "camera", "gate", "firefly-7", "parallax-woods"]
+            .into_iter()
+            .map(|id| run.at(id))
+            .collect();
+        let frame = run.sprite("walker-picture").frame;
+        (run.report(), places, frame)
+    };
+    assert_eq!(play(), play());
+}
+
+/// Holds right, and jumps when it does not get anywhere, until `done`.
+fn walk_until(run: &mut Run, seconds: usize, done: impl Fn(Vec2) -> bool) -> bool {
+    let mut before = run.feet().x;
+    for _ in 0..seconds * 4 {
+        run.hold(&[Action::Right], 14);
+        let feet = run.feet();
+        if done(feet) {
+            return true;
+        }
+        if feet.x - before < 0.2 {
+            run.press(Action::Jump);
+            run.hold(&[Action::Right, Action::Jump], 30);
+        }
+        before = feet.x;
+    }
+    false
+}
+
+#[test]
+#[ignore = "needs the 2D physics"]
+fn the_grove_can_be_crossed_to_the_portal() {
+    let mut run = Run::new();
+    let ended = walk_until(&mut run, 90, |feet| feet.x >= 51.9);
+    let lit = run.look(|playing, _| playing.level.lit());
+    assert!(ended, "stopped at {} with {lit:?}", run.feet());
+    assert_eq!(lit, [true; 4]);
+    assert!(run.report().paused, "{:?}", run.report().texts);
+}
+
+#[test]
+#[ignore = "needs the 2D physics"]
+fn only_the_heavy_crate_holds_the_gate_open() {
+    let mut run = Run::new();
+    run.put("crate-light", 34.0, 0.6);
+    run.wait(180);
+    assert_eq!(run.at("gate").y, 1.5);
+    run.put("crate-light", 10.0, 0.4);
+    run.put("crate-heavy", 34.0, 0.7);
+    run.wait(180);
+    assert_eq!(run.at("gate").y, -1.6);
+}
+
+#[test]
+#[ignore = "needs the 2D physics"]
+fn the_boulder_holds_the_seesaw_down_on_its_end() {
+    let mut run = Run::new();
+    // On the block, behind the boulder, pushing it off.
+    run.stand(39.8, 1.2);
+    run.hold(&[Action::Right], 60);
+    run.stand(2.0, 0.0);
+    run.wait(300);
+    let boulder = run.at("boulder");
+    assert!((41.4..44.0).contains(&boulder.x), "{boulder}");
+    assert!(run.rotation("seesaw") > 10.0);
+    // And keeps it so with the walker on the other half.
+    run.stand(45.5, 1.6);
+    run.wait(120);
+    assert!(run.rotation("seesaw") > 5.0);
+}
+
+#[test]
+#[ignore = "needs the 2D physics"]
+fn running_and_jumping_does_not_skip_the_seesaw() {
+    let mut run = Run::new();
+    // The boulder stays on its block: the right end is up, the left one down.
+    run.stand(42.0, 0.5);
+    for _ in 0..12 {
+        run.press(Action::Jump);
+        run.hold(&[Action::Right, Action::Fast, Action::Jump], 40);
+        let feet = run.feet();
+        assert!(feet.x < 47.4 || feet.y < 2.5, "{feet}");
+    }
+}
+
+#[test]
+#[ignore = "needs the 2D physics"]
+fn the_log_does_not_open_the_gate_by_itself() {
+    let mut run = Run::new();
+    // Behind it on the plateau, a push toward the ramp.
+    run.stand(22.0, 2.0);
+    run.hold(&[Action::Right], 120);
+    assert!(run.at("log").x > 24.0, "it was pushed");
+    run.stand(2.0, 0.0);
+    run.wait(1200);
+    assert_eq!(run.at("gate").y, 1.5, "the log is at {}", run.at("log"));
+}
+
+/// Frames to look at, in `out/grove`. Needs a GPU:
+/// `cargo test -p demo-grove --release --lib pictures -- --ignored`
+#[test]
+#[ignore = "draws pictures to look at"]
+fn pictures() {
+    use quilha_engine::{CaptureLight, capture_after};
+
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out/grove");
+    std::fs::create_dir_all(&folder).expect("the folder is made");
+    let shoot = |name: &str, size, at: (f32, f32), lit: bool, keys: &[Action]| {
+        let mut run = Run::new();
+        if lit {
+            for at in [(6.0, 0.0), (20.0, 2.0), (37.9, 0.0), (49.4, 2.8)] {
+                run.queue(move |playing, stage| {
+                    sense::put(stage, playing.walker, at.into(), 0.0);
+                });
+            }
+        }
+        run.queue(move |playing, stage| sense::put(stage, playing.walker, at.into(), 0.0));
+        let mut inputs = vec![Input::default(); 300];
+        inputs.extend(keys.iter().map(|&key| Input::default().with_pressed(key)));
+        let light = CaptureLight::default();
+        let picture = capture_after(&mut run.0, inputs, size, light).expect("it is drawn");
+        let path = folder.join(format!("t4b-{name}.png"));
+        picture.save(path).expect("it is saved");
+    };
+    let (wide, ultra, narrow) = ((1280, 720), (1680, 720), (960, 720));
+    shoot("start", wide, (2.0, 0.0), false, &[]);
+    shoot("start-21x9", ultra, (0.3, 0.0), false, &[]);
+    shoot("start-4x3", narrow, (2.0, 0.0), false, &[]);
+    shoot("middle", wide, (29.0, 0.4), false, &[]);
+    shoot("plateau", wide, (20.0, 2.0), false, &[]);
+    shoot("end", wide, (49.6, 2.8), true, &[]);
+    shoot("portal", (2560, 1440), (50.6, 2.8), true, &[]);
+    shoot("end-21x9", ultra, (53.9, 2.8), true, &[]);
+    shoot("end-4x3", narrow, (53.0, 2.8), true, &[]);
+    shoot("menu", wide, (6.0, 0.0), false, &[Action::Pause]);
+    shoot("finished", wide, (52.0, 2.8), true, &[]);
+}
