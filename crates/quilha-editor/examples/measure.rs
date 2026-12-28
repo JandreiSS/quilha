@@ -129,6 +129,9 @@ fn main() -> Outcome<()> {
         target,
         frames: options.frames as usize,
     };
+    // The first pictures of the files are made in these.
+    bench.editor.dress()?;
+    bench.part("pictures of files", |_| Vec::new())?;
     bench.part("still", |_| Vec::new())?;
     fly(&mut bench, "flying")?;
 

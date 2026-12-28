@@ -6,6 +6,7 @@
 mod common;
 
 use std::fs;
+use std::time::Duration;
 
 use common::{Folder, harness};
 use egui::{Key, Modifiers, vec2};
@@ -149,6 +150,43 @@ fn panels_fit_the_window_and_grow_back_with_it() {
     editor.settle().unwrap();
     assert_eq!(view(&editor), large);
     assert_eq!(editor.bench().panel_sizes(), sizes);
+}
+
+/// Nothing is drawn again and again while nobody does anything.
+#[test]
+fn the_window_sleeps_when_nothing_happens() {
+    let folder = Folder::new("rest", "models");
+    for scene in [None, Some("a.ron")] {
+        let Some(mut editor) = open(&folder, scene, (1280, 720)) else {
+            return;
+        };
+        editor.dress().unwrap();
+        let sleeps = |editor: &mut Harness, what: &str| {
+            // The pictures of the files come from another thread.
+            for _ in 0..400 {
+                editor.frame(Vec::new()).unwrap();
+                if editor.rest() == Duration::MAX {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let causes = editor.bench().context().repaint_causes();
+            panic!("{scene:?}, {what}: {:?} for {causes:?}", editor.rest());
+        };
+        sleeps(&mut editor, "start");
+        editor.click("menubar/view").unwrap();
+        sleeps(&mut editor, "menu");
+        editor.press(Key::Escape, NONE).unwrap();
+        editor.press(Key::F1, NONE).unwrap();
+        sleeps(&mut editor, "dialog");
+        editor.press(Key::Escape, NONE).unwrap();
+        if scene.is_some() {
+            editor.click("hierarchy/ball").unwrap();
+            sleeps(&mut editor, "selection");
+            editor.click("toolbar/panel/bottom").unwrap();
+            sleeps(&mut editor, "panel");
+        }
+    }
 }
 
 #[test]

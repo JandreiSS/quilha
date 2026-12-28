@@ -230,7 +230,7 @@ impl Workbench {
     pub fn is_busy(&self) -> bool {
         let size = self.canvas.as_ref().map(|canvas| canvas.size);
         let resizing = self.wanted.is_some_and(|(wanted, _)| Some(wanted) != size);
-        let drawing = self.left > 0 && !self.editor.is_playing();
+        let drawing = self.left > 0 && self.wanted.is_some() && !self.editor.is_playing();
         self.editor.is_loading() || resizing || drawing || self.interface.is_busy()
     }
 
@@ -277,7 +277,8 @@ impl Workbench {
             (Some(size), Some((last, frames))) if size == last => Some((size, frames + 1)),
             (size, _) => size.map(|size| (size, 0)),
         };
-        let first = self.canvas.is_none();
+        // The first screen has no picture of the scene to wait for.
+        let first = self.canvas.is_none() && self.wanted.is_some();
         if first {
             self.fit(gpu)?;
         }

@@ -28,6 +28,7 @@ pub struct Harness {
     /// Seconds between two frames.
     step: f64,
     look: bool,
+    rest: Duration,
     modifiers: Modifiers,
 }
 
@@ -55,6 +56,7 @@ impl Harness {
             time: 0.0,
             step: STEP,
             look: false,
+            rest: Duration::ZERO,
             modifiers: Modifiers::NONE,
         };
         // The panels find their places in the first ones.
@@ -101,6 +103,11 @@ impl Harness {
         self.look
     }
 
+    /// How long the window would sleep after the last frame, if nothing happens.
+    pub fn rest(&self) -> Duration {
+        self.rest
+    }
+
     /// One frame with what happened since the last.
     pub fn frame(&mut self, events: Vec<Event>) -> Result<(), EditorError> {
         // In points, as the window tells it.
@@ -115,7 +122,9 @@ impl Harness {
             ..RawInput::default()
         };
         self.time += self.step;
-        self.look = self.bench.update(&self.gpu, input)?.look;
+        let update = self.bench.update(&self.gpu, input)?;
+        self.look = update.look;
+        self.rest = update.repaint_after;
         Ok(())
     }
 

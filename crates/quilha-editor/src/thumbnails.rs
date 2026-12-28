@@ -75,6 +75,10 @@ pub struct Thumbnails {
     /// The folder of the project of this frame.
     project: Option<Project>,
     busy: bool,
+    /// A file was looked at in this frame. The disk is too slow for all at once.
+    looked: bool,
+    /// Others that were never looked at wait for their turn.
+    more: bool,
     time: f64,
     ctx: Option<Context>,
 }
@@ -96,6 +100,7 @@ impl Thumbnails {
         }
         self.busy = busy;
         self.next = None;
+        (self.looked, self.more) = (false, false);
         self.time = ctx.input(|input| input.time);
         if self.project.is_none() {
             self.project = Some(project.clone());
@@ -144,7 +149,12 @@ impl Thumbnails {
             self.known.insert(asset.path.clone(), known);
         }
         let known = self.known.get_mut(&asset.path)?;
-        let old = self.time - known.looked > LOOK || known.stamp.0 != asset.bytes;
+        let new = known.stamp.0 != asset.bytes || known.looked == f64::NEG_INFINITY;
+        let old = new || self.time - known.looked > LOOK;
+        // To look again is not worth waking the window for.
+        self.more |= new && self.looked;
+        let old = old && !self.looked;
+        self.looked |= old;
         let wanted = known.done != Some(known.stamp);
         if (old || (wanted && self.next.is_none()))
             && let Ok(file) = project.existing(&asset.path)
@@ -188,7 +198,7 @@ impl Thumbnails {
                 self.on = false;
             }
         }
-        if self.current.is_some()
+        if (self.current.is_some() || self.more)
             && let Some(ctx) = &self.ctx
         {
             ctx.request_repaint_after(WAIT);
@@ -197,7 +207,7 @@ impl Thumbnails {
 
     /// Whether a picture is on its way.
     pub fn is_waiting(&self) -> bool {
-        self.current.is_some() || self.next.is_some()
+        self.current.is_some() || self.next.is_some() || self.more
     }
 }
 

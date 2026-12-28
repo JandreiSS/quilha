@@ -45,7 +45,8 @@ pub fn show(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets) {
                 .layout(Layout::top_down(Align::Min));
             let used = ui.scope_builder(builder, |ui| contents(ui, pass, assets));
             let used = used.response.rect;
-            if used.height() != height {
+            // Not to the last digit, which follows the place and never settles.
+            if (used.height() - height).abs() > 1.0 {
                 ui.data_mut(|data| data.insert_temp(known, used.height()));
                 ui.ctx().request_repaint();
             }
