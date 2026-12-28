@@ -13,13 +13,13 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use egui::{ColorImage, Context, TextureHandle, TextureId, TextureOptions};
-use quilha_engine::assets::load_gltf;
+use quilha_engine::assets::{load_gltf, referenced_files};
 use quilha_engine::glam::{Mat4, Vec3};
 use quilha_engine::render::{
     Camera, Gpu, Material, Object, OffscreenTarget, Renderer, RgbaImage, Scene, Shape, Sky, Sun,
     View,
 };
-use quilha_engine::scene::{Document, Preview};
+use quilha_engine::scene::{ComponentData, Document, Preview, Problem, SceneError, light_path};
 use quilha_engine::{Asset, AssetKind, Project, rest_poses, upload_model};
 
 /// In pixels.
@@ -35,11 +35,24 @@ const MOST_DRAWN: u32 = 12;
 /// Files in the folder of the cache, about 0.2 MB each.
 const MOST_KEPT: usize = 400;
 /// Changes with how the pictures are drawn, or older ones would be used.
-const LOOKS: u32 = 2;
+const LOOKS: u32 = 3;
 const MAGIC: &[u8; 8] = b"QUILHAT1";
+
+/// Seconds that a picture out of sight is kept for.
+const KEEP: f64 = 60.0;
+/// Pictures on the GPU, about 0.25 MB each. The ones in sight always stay.
+const MOST_HELD: usize = 200;
 
 /// What tells one version of a file from another.
 type Stamp = (u64, Option<SystemTime>);
+
+/// Another file that a picture depends on. `None` while there is no such file.
+type Need = (PathBuf, Option<Stamp>);
+
+fn stamp_of(file: &Path) -> Option<Stamp> {
+    let data = fs::metadata(file).ok()?;
+    Some((data.len(), data.modified().ok()))
+}
 
 struct Job {
     asset: Asset,
@@ -47,18 +60,30 @@ struct Job {
     stamp: Stamp,
 }
 
+struct Done {
+    image: Option<RgbaImage>,
+    needs: Vec<Need>,
+}
+
 struct Known {
     /// Of the file, when it was last looked at.
     stamp: Stamp,
+    /// When it and its needs were all looked at.
     looked: f64,
+    /// How many of these were already looked at in this turn.
+    turn: usize,
+    needs: Vec<Need>,
     /// Of the file that `texture` shows, or that cannot be drawn.
     done: Option<Stamp>,
+    /// The thread ended with this one in its hands.
+    broke: bool,
     texture: Option<TextureHandle>,
+    seen: f64,
 }
 
 struct Worker {
     jobs: Sender<Job>,
-    done: Receiver<Option<RgbaImage>>,
+    done: Receiver<Done>,
 }
 
 /// Off by default: nothing is drawn nor read.
@@ -75,11 +100,15 @@ pub struct Thumbnails {
     /// The folder of the project of this frame.
     project: Option<Project>,
     busy: bool,
-    /// A file was looked at in this frame. The disk is too slow for all at once.
-    looked: bool,
-    /// Others that were never looked at wait for their turn.
+    /// The one in sight that waits for a look for longer. The disk is too slow for
+    /// more than a file per frame.
+    due: Option<(f64, Asset)>,
+    /// Files in sight that are new or have another size.
+    fresh: usize,
+    /// Some of them are left for the next frame.
     more: bool,
     time: f64,
+    swept: f64,
     ctx: Option<Context>,
 }
 
@@ -100,7 +129,8 @@ impl Thumbnails {
         }
         self.busy = busy;
         self.next = None;
-        (self.looked, self.more) = (false, false);
+        self.due = None;
+        self.fresh = 0;
         self.time = ctx.input(|input| input.time);
         if self.project.is_none() {
             self.project = Some(project.clone());
@@ -113,24 +143,35 @@ impl Thumbnails {
         let (Some(worker), Some((path, _))) = (&self.worker, &self.current) else {
             return;
         };
-        let image = match worker.done.try_recv() {
+        let done = match worker.done.try_recv() {
             Err(TryRecvError::Empty) => return,
-            Ok(image) => image,
-            // It broke on this file. The next one has a new thread.
+            Ok(done) => Some(done),
             Err(TryRecvError::Disconnected) => {
                 self.worker = None;
                 None
             }
         };
-        let texture = image.map(|image| {
-            let size = [image.width() as usize, image.height() as usize];
-            let image = ColorImage::from_rgba_unmultiplied(size, &image);
-            ctx.load_texture(path, image, TextureOptions::LINEAR)
-        });
+        let known = self.known.get_mut(path);
         if let Some((path, stamp)) = self.current.take()
-            && let Some(known) = self.known.get_mut(&path)
+            && let Some(known) = known
         {
+            let Some(Done { image, needs }) = done else {
+                // It may have ended for having nothing to do just as it was asked.
+                // Twice in a row, it is the file that breaks it.
+                if known.broke {
+                    known.done = Some(stamp);
+                }
+                known.broke = !known.broke;
+                return;
+            };
+            let texture = image.map(|image| {
+                let size = [image.width() as usize, image.height() as usize];
+                let image = ColorImage::from_rgba_unmultiplied(size, &image);
+                ctx.load_texture(path, image, TextureOptions::LINEAR)
+            });
             known.done = Some(stamp);
+            known.broke = false;
+            known.needs = needs;
             // The last picture is better than none, as while a file is written.
             known.texture = texture.or(known.texture.take());
         }
@@ -141,42 +182,94 @@ impl Thumbnails {
         let project = self.project.as_ref().filter(|_| self.on)?;
         if !self.known.contains_key(&asset.path) {
             let known = Known {
-                stamp: (0, None),
+                stamp: (asset.bytes, None),
                 looked: f64::NEG_INFINITY,
+                turn: 0,
+                needs: Vec::new(),
                 done: None,
+                broke: false,
                 texture: None,
+                seen: self.time,
             };
             self.known.insert(asset.path.clone(), known);
         }
         let known = self.known.get_mut(&asset.path)?;
-        let new = known.stamp.0 != asset.bytes || known.looked == f64::NEG_INFINITY;
-        let old = new || self.time - known.looked > LOOK;
-        // To look again is not worth waking the window for.
-        self.more |= new && self.looked;
-        let old = old && !self.looked;
-        self.looked |= old;
-        let wanted = known.done != Some(known.stamp);
-        if (old || (wanted && self.next.is_none()))
+        known.seen = self.time;
+        if known.stamp.0 != asset.bytes {
+            known.looked = f64::NEG_INFINITY;
+            known.turn = 0;
+        }
+        let new = known.looked == f64::NEG_INFINITY;
+        self.fresh += usize::from(new);
+        let first = self
+            .due
+            .as_ref()
+            .is_none_or(|(looked, _)| known.looked < *looked);
+        if first && self.time - known.looked > LOOK {
+            self.due = Some((known.looked, asset.clone()));
+        }
+        if !new
+            && known.done != Some(known.stamp)
+            && self.next.is_none()
             && let Ok(file) = project.existing(&asset.path)
         {
-            if old {
-                let modified = fs::metadata(&file).and_then(|data| data.modified()).ok();
-                known.stamp = (asset.bytes, modified);
-                known.looked = self.time;
-            }
-            if known.done != Some(known.stamp) && self.next.is_none() {
-                self.next = Some(Job {
-                    asset: asset.clone(),
-                    file,
-                    stamp: known.stamp,
-                });
-            }
+            self.next = Some(Job {
+                asset: asset.clone(),
+                file,
+                stamp: known.stamp,
+            });
         }
         known.texture.as_ref().map(TextureHandle::id)
     }
 
+    /// Looks at one file of the one that waits for longer: its own or, when that
+    /// is as it was, the next one that it needs.
+    fn look(&mut self) {
+        let (Some((_, asset)), Some(project)) = (self.due.take(), &self.project) else {
+            return;
+        };
+        let Some(known) = self.known.get_mut(&asset.path) else {
+            return;
+        };
+        let new = known.looked == f64::NEG_INFINITY;
+        let changed = if known.turn == 0 {
+            let file = project.existing(&asset.path).ok();
+            let modified = file.and_then(|file| stamp_of(&file)?.1);
+            let stamp = (asset.bytes, modified);
+            let changed = new || known.stamp != stamp;
+            known.stamp = stamp;
+            changed
+        } else {
+            let need = known.needs.get(known.turn - 1);
+            let changed = need.is_some_and(|(file, stamp)| stamp_of(file) != *stamp);
+            if changed {
+                known.done = None;
+            }
+            changed
+        };
+        known.turn += 1;
+        if changed || known.turn > known.needs.len() {
+            known.turn = 0;
+            known.looked = self.time;
+        }
+        self.more = self.fresh > usize::from(new);
+        if known.done != Some(known.stamp)
+            && self.next.is_none()
+            && let Ok(file) = project.existing(&asset.path)
+        {
+            let stamp = known.stamp;
+            self.next = Some(Job { asset, file, stamp });
+        }
+    }
+
     /// Ends a frame: asks for a picture if none is on its way.
     pub fn end(&mut self) {
+        self.more = false;
+        self.look();
+        if self.time - self.swept > LOOK {
+            self.swept = self.time;
+            self.sweep();
+        }
         if self.current.is_none()
             && !self.busy
             && let Some(job) = self.next.take()
@@ -198,10 +291,31 @@ impl Thumbnails {
                 self.on = false;
             }
         }
+        // To look again is not worth waking the window for.
         if (self.current.is_some() || self.more)
             && let Some(ctx) = &self.ctx
         {
             ctx.request_repaint_after(WAIT);
+        }
+    }
+
+    /// Forgets what is out of sight for long, as the files that are gone.
+    fn sweep(&mut self) {
+        let time = self.time;
+        self.known.retain(|_, known| time - known.seen <= KEEP);
+        let textures = |known: &&Known| known.texture.is_some();
+        let held = self.known.values().filter(textures).count();
+        if held <= MOST_HELD {
+            return;
+        }
+        let hidden = self.known.iter().filter(|(_, known)| known.seen < time);
+        let mut hidden: Vec<(f64, String)> = hidden
+            .filter(|(_, known)| known.texture.is_some())
+            .map(|(path, known)| (known.seen, path.clone()))
+            .collect();
+        hidden.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, path) in hidden.into_iter().take(held - MOST_HELD) {
+            self.known.remove(&path);
         }
     }
 
@@ -222,23 +336,31 @@ fn start(project: Option<Project>, cache: Option<PathBuf>) -> Option<Worker> {
         }
         let mut studio: Option<Studio> = None;
         while let Ok(job) = asked.recv_timeout(IDLE) {
-            let kept = cache.as_ref().map(|cache| place(cache, &job));
+            // Before they are read: what changes meanwhile is seen as a change.
+            let needs = needs(&project, &job);
+            let kept = cache.as_ref().map(|cache| place(cache, &job, &needs));
             let mut image = kept.as_deref().and_then(read);
             if image.is_none() {
                 if studio.as_ref().is_none_or(|it| it.drawn >= MOST_DRAWN) {
                     studio = Studio::new();
                 }
-                image = studio.as_mut().and_then(|it| it.draw(&project, &job));
-                if let (Some(image), Some(path)) = (&image, &kept)
+                let drawn = studio.as_mut().and_then(|it| it.draw(&project, &job));
+                let whole = drawn.as_ref().is_some_and(|(_, whole)| *whole);
+                image = drawn.map(|(image, _)| image);
+                if let (true, Some(image), Some(path)) = (whole, &image, &kept)
                     && let Err(error) = write(path, image)
                 {
                     tracing::debug!("could not keep {}: {error}", path.display());
                 }
             }
-            if told.send(image).is_err() {
+            if told.send(Done { image, needs }).is_err() {
                 return;
             }
         }
+        // What is asked for from now on is for another thread. To free the studio
+        // takes long.
+        drop(asked);
+        drop(studio);
     };
     match thread.spawn(work) {
         Ok(_) => Some(Worker { jobs, done }),
@@ -247,6 +369,48 @@ fn start(project: Option<Project>, cache: Option<PathBuf>) -> Option<Worker> {
             None
         }
     }
+}
+
+/// What the picture depends on besides the file itself.
+fn needs(project: &Project, job: &Job) -> Vec<Need> {
+    let mut models = Vec::new();
+    let mut needs = Vec::new();
+    match job.asset.kind {
+        AssetKind::Model => models.push(job.file.clone()),
+        AssetKind::Scene => {
+            let Ok(document) = Document::open(&job.file) else {
+                return Vec::new();
+            };
+            // Nothing outside of the project is looked at.
+            let outside = |error: &SceneError| matches!(error.problem, Problem::OutsideProject(_));
+            let checked = project.check_references(&document);
+            if checked.is_err_and(|errors| errors.0.iter().any(outside)) {
+                return Vec::new();
+            }
+            needs.push(light_path(&job.file));
+            let folder = job.file.parent().unwrap_or(Path::new(""));
+            for data in document.entities().iter().flat_map(|it| &it.components) {
+                if let ComponentData::Model(model) = data {
+                    let file = folder.join(&model.path);
+                    if !models.contains(&file) {
+                        needs.push(file.clone());
+                        models.push(file);
+                    }
+                }
+            }
+        }
+        AssetKind::Script => {}
+    }
+    let stamped = |file: PathBuf| {
+        let stamp = stamp_of(&file);
+        (file, stamp)
+    };
+    let mut needs: Vec<Need> = needs.into_iter().map(stamped).collect();
+    for model in models {
+        let others = referenced_files(&model).unwrap_or_default();
+        needs.extend(others.into_iter().map(stamped));
+    }
+    needs
 }
 
 /// Where the pictures are drawn, apart from the view.
@@ -275,10 +439,11 @@ impl Studio {
             .ok()
     }
 
-    fn draw(&mut self, project: &Project, job: &Job) -> Option<RgbaImage> {
+    /// Also whether nothing is missing in it.
+    fn draw(&mut self, project: &Project, job: &Job) -> Option<(RgbaImage, bool)> {
         self.drawn += 1;
-        let scene = match job.asset.kind {
-            AssetKind::Model => self.model(&job.file)?,
+        let (scene, whole) = match job.asset.kind {
+            AssetKind::Model => (self.model(&job.file)?, true),
             AssetKind::Scene => self.scene(project, &job.file)?,
             AssetKind::Script => return None,
         };
@@ -287,6 +452,7 @@ impl Studio {
         drawn
             .inspect_err(|error| tracing::debug!("{}: {error}", job.asset.path))
             .ok()
+            .map(|image| (image, whole))
     }
 
     /// On a plain floor, under a soft light.
@@ -329,7 +495,7 @@ impl Studio {
     }
 
     /// Through its own camera.
-    fn scene(&mut self, project: &Project, file: &Path) -> Option<Scene> {
+    fn scene(&mut self, project: &Project, file: &Path) -> Option<(Scene, bool)> {
         let document = Document::open(file).ok()?;
         project.check_references(&document).ok()?;
         let mut preview = Preview::new(&document);
@@ -341,7 +507,8 @@ impl Studio {
         if let Err(error) = light {
             tracing::debug!("{}: {error}", file.display());
         }
-        Some(preview.scene(None))
+        let whole = preview.model_errors().is_empty();
+        Some((preview.scene(None), whole))
     }
 }
 
@@ -397,10 +564,15 @@ pub fn user_cache() -> Option<PathBuf> {
 }
 
 /// The name has all that the picture depends on.
-fn place(cache: &Path, job: &Job) -> PathBuf {
+fn place(cache: &Path, job: &Job, needs: &[Need]) -> PathBuf {
     let file = fs::canonicalize(&job.file).unwrap_or_else(|_| job.file.clone());
     let mut hasher = DefaultHasher::new();
     (LOOKS, SIZE, file, job.stamp).hash(&mut hasher);
+    let folder = job.file.parent().unwrap_or(Path::new(""));
+    for (file, stamp) in needs {
+        // The same wherever the editor was started from.
+        (file.strip_prefix(folder).unwrap_or(file), stamp).hash(&mut hasher);
+    }
     cache.join(format!("{:016x}.bin", hasher.finish()))
 }
 
@@ -424,6 +596,10 @@ fn read(path: &Path) -> Option<RgbaImage> {
     if magic != MAGIC || check != sum(pixels) {
         return None;
     }
+    // `prune` drops the ones that were not used for longer. Without the right to
+    // write there, nothing is dropped either.
+    let used = File::options().write(true).open(path);
+    let _ = used.and_then(|file| file.set_modified(SystemTime::now()));
     RgbaImage::from_raw(SIZE.0, SIZE.1, pixels.to_vec())
 }
 
@@ -438,7 +614,7 @@ fn write(path: &Path, image: &RgbaImage) -> std::io::Result<()> {
     fs::rename(&part, path)
 }
 
-/// Drops the oldest ones when there are too many.
+/// Drops the ones that were not used for longer when there are too many.
 fn prune(cache: &Path) {
     let Ok(files) = fs::read_dir(cache) else {
         return;
@@ -507,10 +683,14 @@ mod tests {
                 Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)),
             ),
         };
-        let at = |job: &Job| place(Path::new("cache"), job);
+        let at = |job: &Job| place(Path::new("cache"), job, &[]);
         assert_eq!(at(&job(1, 2)), at(&job(1, 2)));
         assert_ne!(at(&job(1, 2)), at(&job(3, 2)));
         assert_ne!(at(&job(1, 2)), at(&job(1, 4)));
+
+        let with = |stamp| place(Path::new("cache"), &job(1, 2), &[("a.bin".into(), stamp)]);
+        assert_ne!(with(None), with(Some((1, None))));
+        assert_ne!(with(Some((2, None))), with(Some((1, None))));
     }
 
     #[test]
@@ -531,5 +711,185 @@ mod tests {
             }
             assert!((0.7..1.0).contains(&most), "{low} {high}: {most}");
         }
+    }
+
+    /// A project with an empty model, which is never drawn: the thread is one that
+    /// the test ends.
+    fn made(name: &str) -> (PathBuf, Project, Asset) {
+        let name = format!("quilha-thumbnails-{name}-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("a.glb"), "").unwrap();
+        let project = Project::open(&folder).unwrap();
+        let asset = Asset {
+            path: "a.glb".to_owned(),
+            kind: AssetKind::Model,
+            bytes: 0,
+        };
+        (folder, project, asset)
+    }
+
+    #[test]
+    fn a_picture_is_asked_for_again_once_when_the_thread_ends() {
+        let (folder, project, asset) = made("ended");
+        let ctx = Context::default();
+        let mut thumbnails = Thumbnails::on(None);
+        // Never asks a real thread.
+        thumbnails.begin(&ctx, &project, true);
+        thumbnails.get(&asset);
+        thumbnails.end();
+        for again in [true, false] {
+            let stamp = thumbnails.known["a.glb"].stamp;
+            thumbnails.current = Some(("a.glb".to_owned(), stamp));
+            thumbnails.worker = Some(Worker {
+                jobs: channel().0,
+                done: channel().1,
+            });
+            thumbnails.begin(&ctx, &project, true);
+            thumbnails.get(&asset);
+            assert_eq!(thumbnails.next.is_some(), again);
+        }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn pictures_out_of_sight_are_let_go() {
+        let (folder, project, asset) = made("sight");
+        let ctx = Context::default();
+        let mut thumbnails = Thumbnails::on(None);
+        let mut at = |time: f64, seen: std::ops::Range<usize>| {
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut shown = ctx.run_ui(input, |_| {
+                thumbnails.begin(&ctx, &project, true);
+                for index in seen.clone() {
+                    let path = format!("{index}.glb");
+                    let asset = Asset {
+                        path: path.clone(),
+                        ..asset.clone()
+                    };
+                    thumbnails.get(&asset);
+                    let image = ColorImage::filled([1, 1], egui::Color32::RED);
+                    let texture = ctx.load_texture(&path, image, TextureOptions::LINEAR);
+                    thumbnails.known.get_mut(&path).unwrap().texture = Some(texture);
+                }
+                thumbnails.end();
+            });
+            shown.textures_delta.clear();
+            let first = thumbnails.known.contains_key("0.glb");
+            (thumbnails.known.len(), first)
+        };
+        assert_eq!(at(10.0, 0..150), (150, true));
+        assert_eq!(at(20.0, 100..260), (MOST_HELD, false), "the oldest go");
+        assert_eq!(at(30.0, 0..300), (300, true), "all in sight stay");
+        assert_eq!(at(31.0 + KEEP, 5..7), (2, false), "long out of sight");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_cache_drops_what_was_not_used_for_longer() {
+        let name = format!("quilha-thumbnails-prune-{}", std::process::id());
+        let cache = std::env::temp_dir().join(name);
+        fs::create_dir_all(&cache).unwrap();
+        let day = Duration::from_secs(86_400);
+        let old = SystemTime::now() - 3 * day;
+        let put = |name: String, time| {
+            let path = cache.join(name);
+            fs::write(&path, "").unwrap();
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_modified(time).unwrap();
+            path
+        };
+        for index in 1..MOST_KEPT {
+            put(format!("{index}.bin"), old + day);
+        }
+        let forgotten = put("forgotten.bin".to_owned(), old + day / 2);
+        // The first one to be made, but it is in use.
+        let used = cache.join("used.bin");
+        write(&used, &RgbaImage::new(SIZE.0, SIZE.1)).unwrap();
+        let file = File::options().write(true).open(&used).unwrap();
+        file.set_modified(old).unwrap();
+        drop(file);
+        assert!(read(&used).is_some());
+        prune(&cache);
+        assert!(used.exists() && !forgotten.exists());
+        fs::remove_dir_all(&cache).unwrap();
+    }
+
+    #[test]
+    fn a_picture_with_a_model_missing_is_not_kept() {
+        let (folder, project, _) = made("missing");
+        let model = "(id: \"a\", name: \"A\", components: [Transform(), Model(path: \"b.glb\")])";
+        let text = format!("(version: 1, entities: [{model}])");
+        let file = folder.join("a.ron");
+        fs::write(&file, &text).unwrap();
+        let cache = folder.join("cache");
+        let job = || Job {
+            asset: Asset {
+                path: "a.ron".to_owned(),
+                kind: AssetKind::Scene,
+                bytes: text.len() as u64,
+            },
+            file: file.clone(),
+            stamp: stamp_of(&file).unwrap(),
+        };
+        let kept = || fs::read_dir(&cache).map_or(0, Iterator::count);
+        let draw = || {
+            let worker = start(Some(project.clone()), Some(cache.clone())).unwrap();
+            worker.jobs.send(job()).unwrap();
+            worker.done.recv().unwrap()
+        };
+        if Gpu::headless().is_err() && std::env::var_os("QUILHA_REQUIRE_GPU").is_none() {
+            return;
+        }
+        let done = draw();
+        assert!(done.image.is_some());
+        let names = |done: &Done| -> Vec<(PathBuf, bool)> {
+            let needs = done.needs.iter();
+            needs
+                .map(|(file, stamp)| (file.clone(), stamp.is_some()))
+                .collect()
+        };
+        let (light, model) = (folder.join("a.light"), folder.join("b.glb"));
+        let expected = [(light.clone(), false), (model.clone(), false)];
+        assert_eq!(names(&done), expected);
+        assert_eq!(kept(), 0);
+
+        let boat = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../demos/model/assets/boat.glb");
+        fs::copy(boat, &model).unwrap();
+        assert_eq!(names(&draw()), [(light, false), (model, true)]);
+        assert_eq!(kept(), 1);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn what_a_model_refers_to_is_needed_too() {
+        let (folder, project, _) = made("refers");
+        let gltf = r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"b.bin","byteLength":4}]}"#;
+        fs::write(folder.join("b.gltf"), gltf).unwrap();
+        let model = |path: &str| {
+            format!("(id: \"a\", name: \"A\", components: [Transform(), Model(path: \"{path}\")])")
+        };
+        let needed = |path: &str| {
+            let file = folder.join("a.ron");
+            fs::write(&file, format!("(version: 1, entities: [{}])", model(path))).unwrap();
+            let job = Job {
+                asset: Asset {
+                    path: "a.ron".to_owned(),
+                    kind: AssetKind::Scene,
+                    bytes: 0,
+                },
+                stamp: stamp_of(&file).unwrap(),
+                file,
+            };
+            let needs = needs(&project, &job).into_iter();
+            needs.map(|(file, _)| file).collect::<Vec<_>>()
+        };
+        let all = ["a.light", "b.gltf", "b.bin"].map(|name| folder.join(name));
+        assert_eq!(needed("b.gltf"), all);
+        assert!(needed("../b.gltf").is_empty(), "outside of the project");
+        fs::remove_dir_all(&folder).unwrap();
     }
 }
