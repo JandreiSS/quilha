@@ -27,7 +27,7 @@ cargo run --release -- bake demos/workshop/scenes/workshop.ron   luz da oficina 
 cargo run -p demo-workshop --example make_workshop   gera os modelos da oficina (sem `--release`)
 cargo run --release -p demo-workshop --example film -- roteiro.ron 200 20 1280x720 out/film   salva quadros de um roteiro
 
-cargo run --release -p quilha-editor -- cena.ron    abre o editor (`--project`, `--shot`, `--select`, `--size`)
+cargo run --release -p quilha-editor -- cena.ron    abre o editor (`--project`, `--shot`, `--select`, `--size`, `--language en|pt`)
 cargo build --release -p quilha-mcp                 compila o servidor MCP (`--project <pasta>`)
 cargo run --release -- play cena.ron --input roteiro.ron   joga uma cena sem janela
 cargo run --release -- run cena.ron --game          abre a cena com regras e física
@@ -188,8 +188,10 @@ Detalhes, atalhos, medidas e limites do editor e do MCP: `docs/M7.md`.
 - `Editor` (`state.rs`) só muda por `Editor::perform(Edit)` e não conhece janela nem widget. A interface fica em `ui/`.
 - A cena muda por `Command`. Um arrasto é um `Draft`, que vira um `SetComponent` ao soltar.
 - Testes usam `Harness` e acham os controles pelas marcas, como `inspector/Transform/position/x`. Controle novo recebe marca (`Pass::mark`). Um teste exige um controle por campo do esquema.
-- Textos ficam em `pt.rs`. `Problem` novo precisa de tradução e entrada em `problems()`: o teste cobra.
-- Mudança na interface: `cargo test -p quilha-editor --test pictures -- --ignored`, e abra `out/editor-*.png`.
+- Textos ficam em `texts/`, nos dois idiomas. Componente, campo ou opção nova entra em `texts/schema.rs`; `Problem` novo, em `texts/problem.rs` e em `problems()`. Os testes cobram.
+- Alças: conta em `gizmo.rs`, mouse e desenho em `ui/handles.rs`, teclado em `ui/nudge.rs`. Cores, fontes e medidas em `ui/theme.rs`; ícones em `ui/icons.rs`; miniaturas em `thumbnails.rs`.
+- `prefs.rs` guarda as preferências do usuário. Só a janela as usa: teste nunca lê nem grava. O `Editor` de um teste começa em português.
+- Mudança na interface: `cargo test -p quilha-editor --test pictures -- --ignored`, e abra `out/editor-en-*.png` e `out/editor-pt-*.png`.
 - A sala de prova é feita por `quilha-editor/tests/proof.rs` e por `quilha-mcp/tests/data/proof-room.json`. Os dois precisam dar `proof-room.ron` byte a byte.
 
 ## MCP
