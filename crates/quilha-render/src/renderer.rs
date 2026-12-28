@@ -413,6 +413,14 @@ impl Renderer {
         Ok(SpriteImageId(self.id.handle(index)))
     }
 
+    /// Frees an image. Sprites that still name it are not drawn, and its id is
+    /// never given to another. An id of another renderer does nothing.
+    pub fn remove_sprite_image(&mut self, id: SpriteImageId) {
+        if let Some(index) = self.id.index(id.0) {
+            self.sprites.remove(index);
+        }
+    }
+
     /// Creates a material from textures already added to this renderer.
     pub fn add_material(
         &mut self,

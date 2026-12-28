@@ -377,7 +377,8 @@ impl List {
 
 /// The images, and what the current frame draws of them.
 pub(crate) struct SpritePainter {
-    images: Vec<SpriteImage>,
+    /// A removed one leaves its place empty, so that no id ever means another.
+    images: Vec<Option<SpriteImage>>,
     sampler: wgpu::Sampler,
     list: List,
     /// Made when there is something to draw.
@@ -418,8 +419,14 @@ impl SpritePainter {
         sheet: SpriteSheet,
     ) -> Result<usize, RenderError> {
         let image = SpriteImage::new(gpu, layout, &self.sampler, mipmaps, image, sheet)?;
-        self.images.push(image);
+        self.images.push(Some(image));
         Ok(self.images.len() - 1)
+    }
+
+    pub fn remove(&mut self, index: usize) {
+        if let Some(image) = self.images.get_mut(index) {
+            *image = None;
+        }
     }
 
     /// Gets ready to draw these. `index` gives the place of an image of this
@@ -434,7 +441,7 @@ impl SpritePainter {
         let images = &self.images;
         let find = |id| {
             let index = index(id)?;
-            Some((index, images.get(index)?.kind))
+            Some((index, images.get(index)?.as_ref()?.kind))
         };
         let fits = self.list.fill(sprites, view_projection, self.max, find);
         if !fits && !self.excess_reported {
@@ -478,8 +485,11 @@ impl SpritePainter {
         pass.set_vertex_buffer(0, buffer.slice(..));
         let mut start = 0;
         for &Batch { image, end } in &self.list.batches {
-            pass.set_bind_group(0, &self.images[image].bind_group, &[]);
-            pass.draw(0..4, start..end);
+            // Removed since the list was made.
+            if let Some(image) = &self.images[image] {
+                pass.set_bind_group(0, &image.bind_group, &[]);
+                pass.draw(0..4, start..end);
+            }
             start = end;
         }
     }
