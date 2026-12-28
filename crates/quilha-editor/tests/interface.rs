@@ -7,8 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use egui::{Event, Key, Modifiers, PointerButton, pos2, vec2};
-use quilha_editor::{Axes, Edit, EditorError, Harness, Request};
-use quilha_engine::render::{Gpu, OffscreenTarget, RenderError, Renderer, View};
+use quilha_editor::{Axes, Edit, EditorError, Harness, Language, Request};
+use quilha_engine::render::{Gpu, Lighting, OffscreenTarget, RenderError, Renderer, View};
 use quilha_engine::scene::{ComponentKind, DiskState, Document, FieldValue, schemas};
 
 const SIZE: (u32, u32) = (1600, 900);
@@ -754,4 +754,44 @@ fn a_new_file_appears_in_the_list() {
     }
     editor.settle().unwrap();
     editor.find(mark).unwrap();
+}
+
+#[test]
+fn the_light_is_chosen_in_the_view_menu_and_the_editor_stops_again() {
+    let folder = Folder::new("light");
+    let Some(mut editor) = folder.open(TWO) else {
+        return;
+    };
+    let can_trace = editor.gpu().no_ray_tracing().is_none();
+    for language in Language::ALL {
+        editor.editor_mut().language = language;
+        editor.settle().unwrap();
+        let pictures = |editor: &Harness| editor.bench().pictures();
+
+        // As on this computer.
+        let mut drawn = pictures(&editor);
+        if can_trace {
+            for (lighting, frames) in [(Lighting::Traced, 64), (Lighting::Baked, 32)] {
+                editor.click("menubar/view/lighting").unwrap();
+                editor.settle().unwrap();
+                assert_eq!(editor.editor().options.lighting, lighting);
+                assert_eq!(pictures(&editor) - drawn, frames, "{lighting}");
+                drawn = pictures(&editor);
+            }
+        }
+
+        // As on one without rays, where it is out of reach even if chosen.
+        editor.editor_mut().set_no_ray_tracing(Some("no rays here"));
+        let error = editor.click("menubar/view/lighting").unwrap_err();
+        assert!(matches!(error, EditorError::Disabled(_)), "{error}");
+        editor.press(Key::Escape, NONE).unwrap();
+        editor.editor_mut().options.lighting = Lighting::Traced;
+        editor.settle().unwrap();
+        assert_eq!(pictures(&editor) - drawn, 32);
+        assert!(!editor.bench().is_busy());
+        editor.editor_mut().options.lighting = Lighting::Baked;
+        editor.settle().unwrap();
+        let reason = editor.gpu().no_ray_tracing().map(str::to_owned);
+        editor.editor_mut().set_no_ray_tracing(reason.as_deref());
+    }
 }

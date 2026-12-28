@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use quilha_engine::glam::{Mat4, Vec2, Vec3};
-use quilha_engine::render::{self, Camera, Gpu, OffscreenTarget, RenderError, Renderer};
+use quilha_engine::render::{self, Camera, Gpu, Lighting, OffscreenTarget, RenderError, Renderer};
 use quilha_engine::scene::{
     Command, ComponentData, ComponentKind, DiskState, Document, EntityRecord, FieldValue,
     LightStatus, Model, Preview, Problem, SceneErrors, Shape, Transform, light_path,
@@ -208,6 +208,9 @@ pub struct Options {
     pub colliders: Colliders,
     /// Lines on the floor, one meter apart.
     pub grid: bool,
+    /// What lights the picture of the scene, and the game that is played. A GPU
+    /// that cannot trace rays draws the baked light, whatever this says.
+    pub lighting: Lighting,
 }
 
 impl Default for Options {
@@ -218,6 +221,7 @@ impl Default for Options {
             snap: Snap::default(),
             colliders: Colliders::Selection,
             grid: false,
+            lighting: Lighting::Baked,
         }
     }
 }
@@ -328,6 +332,8 @@ pub struct Editor {
     fresh: bool,
     /// The renderer has something.
     used: bool,
+    /// Why the GPU of the picture cannot trace rays, if it cannot.
+    no_rays: Option<String>,
     loading: bool,
     /// The models that failed, and whether each has a file.
     failed_models: BTreeMap<String, bool>,
@@ -369,6 +375,7 @@ impl Editor {
             outlines: HashMap::new(),
             fresh: false,
             used: false,
+            no_rays: None,
             loading: false,
             failed_models: BTreeMap::new(),
             light_stale: true,
@@ -427,6 +434,18 @@ impl Editor {
 
     pub fn is_baking(&self) -> bool {
         self.baking
+    }
+
+    /// Why this computer cannot trace rays, or `None` if it can, or if no
+    /// [`Workbench`](crate::Workbench) said yet.
+    pub fn no_ray_tracing(&self) -> Option<&str> {
+        self.no_rays.as_deref()
+    }
+
+    /// Of the GPU that draws the picture: a [`Workbench`](crate::Workbench) says
+    /// it, and a test may say otherwise.
+    pub fn set_no_ray_tracing(&mut self, reason: Option<&str>) {
+        self.no_rays = reason.map(str::to_owned);
     }
 
     pub fn is_playing(&self) -> bool {

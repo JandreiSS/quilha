@@ -10,6 +10,7 @@ use quilha_editor::{
     open_window, play,
 };
 use quilha_engine::Project;
+use quilha_engine::render::Lighting;
 
 /// Its texts are in [`command`], in the language of the user.
 #[derive(Args)]
@@ -26,6 +27,8 @@ struct Cli {
     select: Option<String>,
     #[arg(long)]
     language: Option<Language>,
+    #[arg(long)]
+    lighting: Option<Lighting>,
     /// Opens the window without taking the focus, for who only looks at it
     #[arg(long, hide = true, conflicts_with_all = ["shot", "play"])]
     inactive: bool,
@@ -66,6 +69,11 @@ fn command(language: Language) -> clap::Command {
         .mut_arg("language", |arg| {
             arg.help(help::LANGUAGE.get(language))
                 .value_name(help::LANGUAGE_VALUE.get(language))
+        })
+        .mut_arg("lighting", |arg| {
+            arg.help(help::LIGHTING.get(language))
+                .value_name(help::LIGHTING_VALUE.get(language))
+                .value_parser(move |text: &str| parse_lighting(text, language))
         })
 }
 
@@ -164,7 +172,8 @@ fn run(cli: Cli, language: &mut Language) -> Result<(), CliError> {
 
     if cli.play {
         let path = cli.scene.as_deref().map(Path::new);
-        return Ok(play(path, cli.steps, *language)?);
+        let lighting = cli.lighting.unwrap_or_default();
+        return Ok(play(path, cli.steps, *language, lighting)?);
     }
     match shot {
         Some(shot) => save_shot(&cli, &shot, *language),
@@ -178,6 +187,9 @@ fn edit(cli: &Cli, language: &mut Language) -> Result<(), CliError> {
     let project = Project::open(Path::new(".")).map_err(EditorError::from)?;
     let mut editor = Editor::new(project);
     store.start(&mut editor, cli.language);
+    if let Some(lighting) = cli.lighting {
+        store.light_only_now(&mut editor, lighting);
+    }
     if let Some(path) = &cli.scene {
         editor.perform(Edit::Open {
             path: path.clone(),
@@ -192,6 +204,7 @@ fn edit(cli: &Cli, language: &mut Language) -> Result<(), CliError> {
 fn save_shot(cli: &Cli, shot: &Path, language: Language) -> Result<(), CliError> {
     let mut editor = Harness::open(Path::new("."), cli.scene.as_deref(), cli.size)?;
     editor.editor_mut().language = language;
+    editor.editor_mut().options.lighting = cli.lighting.unwrap_or_default();
     editor.dress()?;
     let notices = editor.editor().notices().iter();
     let errors: Vec<_> = notices
@@ -227,6 +240,11 @@ fn save_shot(cli: &Cli, shot: &Path, language: Language) -> Result<(), CliError>
         .map_err(|error| failed(error.to_string()))?;
     println!("{}", shot.display());
     Ok(())
+}
+
+fn parse_lighting(text: &str, language: Language) -> Result<Lighting, String> {
+    let bad = |_| help::BAD_LIGHTING.get(language).to_owned();
+    text.parse().map_err(bad)
 }
 
 fn parse_png(text: &str, language: Language) -> Result<PathBuf, String> {
@@ -265,6 +283,27 @@ mod tests {
             assert!(shown.contains(expected), "{shown}");
             assert!(shown.contains("--language"), "{shown}");
         }
+    }
+
+    #[test]
+    fn the_lighting_goes_with_the_window_the_picture_and_the_game() {
+        let parse = |args: &[&str]| {
+            let command = command(Language::Portuguese);
+            let given = [&["quilha-editor"], args].concat();
+            let matches = command.try_get_matches_from(given)?;
+            parsed(&matches).map(|cli| cli.lighting)
+        };
+        let traced = Some(Lighting::Traced);
+        for args in [
+            &["--lighting", "traced"][..],
+            &["--shot", "a.png", "--lighting", "traced"],
+            &["--play", "--lighting", "traced"],
+        ] {
+            assert_eq!(parse(args).unwrap(), traced, "{args:?}");
+        }
+        assert_eq!(parse(&[]).unwrap(), None);
+        let error = parse(&["--lighting", "rays"]).unwrap_err().to_string();
+        assert!(error.contains("use baked ou traced"), "{error}");
     }
 
     #[test]

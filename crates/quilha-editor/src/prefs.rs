@@ -7,6 +7,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+use quilha_engine::render::Lighting;
 use serde::{Deserialize, Serialize};
 
 use crate::gizmo::{Axes, Snap};
@@ -34,9 +35,28 @@ pub struct Preferences {
     pub snap: [f64; 2],
     pub colliders: Colliders,
     pub grid: bool,
+    /// As chosen, also on a computer that cannot trace rays.
+    #[serde(with = "by_name")]
+    pub lighting: Lighting,
     pub panels: PanelSizes,
     /// Whole paths of scenes, from the last to the first.
     pub recent: Vec<String>,
+}
+
+/// The renderer does not know how to save its own.
+mod by_name {
+    use quilha_engine::render::Lighting;
+    use serde::{Deserialize, Deserializer, Serializer, de};
+
+    pub fn serialize<S: Serializer>(lighting: &Lighting, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(lighting.name())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Lighting, D::Error> {
+        String::deserialize(from)?
+            .parse()
+            .map_err(de::Error::custom)
+    }
 }
 
 /// How large the interface may be, in percents.
@@ -67,6 +87,7 @@ impl Default for Preferences {
             snap: [0.0; 2],
             colliders: Colliders::default(),
             grid: false,
+            lighting: Lighting::default(),
             panels: PanelSizes::default(),
             recent: Vec::new(),
         };
@@ -83,6 +104,7 @@ impl Preferences {
         self.snap = [meters, degrees];
         self.colliders = options.colliders;
         self.grid = options.grid;
+        self.lighting = options.lighting;
     }
 
     /// Anyone may have written the file.
@@ -115,6 +137,8 @@ pub struct Store {
     preferences: Preferences,
     /// Of the interface now, chosen or not.
     language: Language,
+    /// What lights the editor now, chosen or not.
+    lighting: Lighting,
     /// The last scene that was looked at.
     scene: Option<PathBuf>,
 }
@@ -140,6 +164,7 @@ impl Store {
         Self {
             path: path.filter(|_| ours),
             language: preferences.language.unwrap_or_else(Language::system),
+            lighting: preferences.lighting,
             preferences,
             scene: None,
         }
@@ -167,7 +192,15 @@ impl Store {
             snap: Snap { meters, degrees },
             colliders: chosen.colliders,
             grid: chosen.grid,
+            lighting: chosen.lighting,
         };
+        self.lighting = chosen.lighting;
+    }
+
+    /// Lights a started editor as the command asks, without choosing it.
+    pub fn light_only_now(&mut self, editor: &mut Editor, lighting: Lighting) {
+        self.lighting = lighting;
+        editor.options.lighting = lighting;
     }
 
     /// Writes what is different from the last time.
@@ -175,6 +208,11 @@ impl Store {
         let mut now = self.preferences.clone();
         now.take(&editor.options);
         now.panels = panels;
+        if editor.options.lighting == self.lighting {
+            now.lighting = self.preferences.lighting;
+        } else {
+            self.lighting = editor.options.lighting;
+        }
         if editor.language != self.language {
             self.language = editor.language;
             now.language = Some(editor.language);
@@ -329,6 +367,7 @@ mod tests {
         editor.options.snapping = true;
         editor.options.snap.meters = 0.05;
         editor.options.snap.degrees = 22.5;
+        editor.options.lighting = Lighting::Traced;
         editor.perform(Edit::New {
             path: "a.ron".to_owned(),
             discard: true,
@@ -374,6 +413,36 @@ mod tests {
         editor.language = Language::Portuguese;
         store.follow(&editor, PanelSizes::default());
         assert_eq!(folder.store().language(), Language::Portuguese);
+    }
+
+    #[test]
+    fn the_lighting_is_kept_and_the_one_of_the_command_is_not() {
+        let folder = Folder::new("lighting");
+        // As written before there was a lighting to choose.
+        folder.write("(version: 1, grid: true)");
+        let mut store = folder.store();
+        assert_eq!(store.preferences().lighting, Lighting::Baked);
+        assert!(store.preferences().grid);
+        let mut editor = folder.editor();
+        store.start(&mut editor, None);
+        store.light_only_now(&mut editor, Lighting::Traced);
+        assert_eq!(editor.options.lighting, Lighting::Traced);
+        editor.options.grid = false;
+        store.follow(&editor, PanelSizes::default());
+        assert!(!folder.store().preferences().grid);
+        assert_eq!(folder.store().preferences().lighting, Lighting::Baked);
+
+        // Chosen in the menu, one way and back.
+        for chosen in [Lighting::Baked, Lighting::Traced] {
+            editor.options.lighting = chosen;
+            store.follow(&editor, PanelSizes::default());
+            assert_eq!(folder.store().preferences().lighting, chosen);
+        }
+        let text = fs::read_to_string(folder.file()).unwrap();
+        assert!(text.contains("lighting: \"traced\""), "{text}");
+        let mut again = folder.editor();
+        folder.store().start(&mut again, None);
+        assert_eq!(again.options.lighting, Lighting::Traced);
     }
 
     #[test]

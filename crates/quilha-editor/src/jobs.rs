@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 
+use quilha_engine::render::Lighting;
 use quilha_engine::scene::Document;
 
 use crate::play::{Playing, cannot_play};
@@ -52,7 +53,8 @@ impl Jobs {
             match request {
                 Request::Bake(document) => self.bake(document),
                 Request::Play(document) => {
-                    if let Err(error) = self.play(&document, editor.language) {
+                    let lighting = editor.options.lighting;
+                    if let Err(error) = self.play(&document, editor.language, lighting) {
                         editor.play_ended(Err(error));
                     }
                 }
@@ -79,8 +81,14 @@ impl Jobs {
         }
     }
 
-    fn play(&mut self, document: &Document, language: Language) -> Result<(), Message> {
-        let program = (self.program)().map_err(|error| cannot_play(&error))?;
+    fn play(
+        &mut self,
+        document: &Document,
+        language: Language,
+        lighting: Lighting,
+    ) -> Result<(), Message> {
+        let mut program = (self.program)().map_err(|error| cannot_play(&error))?;
+        program.args(["--lighting", lighting.name()]);
         let wake = Arc::clone(&self.wake);
         self.playing = Some(Playing::start(program, document, language, move || {
             wake();
