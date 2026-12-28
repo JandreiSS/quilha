@@ -324,6 +324,32 @@ fn restarting_from_the_menu_puts_everything_back() {
 }
 
 #[test]
+fn walking_jumping_and_what_falls_are_heard() {
+    let mut run = Run::new();
+    run.wait(60);
+    for sound in ["footstep", "jump", "land", "wood", "stone", "bounce"] {
+        assert_eq!(run.count(sound), 0, "{sound}");
+    }
+    run.hold(&[Action::Right], 60);
+    assert!(run.count("footstep") >= 2);
+    assert_eq!(run.count("jump"), 0);
+    run.press(Action::Jump);
+    run.hold(&[Action::Jump], 90);
+    assert_eq!((run.count("jump"), run.count("land")), (1, 1));
+
+    for (id, x, sound) in [
+        ("crate-light", 8.0, "wood"),
+        ("boulder", 12.0, "stone"),
+        ("ball", 4.0, "bounce"),
+    ] {
+        let before = run.count(sound);
+        run.put(id, x, 2.5);
+        run.wait(90);
+        assert!(run.count(sound) > before, "{id}");
+    }
+}
+
+#[test]
 fn the_menu_stops_the_game_changes_the_volume_and_quits() {
     let mut run = Run::new();
     run.press(Action::Pause);
