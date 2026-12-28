@@ -154,7 +154,6 @@ pub fn fold(text: &str) -> String {
         .collect()
 }
 
-/// Labels of buttons and panels.
 /// Why the traced light cannot be chosen. `reason` comes from the engine, in
 /// English.
 pub fn no_ray_light(language: Language, reason: &str) -> String {
@@ -165,6 +164,7 @@ pub fn no_ray_light(language: Language, reason: &str) -> String {
     )
 }
 
+/// Labels of buttons and panels.
 pub mod label {
     use super::{Text, text};
 
