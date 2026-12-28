@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 demo-basic.workspace = true
 demo-catalog.workspace = true
+demo-grove.workspace = true
 demo-model.workspace = true
 demo-workshop.workspace = true
 quilha-core.workspace = true

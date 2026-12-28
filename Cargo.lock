@@ -2882,6 +2882,7 @@ dependencies = [
  "clap",
  "demo-basic",
  "demo-catalog",
+ "demo-grove",
  "demo-model",
  "demo-workshop",
  "image",

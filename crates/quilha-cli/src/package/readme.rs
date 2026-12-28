@@ -25,6 +25,19 @@ fn controls(document: &Document, scene: &Path) -> &'static [(&'static str, &'sta
             ("No menu, volume", "A e D, ou setas para os lados"),
             ("No menu, confirmar", "Enter ou clique esquerdo"),
         ]
+    } else if scene == Path::new(demo_grove::SCENE) {
+        &[
+            ("Andar", "A e D, ou setas"),
+            ("Correr", "Shift"),
+            ("Pular", "Espaço"),
+            ("Pausar e abrir o menu", "Esc"),
+            (
+                "No menu, escolher",
+                "W e S, ou setas para cima e para baixo",
+            ),
+            ("No menu, volume", "A e D, ou setas para os lados"),
+            ("No menu, confirmar", "Enter ou clique esquerdo"),
+        ]
     } else if two_dimensional {
         &[
             ("Andar", "setas ou A e D"),
@@ -93,5 +106,7 @@ mod tests {
             "{flat}"
         );
         assert!(flat.contains("abra o programa Bosque"));
+        let grove = readme("Bosque", &plain, Path::new(demo_grove::SCENE));
+        assert!(grove.contains("No menu, volume") && !grove.contains("mouse"));
     }
 }
