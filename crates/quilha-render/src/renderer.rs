@@ -33,9 +33,9 @@ use crate::temporal::{STILL_SAMPLES, Step, Temporal, Viewpoint, WARM_UP};
 use crate::texture::{MipmapGenerator, Texture};
 use crate::uniforms::{Globals, GpuLight, Instance, is_mirrored};
 use crate::{
-    BakedLight, ColorSpace, FrameTimings, Gpu, Light, LightHandle, MaterialData, MaterialHandle,
-    MeshData, MeshHandle, MeshInstance, Pose, RenderError, Sampling, Scene, Shape, Sky,
-    TextureData, TextureHandle, VertexJoints, View,
+    BakedLight, ColorSpace, FrameTimings, Gpu, Light, LightHandle, Lighting, MaterialData,
+    MaterialHandle, MeshData, MeshHandle, MeshInstance, Pose, RenderError, Sampling, Scene, Shape,
+    Sky, TextureData, TextureHandle, VertexJoints, View,
 };
 
 const TRIANGLE_BACKGROUND: wgpu::Color = wgpu::Color {
@@ -104,6 +104,9 @@ pub struct Renderer {
     excess_reported: bool,
     excess_lights_reported: bool,
     excess_shadows_reported: bool,
+    /// The one asked for. [`Renderer::traces`] tells whether it is possible.
+    lighting: Lighting,
+    no_rays_reported: bool,
 }
 
 /// Place of a picture among the ones that make a still one. A frame of a window
@@ -266,6 +269,8 @@ impl Renderer {
             excess_reported: false,
             excess_lights_reported: false,
             excess_shadows_reported: false,
+            lighting: Lighting::default(),
+            no_rays_reported: false,
         };
         if let Some(watch) = &renderer.shader_watch {
             tracing::info!("watching the shaders in {}", watch.folder().display());
@@ -367,6 +372,40 @@ impl Renderer {
         Ok(LightHandle(self.id.handle(self.baked.len() - 1)))
     }
 
+    /// Chooses where indirect light comes from, starting with the next picture. A
+    /// GPU that cannot trace rays goes on as [`Lighting::Baked`] and says why in the
+    /// log, once.
+    pub fn set_lighting(&mut self, lighting: Lighting) {
+        if self.lighting != lighting {
+            self.lighting = lighting;
+            // What was accumulated has the other light in it.
+            self.temporal.cut();
+        }
+    }
+
+    /// The last one asked for, even if this GPU cannot do it.
+    pub fn lighting(&self) -> Lighting {
+        self.lighting
+    }
+
+    /// Whether the next picture traces rays.
+    fn traces(&mut self, gpu: &Gpu) -> bool {
+        if self.lighting != Lighting::Traced {
+            return false;
+        }
+        let Some(reason) = gpu.no_ray_tracing() else {
+            return true;
+        };
+        if !self.no_rays_reported {
+            self.no_rays_reported = true;
+            tracing::warn!(
+                "ray tracing is off: {reason}. The baked light and the reflections of the \
+                 picture are used instead"
+            );
+        }
+        false
+    }
+
     /// Rebuilds the pipelines if the shader folder changed. Any problem leaves
     /// the current ones in use.
     fn reload_shaders(&mut self, gpu: &Gpu) {
@@ -432,6 +471,21 @@ impl Renderer {
         self.draw(gpu, target, size, view, true, None)
     }
 
+    /// Draws `view` as the average of `samples` pictures whose light is followed as
+    /// far as it goes, without smoothing. Slow: it is what the faster ways are
+    /// measured against.
+    pub fn render_reference(
+        &mut self,
+        gpu: &Gpu,
+        _target: &wgpu::TextureView,
+        _size: (u32, u32),
+        _view: View<'_>,
+        _samples: u32,
+    ) -> Result<(), RenderError> {
+        let reason = gpu.no_ray_tracing().unwrap_or("not available yet");
+        Err(RenderError::NoRayTracing(reason.to_owned()))
+    }
+
     /// Like [`Renderer::render`], but takes the times of each pass. Returns the
     /// CPU time, for [`Renderer::timings`].
     pub(crate) fn render_measured(
@@ -464,6 +518,7 @@ impl Renderer {
         mut profiler: Option<&mut Profiler>,
     ) -> Result<(), RenderError> {
         self.reload_shaders(gpu);
+        let _traces = self.traces(gpu);
         let prepared = match view {
             View::Triangle => {
                 self.temporal.cut();

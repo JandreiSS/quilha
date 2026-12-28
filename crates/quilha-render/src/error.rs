@@ -69,6 +69,12 @@ pub enum RenderError {
     #[error("cannot bake the light: {0}")]
     InvalidBake(String),
 
+    #[error(
+        "this GPU cannot trace rays: {0}. Draw without them, or use a GPU with hardware ray \
+         tracing and the Vulkan backend"
+    )]
+    NoRayTracing(String),
+
     #[error("the GPU rejected the work: {0}")]
     Validation(String),
 

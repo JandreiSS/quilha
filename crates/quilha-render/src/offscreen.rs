@@ -112,6 +112,25 @@ impl OffscreenTarget {
         self.read_image(gpu)
     }
 
+    /// Like [`OffscreenTarget::capture`], but follows the light as far as it goes,
+    /// with the average of `samples` pictures and nothing smoothed. Slow: it is
+    /// what the faster ways are measured against.
+    ///
+    /// Fails with [`RenderError::NoRayTracing`] on a GPU that cannot trace rays.
+    pub fn capture_reference(
+        &self,
+        gpu: &Gpu,
+        renderer: &mut Renderer,
+        view: View<'_>,
+        samples: u32,
+    ) -> Result<RgbaImage, RenderError> {
+        self.draw_with(gpu, |target, size| {
+            renderer.render_reference(gpu, target, size, view, samples)
+        })
+        .inspect_err(|_| renderer.discard_frame())?;
+        self.read_image(gpu)
+    }
+
     /// Draws the next frame of a window and returns it as an sRGB image.
     ///
     /// It goes on from the last one drawn by `renderer`, so call it once for

@@ -4,7 +4,9 @@ use std::sync::{Arc, OnceLock};
 use crate::{RenderError, WindowSurface};
 
 /// Used when the GPU has them; nothing may depend on them.
-const OPTIONAL_FEATURES: wgpu::Features = wgpu::Features::TIMESTAMP_QUERY.union(RAY_FEATURES);
+const OPTIONAL_FEATURES: wgpu::Features = wgpu::Features::TIMESTAMP_QUERY
+    .union(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
+    .union(RAY_FEATURES);
 
 /// All needed to trace rays: the queries, and any texture of the scene from one
 /// shader. Useless apart, so a GPU opens with all or none of them.
@@ -12,6 +14,10 @@ const RAY_FEATURES: wgpu::Features = wgpu::Features::EXPERIMENTAL_RAY_QUERY
     .union(wgpu::Features::TEXTURE_BINDING_ARRAY)
     .union(wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING)
     .union(wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY);
+
+/// How many a shader may read when tracing rays. The default is 8, and the ones
+/// of the scene already take half of them.
+const RAY_STORAGE_BUFFERS: u32 = 16;
 
 /// Set to 0, opens every GPU as if it could not trace rays.
 const RAY_VARIABLE: &str = "QUILHA_RAY_QUERY";
@@ -145,7 +151,7 @@ impl Gpu {
         let request = |has_rays: bool| {
             let mut descriptor = wgpu::DeviceDescriptor {
                 label: Some("quilha"),
-                required_features: adapter.features() & optional - RAY_FEATURES,
+                required_features: adapter.features() & (optional - RAY_FEATURES),
                 required_limits: required_limits.clone(),
                 ..Default::default()
             };
@@ -155,6 +161,11 @@ impl Gpu {
                 descriptor.required_limits = wgpu::Limits {
                     max_binding_array_elements_per_shader_stage: available
                         .max_binding_array_elements_per_shader_stage,
+                    max_binding_array_sampler_elements_per_shader_stage: available
+                        .max_binding_array_sampler_elements_per_shader_stage,
+                    max_storage_buffers_per_shader_stage: available
+                        .max_storage_buffers_per_shader_stage
+                        .min(RAY_STORAGE_BUFFERS),
                     ..required_limits
                         .clone()
                         .using_acceleration_structure_values(available.clone())

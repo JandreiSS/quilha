@@ -2,7 +2,7 @@ use glam::camera::rh::proj::directx::{orthographic, perspective_infinite_reverse
 use glam::camera::rh::view::look_to_mat4;
 use glam::{Mat4, Vec3, Vec4};
 
-use crate::{LightHandle, MaterialHandle, MeshHandle, Overlay};
+use crate::{LightHandle, LightVolume, MaterialHandle, MeshHandle, Overlay};
 
 /// What to draw in a frame.
 #[derive(Debug, Clone, Copy)]
@@ -36,6 +36,10 @@ pub struct Scene {
     pub fog: Option<Fog>,
     /// Light worked out ahead of time. `None` lights everything from the sky.
     pub light: Option<LightHandle>,
+    /// Where [`Lighting::Traced`](crate::Lighting::Traced) keeps a grid of probes
+    /// for the light that bounces many times. Without one, it bounces less. Other
+    /// lightings do not use it.
+    pub volume: Option<LightVolume>,
     /// Text and boxes in front of everything.
     pub overlay: Overlay,
 }
@@ -54,6 +58,7 @@ impl Default for Scene {
             effects: Effects::default(),
             fog: None,
             light: None,
+            volume: None,
             overlay: Overlay::default(),
         }
     }
