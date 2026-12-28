@@ -165,8 +165,8 @@ fn aside(ui: &mut Ui, pass: &mut Pass<'_>) {
         ui.spacing_mut().item_spacing.y = theme::S2;
         for (icon, tip) in texts::TIPS {
             ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::S3;
                 icons::show(ui, icon, 20.0, theme::ACCENT);
-                ui.spacing_mut().item_spacing.x = 0.0;
                 let text = egui::RichText::new(tip.get(language)).color(theme::TEXT);
                 ui.add(egui::Label::new(text).wrap());
             });

@@ -103,7 +103,7 @@ pub fn apply(ctx: &Context) {
         spacing.button_padding = vec2(10.0, 4.0);
         spacing.interact_size = vec2(ROW, ROW);
         spacing.window_margin = Margin::same(S4 as i8);
-        spacing.menu_margin = Margin::same(S1 as i8);
+        spacing.menu_margin = Margin::same(6);
         spacing.icon_width = 16.0;
         spacing.icon_width_inner = 10.0;
         spacing.tooltip_width = 340.0;
