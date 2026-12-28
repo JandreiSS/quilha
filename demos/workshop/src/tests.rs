@@ -230,7 +230,7 @@ fn door_against_player(first: usize, every: usize) -> usize {
     for (index, id) in ["crate-5", "crate-6"].into_iter().enumerate() {
         run.put(id, Vec3::new(5.0 + index as f32, 0.2255, 2.5), 0.0);
     }
-    let starts = [90.0, -90.0, 0.0, 40.0, -40.0, 12.0, -12.0];
+    let starts = [90.0, 0.0, 65.0, 40.0, 12.0];
     let steps = |from: f32, to: f32| {
         let count = ((to - from) / 0.1).round() as i32;
         (0..=count).map(move |step| from + 0.1 * step as f32)
@@ -263,9 +263,8 @@ fn door_against_player(first: usize, every: usize) -> usize {
         run.change(move |playing, stage| playing.door.put(stage, start));
         run.wait(1);
         run.stand(at, 0.0, 0.0);
-        run.change(|playing, stage| {
-            let at = position(stage, playing.player);
-            playing.door.toggle(stage, at);
+        run.change(|playing, _| {
+            playing.door.toggle();
         });
         // Closing, waiting and opening again.
         if way == Way::Jump {
@@ -450,20 +449,20 @@ impl Run {
 }
 
 #[test]
-fn the_door_opens_away_from_the_player_and_shuts_with_a_slam() {
-    for (x, open, look) in [(2.4, 90.0, -90.0), (4.9, -90.0, 90.0)] {
+fn the_door_opens_to_the_same_side_from_both_rooms_and_shuts_with_a_slam() {
+    let open = 90.0;
+    for (x, look) in [(2.4, -90.0), (4.9, 90.0)] {
         let mut run = Run::new();
         run.stand(Vec3::new(x, 0.01, -0.95), look, -10.0);
         run.wait(1);
         assert_eq!(run.report().texts, ["E   Abrir a porta"]);
         run.press(Action::Interact);
         run.wait(20);
-        assert!(run.door().abs() > 10.0 && run.door().abs() < 80.0);
+        assert!((10.0..80.0).contains(&run.door()));
         run.wait(40);
         assert_eq!(run.door(), open);
-        // Seen from the side it opened to, it is along the look: go around.
         run.stand(Vec3::new(x, 0.01, -0.7), look, -10.0);
-        run.look_at(Vec3::new(3.65 + 0.5 * open.signum(), 1.2, -1.42));
+        run.look_at(Vec3::new(4.15, 1.2, -1.42));
         run.wait(1);
         assert_eq!(run.report().texts, ["E   Fechar a porta"]);
         run.press(Action::Interact);
@@ -471,6 +470,22 @@ fn the_door_opens_away_from_the_player_and_shuts_with_a_slam() {
         assert_eq!(run.door(), 0.0);
         assert_eq!((run.heard("creak"), run.heard("slam")), (2, 1));
     }
+}
+
+#[test]
+fn the_door_waits_for_who_stands_where_it_opens_to() {
+    let mut run = Run::new();
+    run.stand(Vec3::new(4.25, 0.01, -0.95), 90.0, -10.0);
+    run.wait(1);
+    run.press(Action::Interact);
+    run.wait(60);
+    let ajar = run.door();
+    assert!((5.0..80.0).contains(&ajar), "{ajar}");
+    // Steps back, and it goes on.
+    run.hold(&[Action::Back], 25);
+    run.wait(70);
+    assert_eq!(run.door(), 90.0);
+    run.assert_never_inside();
 }
 
 #[test]
@@ -520,8 +535,8 @@ fn a_crate_in_the_doorway_stops_the_door_which_opens_again() {
             run.change(|playing, stage| playing.door.put(stage, 90.0));
             run.put("crate-4", Vec3::new(x, 0.2255, z), 10.0);
             run.wait(10);
-            run.change(|playing, stage| {
-                playing.door.toggle(stage, Vec3::ZERO);
+            run.change(|playing, _| {
+                playing.door.toggle();
             });
             run.wait(260);
             let case = format!("crate at {x}, {z}: door at {}", run.door());
@@ -542,8 +557,8 @@ fn a_crate_that_cannot_move_makes_the_door_open_again() {
     run.change(|playing, stage| playing.door.put(stage, 90.0));
     run.put("crate-4", Vec3::new(3.65, 0.2255, -0.9), 0.0);
     run.wait(10);
-    run.change(|playing, stage| {
-        playing.door.toggle(stage, Vec3::ZERO);
+    run.change(|playing, _| {
+        playing.door.toggle();
     });
     let mut least = 90.0_f32;
     for _ in 0..260 {
@@ -728,16 +743,20 @@ fn drop(id: &'static str) -> (f32, [usize; 3]) {
     let mut run = Run::new();
     let floor = 0.225;
     run.put(id, Vec3::new(1.5, 1.5 + floor, 1.0), 0.0);
-    let (mut lowest, mut back) = (f32::MAX, 0.0_f32);
-    for _ in 0..SECOND * 2 {
-        run.wait(1);
-        let height = run.place(id).y;
-        // Not when it only sinks a little more the next time.
-        if height < lowest - 0.02 {
-            (lowest, back) = (height, 0.0);
-        }
-        back = back.max(height - lowest);
-    }
+    let heights: Vec<f32> = (0..SECOND * 2)
+        .map(|_| {
+            run.wait(1);
+            run.place(id).y
+        })
+        .collect();
+    let lowest = heights.iter().copied().fold(f32::MAX, f32::min);
+    // From the first time it stops falling to the next.
+    let turns = |up: bool| move |pair: &[f32]| (pair[1] > pair[0]) == up;
+    let hit = heights.windows(2).position(turns(true));
+    let after = &heights[hit.unwrap_or(heights.len() - 1)..];
+    let falls = after.windows(2).skip(1).position(turns(false));
+    let top = &after[..falls.map_or(after.len(), |falls| falls + 2)];
+    let back = top.iter().copied().fold(lowest, f32::max) - lowest;
     (
         back,
         ["bounce", "clank", "impact"].map(|name| run.heard(name)),
@@ -895,7 +914,7 @@ fn stacked_crates_stay_and_can_be_stacked_again() {
 fn the_player_walks_up_the_ramp_and_down_the_steps() {
     let mut run = Run::new();
     // The ball is in the way at the top.
-    run.put("ball", Vec3::new(3.0, 0.18, 0.5), 0.0);
+    run.put("ball", Vec3::new(3.0, 0.13, 0.5), 0.0);
     run.stand(Vec3::new(-2.9, 0.01, -0.6), 180.0, 0.0);
     let mut heights = Vec::new();
     run.hold(&[Action::Forward], 10);

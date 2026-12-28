@@ -23,7 +23,7 @@ fn clouds(at: (u32, u32), size: (u32, u32), cells: u32, octaves: u32, salt: u32)
     sum / total
 }
 
-fn ease(from: f32, to: f32, at: f32) -> f32 {
+pub fn ease(from: f32, to: f32, at: f32) -> f32 {
     let t = ((at - from) / (to - from)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }

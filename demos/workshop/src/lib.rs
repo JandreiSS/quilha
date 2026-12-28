@@ -209,7 +209,7 @@ impl Playing {
 
         self.look(stage, eye);
         if input.pressed(Action::Interact) {
-            self.interact(stage, eye, walker);
+            self.interact(stage, eye);
         }
         if let Some(sound) = self.door.step(stage, self.player, walker - before) {
             self.play_door(stage, sound);
@@ -261,7 +261,7 @@ impl Playing {
         }
     }
 
-    fn interact(&mut self, stage: &mut Stage, eye: Eye, walker: Vec3) {
+    fn interact(&mut self, stage: &mut Stage, eye: Eye) {
         if self.carry.held().is_some() {
             self.carry.let_go(stage);
             self.play_at(stage, self.sounds.put_down, eye.position);
@@ -269,7 +269,7 @@ impl Playing {
         }
         match self.aim.as_ref().map(|aim| aim.at) {
             Some(Use::Door) => {
-                if let Some(sound) = self.door.toggle(stage, walker) {
+                if let Some(sound) = self.door.toggle() {
                     self.play_door(stage, sound);
                 }
             }

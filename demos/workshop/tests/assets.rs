@@ -284,11 +284,12 @@ fn what_is_solid_has_few_triangles() {
 }
 
 #[test]
-fn the_door_turns_both_ways_without_touching_its_frame() {
+fn the_door_opens_without_touching_its_frame_or_its_stop() {
     let document = document();
     let mut all = document.entities().iter();
     let door = all.find(|entity| entity.id == "door").expect("a door");
     let closed = place(&document, door);
+    const STOP: f32 = 3.6225;
     // Free from wall to wall.
     let (low, high) = (Vec3::new(3.45, 0.0, -1.45), Vec3::new(3.85, 2.1, -0.5));
     for name in ["shell", "details"] {
@@ -296,15 +297,23 @@ fn the_door_turns_both_ways_without_touching_its_frame() {
             let [a, b, c] = triangle;
             let (min, max) = (a.min(b).min(c), a.max(b).max(c));
             let inside = min.cmplt(high - 1e-4).all() && max.cmpgt(low + 1e-4).all();
+            // What the door closes against is at the edges, on one side.
+            let beside = max.z < low.z + 0.046 || min.z > high.z - 0.041 || min.y > 2.064;
+            let stop = name == "details" && min.x > 3.584 && max.x < STOP && beside;
+            if stop {
+                continue;
+            }
             assert!(!inside, "{name} is in the doorway: {triangle:?}");
         }
     }
     let corners: Vec<Vec3> = triangles(&model("door")).into_iter().flatten().collect();
-    for degrees in -90..=90 {
+    for degrees in 0..=90 {
         let place = closed * Mat4::from_rotation_y((degrees as f32).to_radians());
         for &corner in &corners {
             let at = place.transform_point3(corner);
             assert!(at.y > 0.002, "{corner} is in the floor");
+            let free = at.z > low.z + 0.046 && at.z < high.z - 0.041 && at.y < 2.064;
+            assert!(at.x > STOP || free, "{corner} is in the stop at {degrees}");
             if at.x > low.x && at.x < high.x {
                 let free = at.z > low.z + 0.002 && at.z < high.z - 0.002 && at.y < high.y - 0.002;
                 assert!(

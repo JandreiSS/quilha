@@ -7,7 +7,7 @@ use quilha_engine::scene::Transform;
 
 use crate::{DT, SECOND};
 
-/// Degrees to each side.
+/// Degrees, into the storeroom: the frame stops it on the other side.
 const OPEN: f32 = 90.0;
 /// Seconds to open, starting and stopping gently.
 const DURATION: f32 = 0.9;
@@ -25,6 +25,8 @@ const GAP: f32 = 0.004;
 /// Steps of not moving after which it gives up. It also does, later, if it only
 /// creeps along with someone who leans on it.
 const PATIENCE: u32 = SECOND / 2;
+/// The same while it opens: who stands where it comes to has time to step back.
+const COURTESY: u32 = SECOND * 2;
 /// Steps of moving that make up for one of not moving.
 const RELIEF: u32 = 3;
 
@@ -37,7 +39,7 @@ pub enum DoorSound {
 
 pub struct Door {
     entity: Entity,
-    /// Degrees: 0 is closed, positive opens to the storeroom.
+    /// Degrees: 0 is closed.
     angle: f32,
     target: f32,
     /// Degrees per second.
@@ -87,21 +89,9 @@ impl Door {
         self.target != 0.0
     }
 
-    /// Opens it away from someone at `walker`, or closes it.
-    pub fn toggle(&mut self, stage: &Stage, walker: Vec3) -> Option<DoorSound> {
-        self.target = if self.is_open() {
-            0.0
-        } else {
-            let place = stage.world.get::<Transform>(self.entity);
-            let hinge = place.map_or(Vec3::ZERO, |place| Vec3::from_array(place.position));
-            let to = walker - hinge;
-            // The side of the leaf, which may be ajar, and not that of the wall.
-            if to.x.atan2(to.z).to_degrees() > self.angle {
-                -OPEN
-            } else {
-                OPEN
-            }
-        };
+    /// Opens it, always to the same side, or closes it.
+    pub fn toggle(&mut self) -> Option<DoorSound> {
+        self.target = if self.is_open() { 0.0 } else { OPEN };
         self.blocked = 0;
         (self.target != self.angle).then_some(DoorSound::Creak)
     }
@@ -127,7 +117,8 @@ impl Door {
         let Some((speed, next)) = free else {
             self.speed = 0.0;
             self.blocked += RELIEF;
-            if self.blocked >= PATIENCE * RELIEF {
+            let patience = if self.is_open() { COURTESY } else { PATIENCE };
+            if self.blocked >= patience * RELIEF {
                 return self.give_up();
             }
             return None;
@@ -162,7 +153,7 @@ impl Door {
     fn give_up(&mut self) -> Option<DoorSound> {
         self.blocked = 0;
         if self.target == 0.0 {
-            self.target = OPEN.copysign(self.angle);
+            self.target = OPEN;
             return Some(DoorSound::Creak);
         }
         self.target = self.angle;
