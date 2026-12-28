@@ -334,6 +334,34 @@ fn rays_find_what_the_prepass_draws() {
     assert_eq!(studio.agree("few", &super::ray_tests::scene()).0, 0.0);
 }
 
+/// A scale of zero in one axis leaves an area to draw.
+#[test]
+fn rays_find_what_is_flat() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mut scene = scene();
+    let floor = Mat4::from_scale(Vec3::new(20.0, 0.0, 20.0));
+    for (name, object) in [
+        ("floor", object(Shape::Plane, floor)),
+        (
+            "cube",
+            object(Shape::Cube, turned(Vec3::new(2.0, 0.0, 2.0), 0.0)),
+        ),
+        (
+            "sphere",
+            object(Shape::Sphere, turned(Vec3::new(2.0, 2.0, 0.0), 0.0)),
+        ),
+    ] {
+        scene.objects = vec![object];
+        let (filled, _) = studio.agree(name, &scene);
+        assert!(filled > 0.03, "{name}: {filled}");
+    }
+    let line = turned(Vec3::new(2.0, 0.0, 0.0), 0.0);
+    scene.objects = vec![object(Shape::Cube, line)];
+    assert_eq!(studio.agree("line", &scene).0, 0.0);
+}
+
 #[test]
 fn rays_pass_through_holes_and_see_both_sides() {
     let Some(mut studio) = Studio::new() else {

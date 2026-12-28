@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat3, Mat4, Vec4};
+use glam::{Mat3, Mat4, Vec3, Vec4};
 
 use crate::Gpu;
 use crate::mesh::{Mesh, Vertex};
@@ -406,13 +406,46 @@ fn top(device: &wgpu::Device, max_instances: u32) -> wgpu::Tlas {
     })
 }
 
-/// The first three rows. `None` for what no ray can meet: a flat box, or places
+/// What is flat gets this much of the axis it lost, in meters. Less than how far
+/// from surfaces rays start.
+const THICKNESS: f32 = 1e-5;
+
+/// The first three rows. `None` for what no ray can meet: a line, a point, or places
 /// that are not finite.
 fn rows(transform: Mat4) -> Option<[f32; 12]> {
-    let has_volume = Mat3::from_mat4(transform).determinant().is_normal();
+    if !transform.is_finite() {
+        return None;
+    }
+    let mut transform = transform;
+    if !Mat3::from_mat4(transform).determinant().is_normal() {
+        // It is drawn as long as it has an area, but the GPU cannot take rays to a
+        // space without volume.
+        let matrix = Mat3::from_mat4(transform);
+        let lost = across(matrix.transpose())?;
+        let normal = across(matrix)?;
+        for (axis, part) in lost.to_array().into_iter().enumerate() {
+            *transform.col_mut(axis) += (normal * part * THICKNESS).extend(0.0);
+        }
+        if !Mat3::from_mat4(transform).determinant().is_normal() {
+            return None;
+        }
+    }
     let rows = transform.transpose();
     let rows: [Vec4; 3] = [rows.x_axis, rows.y_axis, rows.z_axis];
-    (has_volume && transform.is_finite()).then(|| bytemuck::cast(rows))
+    Some(bytemuck::cast(rows))
+}
+
+/// The direction perpendicular to all the columns, which are in one plane. `None` if
+/// they are in one line.
+fn across(matrix: Mat3) -> Option<Vec3> {
+    let Mat3 {
+        x_axis: x,
+        y_axis: y,
+        z_axis: z,
+    } = matrix;
+    let sides = [y.cross(z), z.cross(x), x.cross(y)];
+    let largest = |a: &Vec3, b: &Vec3| a.length_squared().total_cmp(&b.length_squared());
+    sides.into_iter().max_by(largest)?.try_normalize()
 }
 
 fn vertex_buffer(device: &wgpu::Device, count: u64) -> wgpu::Buffer {
@@ -432,4 +465,46 @@ fn buffer(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
             | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::Quat;
+
+    use super::*;
+
+    #[test]
+    fn what_is_flat_gets_a_little_volume() {
+        let turned = Mat4::from_rotation_translation(Quat::from_rotation_x(0.7), Vec3::ONE);
+        for axis in 0..3 {
+            let mut scale = Vec3::new(20.0, 3.0, 0.5);
+            scale[axis] = 0.0;
+            let flat = turned * Mat4::from_scale(scale);
+            let rows: [Vec4; 3] = bytemuck::cast(rows(flat).unwrap());
+            for (row, before) in rows.into_iter().zip([0, 1, 2].map(|row| flat.row(row))) {
+                let moved = (row - before).abs().max_element();
+                assert!(moved <= THICKNESS, "{axis}: {moved}");
+            }
+            let matrix =
+                Mat3::from_cols(rows[0].truncate(), rows[1].truncate(), rows[2].truncate());
+            assert!(matrix.determinant().is_normal(), "{axis}");
+        }
+        // Flattened after it was turned: no column is zero.
+        let squashed = Mat4::from_scale(Vec3::new(1.0, 0.0, 1.0)) * turned;
+        assert!(rows(squashed).is_some());
+    }
+
+    #[test]
+    fn what_has_volume_stays_and_what_has_no_area_is_left_out() {
+        let whole = Mat4::from_scale(Vec3::new(-1.0, 2.0, 1e-3));
+        let rows_before: [Vec4; 3] = [0, 1, 2].map(|row| whole.row(row));
+        assert_eq!(rows(whole), Some(bytemuck::cast(rows_before)));
+        for scale in [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z] {
+            assert_eq!(rows(Mat4::from_scale(scale)), None, "{scale}");
+        }
+        for scale in [f32::NAN, f32::INFINITY] {
+            let broken = Mat4::from_scale(Vec3::new(1.0, scale, 0.0));
+            assert_eq!(rows(broken), None, "{scale}");
+        }
+    }
 }
