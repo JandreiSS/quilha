@@ -520,6 +520,94 @@ mod tests {
     }
 
     #[test]
+    fn it_never_hangs_in_the_air_on_the_corners_of_turned_boxes() {
+        // A block, as the one of the boulder, and a turned box beside it: from
+        // touching it to a gap that the walker does not fit in.
+        let block = solid("block", [-1.0, 0.6], [2.0, 1.2]);
+        let mut hung = Vec::new();
+        let mut cases = 0;
+        for degrees in (0..90).step_by(10) {
+            let (sin, cos) = (degrees as f32).to_radians().sin_cos();
+            let half = 0.3 * (sin + cos);
+            for gap in [0.0, 0.2, 0.3, 0.45] {
+                for height in [0.5, 0.8, 1.1] {
+                    let other = format!(
+                        "(id: \"rock\", components: [Transform(position: ({:?}, {height:?}, 0.0), \
+                         rotation: (0.0, 0.0, {degrees}.0)), \
+                         BoxCollider2d(width: 0.6, height: 0.6)])",
+                        gap + half
+                    );
+                    for x in [0.2, 0.3, 0.45] {
+                        let case = (degrees, gap, height, x);
+                        let others = format!("{block}, {other}");
+                        let mut app = app(x, 2.2, &others);
+                        cases += 1;
+                        simulate(&mut app, hold(&[], 120));
+                        let before = feet(&app);
+                        simulate(&mut app, hold(&[], 10));
+                        if !state(&app).grounded {
+                            if feet(&app).distance(before) < 0.01 {
+                                hung.push((case, feet(&app)));
+                            }
+                            continue;
+                        }
+                        // A jump, or walking, takes it from there.
+                        let from = feet(&app);
+                        let mut far = 0.0_f32;
+                        simulate(&mut app, [press(Action::Jump)]);
+                        for way in [Action::Right, Action::Left] {
+                            for input in hold(&[Action::Jump, way], 45) {
+                                simulate(&mut app, [input]);
+                                far = far.max(feet(&app).distance(from));
+                            }
+                            simulate(&mut app, [press(Action::Jump)]);
+                        }
+                        if far < 0.3 {
+                            hung.push((case, feet(&app)));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            hung.is_empty(),
+            "{} of {cases}: {:?}",
+            hung.len(),
+            &hung[..hung.len().min(8)]
+        );
+    }
+
+    #[test]
+    fn walking_off_a_ledge_is_a_fall() {
+        let block = solid("block", [-1.0, 0.6], [2.0, 1.2]);
+        // Where a step lands on the corner depends on where the walk starts.
+        for start in 0..12 {
+            let mut app = app(-0.5 + start as f32 * 0.005, 1.2, &block);
+            simulate(&mut app, hold(&[], 10));
+            for input in hold(&[Action::Right], 60) {
+                simulate(&mut app, [input]);
+                let y = feet(&app).y;
+                // The rounded foot stays on the corner for a few centimeters only.
+                assert!(
+                    !state(&app).grounded || !(0.1..1.05).contains(&y),
+                    "{start}: {y}"
+                );
+            }
+            assert!(feet(&app).y < 0.05, "{start}: {}", feet(&app));
+        }
+    }
+
+    #[test]
+    fn falling_along_a_wall_is_not_standing() {
+        let wall = solid("wall", [2.0, 3.0], [0.2, 6.0]);
+        let mut app = app(1.5, 4.0, &wall);
+        for input in hold(&[Action::Right], 25) {
+            simulate(&mut app, [input]);
+            assert!(!state(&app).grounded, "{}", feet(&app));
+        }
+    }
+
+    #[test]
     fn a_wall_and_a_ceiling_stop_it() {
         let wall = solid("wall", [2.0, 2.0], [0.1, 4.0]);
         let mut walled = app(0.0, 0.0, &wall);

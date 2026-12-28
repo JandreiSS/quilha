@@ -47,6 +47,9 @@ const WALKER_GAP: f32 = 0.01;
 const STUCK: f32 = 0.1;
 /// Meters deeper into something loose that do not matter.
 const GRAZE: f32 = 1e-3;
+/// Meters down that a walker without ground is tried: held if it goes less than
+/// a tenth of them.
+const PROBE: f32 = 0.01;
 /// Meters per second a speed changes by at once that count as an [`Impact2d`].
 const IMPACT_SPEED: f32 = 0.8;
 /// Meters in one step. What goes farther was put there, and hits nothing on
@@ -554,7 +557,21 @@ impl Physics2d {
             }
         }
         let (footing, under) = footing(&queries, &*shape, &end, walker);
-        let grounded = grounded && footing != Footing::None;
+        // Wedged between what is too steep to stand on, as in the notch between a
+        // wall and the corner of a tilted box, it cannot fall: it stands there,
+        // or it would hang in the air, unable to jump.
+        let still = end.translation.y - start.translation.y > -PROBE / 10.0;
+        let held = footing == Footing::None && desired.y <= 0.0 && still && {
+            let fall = KinematicCharacterController {
+                autostep: None,
+                snap_to_ground: None,
+                ..controller
+            };
+            let down = Vector::NEG_Y * PROBE;
+            let done = fall.move_shape(FIXED_DT, &queries, &*shape, &end, down, |_| {});
+            done.translation.y > -PROBE / 10.0
+        };
+        let grounded = held || (grounded && footing != Footing::None);
         // What it walks into, once each.
         let mut pushed: Vec<(RigidBodyHandle, f32)> = Vec::new();
         for hit in &hits {
