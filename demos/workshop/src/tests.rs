@@ -5,6 +5,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use quilha_engine::glam::Quat;
+use quilha_engine::render::Lighting;
 use quilha_engine::scene::{Command, ComponentKind};
 use quilha_engine::{App, InputScript, Report, simulate};
 
@@ -24,6 +25,8 @@ struct Probe {
     /// The last step it touched anything, and how many in a row.
     touching: (u64, u32),
     door: Cell<f32>,
+    /// As the last step left it.
+    lighting: Cell<Lighting>,
     /// Steps in a row off the ground, now and at most.
     air: (u32, u32),
 }
@@ -59,6 +62,7 @@ impl Game for Probe {
             change(playing, stage);
         }
         self.game.step(stage, input);
+        self.lighting.set(*stage.lighting);
         self.door
             .set(self.game.playing.as_ref().unwrap().door.angle());
     }
@@ -986,7 +990,15 @@ fn the_menu_stops_the_game_changes_the_volume_and_quits() {
     let feet = run.feet();
     let report = run.report();
     assert!(report.paused);
-    assert_eq!(report.texts, ["Pausado", "Continuar", "Volume", "Sair"]);
+    let texts = [
+        "Pausado",
+        "Continuar",
+        "Volume",
+        "Luz",
+        "Pré-calculada",
+        "Sair",
+    ];
+    assert_eq!(report.texts, texts);
     // W and S choose, and do not walk, also in the step that goes on.
     run.press(Action::Back);
     run.press(Action::Left);
@@ -1009,6 +1021,42 @@ fn the_menu_stops_the_game_changes_the_volume_and_quits() {
     run.press(Action::Forward);
     run.press(Action::Confirm);
     assert!(run.0.window_mode().quit);
+}
+
+#[test]
+fn a_script_changes_the_light_in_the_menu_and_back() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/light.ron");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let script = InputScript::from_ron(&text, &path).unwrap();
+    let mut run = Run::new();
+    let mut seen = vec![(Lighting::Baked, false)];
+    for input in script.inputs() {
+        simulate(&mut run.0, [input]);
+        let texts = run.report().texts;
+        let now = (
+            run.0.game().lighting.get(),
+            texts.contains(&"Raios".to_owned()),
+        );
+        if seen.last() != Some(&now) {
+            seen.push(now);
+        }
+    }
+    let (baked, traced) = ((Lighting::Baked, false), (Lighting::Traced, true));
+    assert_eq!(seen, [baked, traced, baked]);
+    assert!(!run.report().paused);
+}
+
+#[test]
+fn the_game_is_the_same_under_either_light() {
+    let play = |lighting| {
+        let mut run = Run::new();
+        run.change(move |_, stage| *stage.lighting = lighting);
+        run.hold(&[Action::Forward, Action::Left], 90);
+        run.jump(&[Action::Forward], 60);
+        assert_eq!(run.0.game().lighting.get(), lighting);
+        run.report()
+    };
+    assert_eq!(play(Lighting::Baked), play(Lighting::Traced));
 }
 
 #[test]
