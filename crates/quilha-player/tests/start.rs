@@ -114,4 +114,16 @@ fn a_package_is_played_from_its_data() {
     let script = script.to_str().unwrap();
     assert!(play(&["--play", script]).contains("\"step\": 7"));
     assert!(play(&["--play", script, "--steps", "5"]).contains("\"step\": 5"));
+
+    // A package without one of its models fails before it needs a GPU.
+    fs::write(
+        data.join("scene.ron"),
+        r#"(version: 1, entities: [(id: "boat", components: [Model(path: "gone.glb")])])"#,
+    )
+    .unwrap();
+    let output = Command::new(&program).arg("--play").output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("gone.glb"), "{error}");
 }

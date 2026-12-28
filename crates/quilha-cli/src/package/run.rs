@@ -124,6 +124,22 @@ mod tests {
     use crate::package::TestFolder;
 
     #[test]
+    fn a_program_that_fails_stops_the_package_and_says_why() {
+        let folder = TestFolder::new("failing");
+        let program = format!("game{}", std::env::consts::EXE_SUFFIX);
+        // These tests stand for a player that cannot start: they refuse `--play`.
+        let this = std::env::current_exe().unwrap();
+        fs::copy(this, folder.0.join(&program)).unwrap();
+        let error = try_elsewhere(&folder.0, &program).unwrap_err().to_string();
+        assert!(
+            error.contains("--skip-run") && error.contains("play"),
+            "{error}"
+        );
+        // Nothing of the trial stays in the package.
+        assert_eq!(walk(&folder.0).unwrap(), [folder.0.join(&program)]);
+    }
+
+    #[test]
     fn a_report_and_a_picture_with_something_are_required() {
         let folder = TestFolder::new("check");
         let report = folder.file("report.json", r#"{"step": 60}"#);
