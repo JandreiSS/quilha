@@ -724,3 +724,22 @@ fn a_missing_control_is_told_with_the_close_ones() {
     let error = editor.click("toolbar/sav").unwrap_err().to_string();
     assert!(error.contains("toolbar/save-as"), "{error}");
 }
+
+/// The list of files follows the folder by itself.
+#[test]
+fn a_new_file_appears_in_the_list() {
+    let folder = Folder::new("list");
+    let Some(mut editor) = folder.open(TWO) else {
+        return;
+    };
+    let mark = "assets/models/other.glb";
+    let boat = folder.0.join("models/boat.glb");
+    fs::copy(boat, folder.0.join("models/other.glb")).unwrap();
+    assert!(editor.bench().marks().get(mark).is_none());
+    // Longer than the time between two looks.
+    for _ in 0..360 {
+        editor.frame(Vec::new()).unwrap();
+    }
+    editor.settle().unwrap();
+    editor.find(mark).unwrap();
+}

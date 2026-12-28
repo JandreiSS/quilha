@@ -4,7 +4,7 @@
 //! and then [`Workbench::paint`].
 
 use std::mem;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use egui::epaint::{ClippedShape, textures::TexturesDelta};
 use egui::{Context, PlatformOutput, RawInput, TextureId, ViewportId};
@@ -70,6 +70,7 @@ pub struct Workbench {
     /// Frames of the scene still to draw.
     left: u32,
     pictures: u64,
+    interface_time: Duration,
 
     // Of the last update, to paint.
     shapes: Vec<ClippedShape>,
@@ -113,6 +114,7 @@ impl Workbench {
             drawn: None,
             left: 0,
             pictures: 0,
+            interface_time: Duration::ZERO,
             shapes: Vec::new(),
             pixels_per_point: 1.0,
             textures: TexturesDelta::default(),
@@ -133,16 +135,23 @@ impl Workbench {
         self.interface.reveal(name);
     }
 
-    /// Whether the picture is still changing by itself.
+    /// Whether the picture or the list of files is still changing by itself.
     pub fn is_busy(&self) -> bool {
         let size = self.canvas.as_ref().map(|canvas| canvas.size);
         let resizing = self.wanted.is_some_and(|(wanted, _)| Some(wanted) != size);
-        self.editor.is_loading() || resizing || (self.left > 0 && !self.editor.is_playing())
+        let drawing = self.left > 0 && !self.editor.is_playing();
+        self.editor.is_loading() || resizing || drawing || self.interface.is_busy()
     }
 
     /// How many times the scene was drawn.
     pub fn pictures(&self) -> u64 {
         self.pictures
+    }
+
+    /// What the interface took from the CPU in the last [`Self::update`] and in the
+    /// [`Self::paint`] after it: the panels and their triangles.
+    pub fn interface_time(&self) -> Duration {
+        self.interface_time
     }
 
     /// The last picture of the scene, without the interface.
@@ -160,9 +169,11 @@ impl Workbench {
             size: canvas.size,
         });
         let mut output = UiOutput::default();
+        let start = Instant::now();
         let full = self.ctx.run_ui(input, |ui| {
             output = self.interface.show(ui, &mut self.editor, picture);
         });
+        self.interface_time = start.elapsed();
         self.shapes = full.shapes;
         self.pixels_per_point = full.pixels_per_point;
         self.textures.append(full.textures_delta);
@@ -296,8 +307,10 @@ impl Workbench {
                 self.egui.update_texture(device, queue, *id, delta);
             }
         }
+        let start = Instant::now();
         let shapes = self.shapes.clone();
         let meshes = self.ctx.tessellate(shapes, self.pixels_per_point);
+        self.interface_time += start.elapsed();
         let screen = ScreenDescriptor {
             size_in_pixels: [size.0, size.1],
             pixels_per_point: self.pixels_per_point,
