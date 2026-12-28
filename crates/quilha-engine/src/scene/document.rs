@@ -13,16 +13,26 @@ use glam::{DMat4, DQuat, DVec3, EulerRot};
 
 use super::error::did_you_mean;
 use super::format::{self, write_atomic};
-use super::validate::validate;
+use super::history::{Change, Step, remember};
+use super::schema::component_limits;
+use super::validate::validate_edit;
 use super::{
-    Command, ComponentData, ComponentKind, EntityRecord, Outcome, Problem, SceneError, SceneErrors,
-    Transform, new_id,
+    Command, ComponentData, ComponentKind, EntityRecord, Ids, Outcome, Problem, SceneError,
+    SceneErrors, Transform, new_id,
 };
-
-const UNDO_LIMIT: usize = 100;
 
 /// A real scene has tens of kilobytes; this bounds what a wrong path can read.
 const MAX_SCENE_MIB: u64 = 16;
+
+/// What `keep_place` may change in the axes of an entity, relative to their
+/// length, before it is refused as skew.
+const MAX_SKEW: f64 = 1e-3;
+/// The same, for writing a `Transform` with fewer digits. Below what rounding
+/// to four decimals can undo, so that 1 divided and multiplied by 3 is 1 again.
+const MAX_ROUNDING: f64 = 2e-5;
+/// How far rounding may move an entity, relative to its size: 0.1 mm for one of
+/// a meter.
+const MAX_SHIFT: f64 = 1e-4;
 
 /// How the file a document was loaded from, or saved to, is now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,13 +59,14 @@ struct Disk {
 /// subtree is always a contiguous block.
 #[derive(Clone, Default)]
 pub struct Document {
-    entities: Vec<EntityRecord>,
-    /// As last loaded or saved.
-    saved: Vec<EntityRecord>,
+    entities: Arc<Vec<EntityRecord>>,
+    /// As last loaded or saved. Shared, as all the rest is, so that a copy of
+    /// the document costs next to nothing.
+    saved: Arc<Vec<EntityRecord>>,
     path: Option<PathBuf>,
     disk: Option<Disk>,
-    undo: Vec<Vec<EntityRecord>>,
-    redo: Vec<Vec<EntityRecord>>,
+    undo: Vec<Arc<Step>>,
+    redo: Vec<Arc<Step>>,
 }
 
 impl Document {
@@ -92,7 +103,7 @@ impl Document {
     /// For scenes embedded in a program: there is no file to save back to.
     /// `origin` only names the text in errors.
     pub fn from_ron(text: &str, origin: &Path) -> Result<Self, SceneErrors> {
-        let entities = format::parse(text, origin)?;
+        let entities = Arc::new(format::parse(text, origin)?);
         Ok(Self {
             saved: entities.clone(),
             entities,
@@ -123,7 +134,7 @@ impl Document {
     }
 
     pub fn is_modified(&self) -> bool {
-        self.entities != self.saved
+        !Arc::ptr_eq(&self.entities, &self.saved) && self.entities != self.saved
     }
 
     /// Reads the file and compares it with what was loaded or saved.
@@ -174,17 +185,15 @@ impl Document {
             } => (self.load(&path, discard_changes)?, Some(path)),
             Command::Save { path, overwrite } => (Vec::new(), Some(self.save(path, overwrite)?)),
             Command::Undo => {
-                let previous = self.undo.pop().ok_or(Problem::NothingToUndo)?;
-                let current = mem::replace(&mut self.entities, previous);
-                let changed = diff(&current, &self.entities);
-                self.redo.push(current);
+                let step = self.undo.pop().ok_or(Problem::NothingToUndo)?;
+                let (changed, back) = self.follow(&step);
+                self.redo.push(back);
                 (changed, None)
             }
             Command::Redo => {
-                let next = self.redo.pop().ok_or(Problem::NothingToRedo)?;
-                let current = mem::replace(&mut self.entities, next);
-                let changed = diff(&current, &self.entities);
-                self.undo.push(current);
+                let step = self.redo.pop().ok_or(Problem::NothingToRedo)?;
+                let (changed, back) = self.follow(&step);
+                self.undo.push(back);
                 (changed, None)
             }
             edit => (self.edit(edit)?, None),
@@ -194,6 +203,17 @@ impl Document {
             changed,
             path,
         })
+    }
+
+    /// Changes the entities as `step` tells. Returns the ids changed and the way
+    /// back.
+    fn follow(&mut self, step: &Step) -> (Vec<String>, Arc<Step>) {
+        let entities = step.apply(&self.entities);
+        let change = Change::between(&self.entities, &entities);
+        let changed = diff(&self.entities, &entities, change);
+        let back = Step::new(&entities, &self.entities, change.reversed());
+        self.entities = Arc::new(entities);
+        (changed, Arc::new(back))
     }
 
     /// Runs a list as a whole: the first error restores the document as it was.
@@ -236,8 +256,9 @@ impl Document {
         }
         require_ron(path)?;
         let text = read_scene(path)?;
-        let entities = format::parse(&text, path)?;
-        let changed = diff(&self.entities, &entities);
+        let entities = Arc::new(format::parse(&text, path)?);
+        let change = Change::between(&self.entities, &entities);
+        let changed = diff(&self.entities, &entities, change);
         *self = Self {
             saved: entities.clone(),
             entities,
@@ -324,34 +345,36 @@ impl Document {
         users
     }
 
-    /// A copy of the entities with the edit, if the whole scene is still valid.
-    fn edited(&self, command: Command) -> Result<Vec<EntityRecord>, SceneErrors> {
-        let mut entities = self.entities.clone();
+    /// A copy of the entities with the edit, and where it differs, if the whole
+    /// scene is still valid.
+    fn edited(&self, command: Command) -> Result<(Vec<EntityRecord>, Change), SceneErrors> {
+        let mut entities = Vec::clone(&self.entities);
         edit(&mut entities, command)?;
-        let errors: Vec<SceneError> = validate(&entities)
-            .into_iter()
-            .map(|issue| SceneError {
-                entity: Some(entities[issue.entity].id.clone()),
-                ..issue.problem.into()
-            })
-            .collect();
+        let change = Change::between(&self.entities, &entities);
+        let errors: Vec<SceneError> =
+            validate_edit(&entities, &change.edited(&self.entities, &entities))
+                .into_iter()
+                .map(|issue| SceneError {
+                    entity: Some(entities[issue.entity].id.clone()),
+                    ..issue.problem.into()
+                })
+                .collect();
         if !errors.is_empty() {
             return Err(SceneErrors(errors));
         }
-        Ok(entities)
+        Ok((entities, change))
     }
 
     fn edit(&mut self, command: Command) -> Result<Vec<String>, SceneErrors> {
-        let entities = self.edited(command)?;
-        if entities == self.entities {
+        let (entities, change) = self.edited(command)?;
+        if change.is_empty() {
             return Ok(Vec::new());
         }
-        let changed = diff(&self.entities, &entities);
-        self.undo.push(mem::replace(&mut self.entities, entities));
-        if self.undo.len() > UNDO_LIMIT {
-            self.undo.remove(0);
-        }
+        let changed = diff(&self.entities, &entities, change);
+        let back = Step::new(&entities, &self.entities, change.reversed());
+        remember(&mut self.undo, back);
         self.redo.clear();
+        self.entities = Arc::new(entities);
         Ok(changed)
     }
 }
@@ -455,13 +478,17 @@ fn duplicate(
         block[0].name = name;
     }
     // The ids taken: those of the scene and of the copies made so far.
-    let mut taken = entities.clone();
+    let mut ids = Ids::new(entities);
     let mut copies = HashMap::new();
     let mut requested = id;
     for copy in &mut block {
-        let id = requested
-            .take()
-            .unwrap_or_else(|| new_id(&copy.name, &taken));
+        let id = match requested.take() {
+            Some(id) => {
+                ids.take(id.clone());
+                id
+            }
+            None => ids.next(&copy.name),
+        };
         // The parent comes first, so its copy is known. The root keeps its own.
         if let Some(parent) = &mut copy.parent
             && let Some(new) = copies.get(parent)
@@ -469,7 +496,6 @@ fn duplicate(
             parent.clone_from(new);
         }
         copies.insert(mem::replace(&mut copy.id, id.clone()), id);
-        taken.push(copy.clone());
     }
     entities.splice(end..end, block);
     Ok(())
@@ -503,6 +529,91 @@ fn local_matrix(transform: &Transform) -> DMat4 {
     )
 }
 
+/// The `Transform` that puts something at `world` when it is below `target`.
+fn place_below(target: DMat4, world: DMat4) -> Result<Transform, Problem> {
+    let local = target.inverse() * world;
+    let (scale, rotation, position) = local.to_scale_rotation_translation();
+    let (yaw, pitch, roll) = rotation.normalize().to_euler(EulerRot::YXZ);
+    // Skew is lost in the decomposition, and shows when putting it back.
+    let rebuilt = DMat4::from_scale_rotation_translation(
+        scale,
+        DQuat::from_euler(EulerRot::YXZ, yaw, pitch, roll),
+        position,
+    );
+    if !keeps_shape(target * rebuilt, world, MAX_SKEW) {
+        return Err(Problem::CannotKeepPlace);
+    }
+    let scale = scale.to_array();
+    if let Some(limits) = component_limits(ComponentKind::Transform, "scale")
+        && let Some(value) = scale
+            .iter()
+            .map(|&value| value as f32)
+            .find(|value| !limits.contains(value))
+    {
+        return Err(Problem::CannotKeepScale {
+            value,
+            min: *limits.start(),
+            max: *limits.end(),
+        });
+    }
+
+    // Each is rounded with the others exact, so that one that needs its digits
+    // does not make the others long.
+    let angles = DVec3::new(pitch, yaw, roll).to_array().map(f64::to_degrees);
+    let narrow = |values: [f64; 3]| values.map(|value| value as f32 + 0.0);
+    let exact = Transform {
+        position: narrow(position.to_array()),
+        rotation: narrow(angles),
+        scale: narrow(scale),
+    };
+    let same_shape =
+        |try_out: &Transform| keeps_shape(target * local_matrix(try_out), world, MAX_ROUNDING);
+    // The size of the thing, up to a meter: a small one must not move much.
+    let size = [world.x_axis, world.y_axis, world.z_axis]
+        .map(|axis| axis.length())
+        .into_iter()
+        .fold(0.0, f64::max);
+    let max_shift = MAX_SHIFT * size.min(1.0);
+    Ok(Transform {
+        position: shortest(position.to_array(), exact.position, |position| {
+            let point = DVec3::from_array(position.map(f64::from));
+            let place = target.transform_point3(point);
+            place.distance(world.w_axis.truncate()) <= max_shift
+        }),
+        rotation: shortest(angles, exact.rotation, |rotation| {
+            same_shape(&Transform { rotation, ..exact })
+        }),
+        scale: shortest(scale, exact.scale, |scale| {
+            same_shape(&Transform { scale, ..exact })
+        }),
+    })
+}
+
+/// Whether the axes of both are the same but for `error`, relative to the length
+/// of each.
+fn keeps_shape(found: DMat4, expected: DMat4, error: f64) -> bool {
+    [
+        (found.x_axis, expected.x_axis),
+        (found.y_axis, expected.y_axis),
+        (found.z_axis, expected.z_axis),
+    ]
+    .into_iter()
+    .all(|(found, expected)| found.distance(expected) <= error * expected.length())
+}
+
+/// The values with the fewest decimals that are good, from four on, as a person
+/// would write them; or `exact` if none is.
+fn shortest(values: [f64; 3], exact: [f32; 3], is_good: impl Fn([f32; 3]) -> bool) -> [f32; 3] {
+    (4..=9)
+        .map(|decimals| {
+            let unit = 10_f64.powi(decimals);
+            // Adding zero turns -0.0 into 0.0.
+            values.map(|value| ((value * unit).round() / unit) as f32 + 0.0)
+        })
+        .find(|&rounded| is_good(rounded))
+        .unwrap_or(exact)
+}
+
 /// Changes the `Transform` of the first entity of `block` so that it stays where
 /// it is below `parent`. A parent that does not exist or is inside the block is
 /// left for `validate` to refuse.
@@ -528,29 +639,12 @@ fn keep_in_place(
         _ => DMat4::IDENTITY,
     };
     let world = above * own;
-    let local = target.inverse() * world;
-    let (scale, rotation, position) = local.to_scale_rotation_translation();
-    let (yaw, pitch, roll) = rotation.normalize().to_euler(EulerRot::YXZ);
-    let angles = DVec3::new(pitch, yaw, roll).to_array().map(f64::to_degrees);
-    // Skew is lost in the decomposition, and shows when putting it back.
-    let rebuilt = DMat4::from_scale_rotation_translation(
-        scale,
-        DQuat::from_euler(EulerRot::YXZ, yaw, pitch, roll),
-        position,
-    );
-    if !(target * rebuilt).abs_diff_eq(world, 1e-3) {
-        return Err(SceneErrors(vec![SceneError {
+    let transform = place_below(target, world).map_err(|problem| {
+        SceneErrors(vec![SceneError {
             entity: Some(entity.id.clone()),
-            ..Problem::CannotKeepPlace.into()
-        }]));
-    }
-    // To 1e-4, as a person would write them. Adding zero turns -0.0 into 0.0.
-    let round = |values: [f64; 3]| values.map(|value| ((value * 1e4).round() / 1e4) as f32 + 0.0);
-    let transform = Transform {
-        position: round(position.to_array()),
-        rotation: round(angles),
-        scale: round(scale.to_array()),
-    };
+            ..problem.into()
+        }])
+    })?;
     match entity
         .components
         .binary_search_by_key(&ComponentKind::Transform, ComponentData::kind)
@@ -599,7 +693,8 @@ fn end_of_children(entities: &[EntityRecord], parent: Option<&str>) -> usize {
 }
 
 /// Ids added or edited, in the order of `after`, then the removed ones.
-fn diff(before: &[EntityRecord], after: &[EntityRecord]) -> Vec<String> {
+fn diff(before: &[EntityRecord], after: &[EntityRecord], change: Change) -> Vec<String> {
+    let (before, after) = (&before[change.before()], &after[change.after()]);
     let mut old: HashMap<&str, &EntityRecord> = before
         .iter()
         .map(|entity| (entity.id.as_str(), entity))
@@ -707,7 +802,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::scene::{Camera, ComponentKind, Material, Shape, Transform, parse_commands};
+    use crate::scene::history::MAX_STEPS;
+    use crate::scene::{Camera, ComponentKind, Material, Model, Shape, Transform, parse_commands};
 
     /// A folder of its own, removed at the end of the test.
     struct Folder(PathBuf);
@@ -846,6 +942,90 @@ mod tests {
         assert_eq!(found.disk, expected.disk);
         assert_eq!(found.undo, expected.undo);
         assert_eq!(found.redo, expected.redo);
+    }
+
+    #[test]
+    fn undo_copies_only_what_changed() {
+        let mut document = Document::new();
+        run(
+            &mut document,
+            (0..50).map(|i| create(&format!("E{i}"), None)),
+        );
+        for i in 0..100 {
+            run(&mut document, [rename("e7", &format!("N{i}"))]);
+        }
+        let kept: usize = document.undo.iter().map(|step| step.lost()).sum();
+        assert_eq!((document.undo.len(), kept), (100, 100));
+        // A copy shares it all.
+        let copy = document.clone();
+        assert!(Arc::ptr_eq(&copy.entities, &document.entities));
+        assert!(Arc::ptr_eq(&copy.undo[0], &document.undo[0]));
+        for _ in 0..100 {
+            run(&mut document, [Command::Undo]);
+        }
+        assert_eq!(document.entity("e7").unwrap().name, "E7");
+        assert_eq!(document.entities.len(), 50);
+        for _ in 0..100 {
+            run(&mut document, [Command::Redo]);
+        }
+        assert_same(&document, &copy);
+    }
+
+    #[test]
+    fn long_texts_are_refused_when_edited_and_when_read() {
+        let mut document = tree();
+        let before = document.clone();
+        let text = |length: usize| "ã".repeat(length);
+        let too_long = |what, length, max| Problem::TooLong { what, length, max };
+        assert_eq!(
+            problem(&mut document, create(&text(201), None)),
+            too_long("name", 201, 200)
+        );
+        assert_eq!(
+            problem(&mut document, rename("a", &text(200_000))),
+            too_long("name", 200_000, 200)
+        );
+        let id = Some("a".repeat(201));
+        assert_eq!(
+            problem(&mut document, duplicate("a", id.as_deref(), None)),
+            too_long("id", 201, 200)
+        );
+        assert_eq!(
+            problem(&mut document, reparent("a", id.as_deref())),
+            too_long("parent", 201, 200)
+        );
+        let model = |length: usize| {
+            let path = format!("{}.glb", text(length - 4));
+            set("a", ComponentData::Model(Model { path }))
+        };
+        assert_eq!(
+            problem(&mut document, model(1025)),
+            Problem::LongField {
+                kind: ComponentKind::Model,
+                field: "path",
+                length: 1025,
+                max: 1024
+            }
+        );
+        assert_same(&document, &before);
+        run(&mut document, [rename("a", &text(200)), model(1024)]);
+
+        let scene = format!(
+            "(version: 1, entities: [\n (id: \"a\",\n name: \"{}\", components: [\n \
+             Animation(clip: \"{}\")])])",
+            text(300),
+            text(2000)
+        );
+        let errors = Document::from_ron(&scene, Path::new("s.ron"))
+            .err()
+            .unwrap();
+        let places: Vec<_> = errors.0.iter().map(|error| error.line).collect();
+        assert_eq!(places, [Some(3), Some(4)], "{errors}");
+        assert!(
+            errors
+                .to_string()
+                .contains("Animation.clip has 2000 characters")
+        );
     }
 
     #[test]
@@ -1067,10 +1247,10 @@ mod tests {
             document.apply(Command::Redo).unwrap_err(),
             Problem::NothingToRedo.into()
         );
-        for step in 0..UNDO_LIMIT + 5 {
+        for step in 0..MAX_STEPS + 5 {
             document.apply(rename("a", &step.to_string())).unwrap();
         }
-        for _ in 0..UNDO_LIMIT {
+        for _ in 0..MAX_STEPS {
             document.apply(Command::Undo).unwrap();
         }
         assert!(document.apply(Command::Undo).is_err());
@@ -1716,6 +1896,72 @@ mod tests {
         assert_eq!(error.0[0].entity.as_deref(), Some("b"));
         assert_same(&document, &before);
         run(&mut document, [reparent("b", None)]);
+    }
+
+    /// How much the axes and the place changed, relative to the size.
+    fn drift(before: DMat4, after: DMat4) -> f64 {
+        let axes = [
+            (before.x_axis, after.x_axis),
+            (before.y_axis, after.y_axis),
+            (before.z_axis, after.z_axis),
+        ];
+        let size = before.x_axis.length();
+        axes.into_iter()
+            .map(|(before, after)| before.distance(after) / before.length())
+            .fold(before.w_axis.distance(after.w_axis) / size, f64::max)
+    }
+
+    #[test]
+    fn keep_place_keeps_small_things_below_large_ones() {
+        let floor = placed([0.0, -0.1, 0.0], [0.0; 3], [40.0, 0.2, 40.0]);
+        for (size, yaw) in [(0.05, 0.0), (0.03, 0.0), (0.03, 30.0), (0.0123, 77.7)] {
+            let own = placed([3.123, 2.0, 1.777], [0.0, yaw, 0.0], [size; 3]);
+            let mut document = tree();
+            run(
+                &mut document,
+                [set("a", floor.clone()), set("d", own.clone())],
+            );
+            let start = world(&document, "d");
+            run(&mut document, [keep("d", Some("a"))]);
+            let below = world(&document, "d");
+            assert!(drift(start, below) < 3e-4, "{size} {yaw}: {start} {below}");
+            run(&mut document, [keep("d", None)]);
+            // Round numbers come back as they were.
+            assert_eq!(document.entity("d").unwrap().components, [own]);
+        }
+    }
+
+    #[test]
+    fn keep_place_tells_when_the_scale_does_not_fit() {
+        let mut document = tree();
+        run(
+            &mut document,
+            [
+                set("a", placed([0.0; 3], [0.0; 3], [100.0, 1.0, 100.0])),
+                set("d", placed([0.0; 3], [0.0; 3], [0.005; 3])),
+            ],
+        );
+        let before = document.clone();
+        let error = document.apply(keep("d", Some("a"))).unwrap_err();
+        assert!(
+            matches!(error.0[0].problem, Problem::CannotKeepScale { value, .. } if value == 5e-5),
+            "{error}"
+        );
+        assert_same(&document, &before);
+    }
+
+    #[test]
+    fn keep_place_refuses_the_skew_of_a_small_thing() {
+        let mut document = tree();
+        run(
+            &mut document,
+            [
+                set("a", placed([0.0; 3], [0.0; 3], [2.0, 1.0, 1.0])),
+                set("b", placed([0.0; 3], [0.0, 45.0, 0.0], [0.0005; 3])),
+            ],
+        );
+        let problem = problem(&mut document, keep("b", None));
+        assert_eq!(problem, Problem::CannotKeepPlace);
     }
 
     #[test]

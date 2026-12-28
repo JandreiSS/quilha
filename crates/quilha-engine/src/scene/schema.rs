@@ -167,6 +167,17 @@ pub(crate) fn field_limits(field: &NamedField) -> Option<&RangeInclusive<f32>> {
     field.get_attribute::<RangeInclusive<f32>>()
 }
 
+/// The limits of a field by its name.
+pub(crate) fn component_limits(
+    kind: ComponentKind,
+    field: &str,
+) -> Option<&'static RangeInclusive<f32>> {
+    match kind.type_info() {
+        TypeInfo::Struct(info) => field_limits(info.field(field)?),
+        _ => None,
+    }
+}
+
 /// Every field of a component with its current value, in declaration order.
 /// Empty for enum components.
 pub(crate) fn field_values(data: &ComponentData) -> Vec<(&'static NamedField, FieldValue)> {
@@ -179,6 +190,21 @@ pub(crate) fn field_values(data: &ComponentData) -> Vec<(&'static NamedField, Fi
         .filter_map(|field| {
             let value = values.field(field.name()).and_then(FieldValue::read)?;
             Some((field, value))
+        })
+        .collect()
+}
+
+/// The text fields of a component.
+pub(crate) fn texts(data: &ComponentData) -> Vec<(&'static str, &str)> {
+    let (TypeInfo::Struct(info), ReflectRef::Struct(values)) =
+        (data.kind().type_info(), data.as_reflect().reflect_ref())
+    else {
+        return Vec::new();
+    };
+    info.iter()
+        .filter_map(|field| {
+            let text = values.field(field.name())?.try_downcast_ref::<String>()?;
+            Some((field.name(), text.as_str()))
         })
         .collect()
 }

@@ -8,8 +8,13 @@ use glam::Vec3;
 use quilha_render::BakedLight;
 
 use super::error::did_you_mean;
-use super::schema::{field_limits, field_values};
-use super::{Body, ComponentData, ComponentKind, EntityRecord, FieldValue, Problem, is_valid_id};
+use super::schema::{field_limits, field_values, texts};
+use super::{
+    Body, ComponentData, ComponentKind, EntityRecord, FieldValue, MAX_NAME, Problem, is_valid_id,
+};
+
+/// The most characters of a text field of a component.
+const MAX_TEXT: usize = 1024;
 
 /// The part of an entity a problem is about.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -32,7 +37,23 @@ pub(crate) struct Issue {
 
 /// Every broken rule, in entity order.
 pub(crate) fn validate(entities: &[EntityRecord]) -> Vec<Issue> {
+    let all: Vec<usize> = (0..entities.len()).collect();
+    validate_edit(entities, &all)
+}
+
+/// The same for a valid list where only the entities at `edited` were added or
+/// changed: the rules of an entity by itself are not checked again on the others.
+pub(crate) fn validate_edit(entities: &[EntityRecord], edited: &[usize]) -> Vec<Issue> {
     let mut issues = Vec::new();
+    let mut is_new = vec![false; entities.len()];
+    for &index in edited {
+        is_new[index] = true;
+        lengths(index, &entities[index], &mut issues);
+    }
+    // The other problems quote these texts, some of them once per entity.
+    if !issues.is_empty() {
+        return issues;
+    }
     // The first entity with each id, which is the one `parent` refers to.
     let mut ids: HashMap<&str, usize> = HashMap::new();
     let mut singletons: BTreeMap<ComponentKind, &str> = BTreeMap::new();
@@ -46,7 +67,8 @@ pub(crate) fn validate(entities: &[EntityRecord]) -> Vec<Issue> {
             });
         };
         let id = entity.id.as_str();
-        if !is_valid_id(id) {
+        let is_new = is_new[index];
+        if is_new && !is_valid_id(id) {
             issue(Place::Id, Problem::InvalidId { id: id.to_owned() });
         }
         if *ids.entry(id).or_insert(index) != index {
@@ -56,16 +78,14 @@ pub(crate) fn validate(entities: &[EntityRecord]) -> Vec<Issue> {
             };
             issue(Place::Id, problem);
         }
-        if entity.name.trim().is_empty() || entity.name.chars().any(char::is_control) {
+        if is_new && (entity.name.trim().is_empty() || entity.name.chars().any(char::is_control)) {
             issue(Place::Name, Problem::InvalidName);
         }
 
         for (position, data) in entity.components.iter().enumerate() {
             let kind = data.kind();
-            if entity.components[..position]
-                .iter()
-                .any(|c| c.kind() == kind)
-            {
+            let above = &entity.components[..position];
+            if is_new && above.iter().any(|c| c.kind() == kind) {
                 issue(
                     Place::Component(position),
                     Problem::DuplicateComponent { kind },
@@ -100,6 +120,9 @@ pub(crate) fn validate(entities: &[EntityRecord]) -> Vec<Issue> {
                     issue(Place::Component(position), problem);
                 }
             }
+            if !is_new {
+                continue;
+            }
             for (field, value) in field_values(data) {
                 if let Some(problem) = number_problem(kind, field, value) {
                     issue(Place::Field(kind, field.name()), problem);
@@ -131,7 +154,8 @@ pub(crate) fn validate(entities: &[EntityRecord]) -> Vec<Issue> {
             }
         }
 
-        if entity.component(ComponentKind::Camera).is_some()
+        if is_new
+            && entity.component(ComponentKind::Camera).is_some()
             && let Some(ComponentData::Transform(transform)) =
                 entity.component(ComponentKind::Transform)
         {
@@ -147,15 +171,20 @@ pub(crate) fn validate(entities: &[EntityRecord]) -> Vec<Issue> {
         }
     }
 
-    let tops = tops(entities, &ids);
+    let parents: Vec<Option<usize>> = entities
+        .iter()
+        .map(|entity| ids.get(entity.parent.as_deref()?).copied())
+        .collect();
+    let mut tops = None;
     for (index, entity) in entities.iter().enumerate() {
         if let Some(parent) = &entity.parent
-            && !ids.contains_key(parent.as_str())
+            && parents[index].is_none()
         {
+            let tops = tops.get_or_insert_with(|| self::tops(&parents));
             // Itself and what is below it would make a cycle.
             let known = entities
                 .iter()
-                .zip(&tops)
+                .zip(&*tops)
                 .filter(|&(_, &top)| top != index)
                 .map(|(other, _)| other.id.as_str());
             issues.push(Issue {
@@ -168,11 +197,52 @@ pub(crate) fn validate(entities: &[EntityRecord]) -> Vec<Issue> {
             });
         }
     }
-    cycles(entities, &ids, &mut issues);
-    physics(entities, &ids, &mut issues);
+    cycles(entities, &parents, &mut issues);
+    physics(entities, &parents, &mut issues);
 
     issues.sort_by_key(|issue| issue.entity);
     issues
+}
+
+/// The limits of the texts, which bound the memory a scene can take.
+fn lengths(index: usize, entity: &EntityRecord, issues: &mut Vec<Issue>) {
+    // Counting is only needed near the limit, and past it once.
+    let over = |text: &str, max: usize| {
+        let length = (text.len() > max).then(|| text.chars().count());
+        length.filter(|&length| length > max)
+    };
+    let mut issue = |place, problem| {
+        issues.push(Issue {
+            entity: index,
+            place,
+            problem,
+        });
+    };
+    let parent = entity.parent.as_deref().unwrap_or_default();
+    for (place, what, text) in [
+        (Place::Id, "id", entity.id.as_str()),
+        (Place::Name, "name", &entity.name),
+        (Place::Parent, "parent", parent),
+    ] {
+        if let Some(length) = over(text, MAX_NAME) {
+            let max = MAX_NAME;
+            issue(place, Problem::TooLong { what, length, max });
+        }
+    }
+    for data in &entity.components {
+        let kind = data.kind();
+        for (field, text) in texts(data) {
+            if let Some(length) = over(text, MAX_TEXT) {
+                let problem = Problem::LongField {
+                    kind,
+                    field,
+                    length,
+                    max: MAX_TEXT,
+                };
+                issue(Place::Field(kind, field), problem);
+            }
+        }
+    }
 }
 
 /// What an entity and those above it are to physics, as indices.
@@ -221,12 +291,8 @@ fn chains(entities: &[EntityRecord], parents: &[Option<usize>]) -> Vec<Chain> {
 }
 
 /// The rules of bodies, colliders and walkers, which depend on the hierarchy.
-fn physics(entities: &[EntityRecord], ids: &HashMap<&str, usize>, issues: &mut Vec<Issue>) {
-    let parents: Vec<Option<usize>> = entities
-        .iter()
-        .map(|entity| ids.get(entity.parent.as_deref()?).copied())
-        .collect();
-    let chains = chains(entities, &parents);
+fn physics(entities: &[EntityRecord], parents: &[Option<usize>], issues: &mut Vec<Issue>) {
+    let chains = chains(entities, parents);
     let mut has_collider = vec![false; entities.len()];
     // With a collider that is not a sensor.
     let mut is_solid = vec![false; entities.len()];
@@ -321,9 +387,9 @@ fn is_model_path(path: &str) -> bool {
 
 /// The highest ancestor of each entity, `usize::MAX` for those in or below a
 /// cycle. Visits every entity once.
-fn tops(entities: &[EntityRecord], ids: &HashMap<&str, usize>) -> Vec<usize> {
-    let mut tops: Vec<Option<usize>> = vec![None; entities.len()];
-    for start in 0..entities.len() {
+fn tops(parents: &[Option<usize>]) -> Vec<usize> {
+    let mut tops: Vec<Option<usize>> = vec![None; parents.len()];
+    for start in 0..parents.len() {
         let mut path = Vec::new();
         let mut index = start;
         let top = loop {
@@ -332,9 +398,8 @@ fn tops(entities: &[EntityRecord], ids: &HashMap<&str, usize>) -> Vec<usize> {
             }
             tops[index] = Some(usize::MAX);
             path.push(index);
-            let parent = entities[index].parent.as_deref();
-            match parent.and_then(|parent| ids.get(parent)) {
-                Some(&parent) => index = parent,
+            match parents[index] {
+                Some(parent) => index = parent,
                 None => break index,
             }
         };
@@ -373,7 +438,7 @@ fn number_problem(kind: ComponentKind, field: &NamedField, value: FieldValue) ->
 
 /// Reports each cycle once, on its first entity. Walks up without recursion and
 /// visits every entity once.
-fn cycles(entities: &[EntityRecord], ids: &HashMap<&str, usize>, issues: &mut Vec<Issue>) {
+fn cycles(entities: &[EntityRecord], parents: &[Option<usize>], issues: &mut Vec<Issue>) {
     // The walk that reached each entity.
     let mut visited: Vec<Option<usize>> = vec![None; entities.len()];
     for start in 0..entities.len() {
@@ -388,10 +453,7 @@ fn cycles(entities: &[EntityRecord], ids: &HashMap<&str, usize>, issues: &mut Ve
             }
             visited[index] = Some(start);
             path.push(index);
-            next = entities[index]
-                .parent
-                .as_deref()
-                .and_then(|parent| ids.get(parent).copied());
+            next = parents[index];
         }
     }
 }

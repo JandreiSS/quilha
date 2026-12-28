@@ -405,9 +405,9 @@ fn known_variant(component: &str, variant: &str) -> Option<&'static str> {
 pub fn field_of(problem: &Problem) -> Option<(ComponentKind, Option<&'static str>)> {
     use ComponentKind as Kind;
     Some(match problem {
-        Problem::NotFinite { kind, field, .. } | Problem::OutOfRange { kind, field, .. } => {
-            (*kind, Some(field))
-        }
+        Problem::NotFinite { kind, field, .. }
+        | Problem::OutOfRange { kind, field, .. }
+        | Problem::LongField { kind, field, .. } => (*kind, Some(field)),
         Problem::DuplicateComponent { kind }
         | Problem::SecondOfKind { kind, .. }
         | Problem::TooMany { kind, .. }
@@ -501,6 +501,20 @@ pub fn problem(problem: &Problem) -> String {
             let place = first_line.map_or_else(String::new, |line| format!(", na linha {line}"));
             format!("o id \"{id}\" já é usado{place}. Dê outro id a uma das entidades")
         }
+        Problem::TooLong { what, length, max } => {
+            let what = match *what {
+                "name" => "nome",
+                "parent" => "id do pai",
+                other => other,
+            };
+            format!("o {what} tem {length} caracteres. Use no máximo {max}")
+        }
+        Problem::LongField {
+            kind,
+            field,
+            length,
+            max,
+        } => format!("{kind}.{field} tem {length} caracteres. Use no máximo {max}"),
         Problem::InvalidName => {
             "o nome está em branco ou tem caracteres de controle. Dê um nome com texto visível"
                 .to_owned()
@@ -651,6 +665,11 @@ pub fn problem(problem: &Problem) -> String {
              ou troque de pai sem manter no lugar"
                 .to_owned()
         }
+        Problem::CannotKeepScale { value, min, max } => format!(
+            "para ficar no mesmo lugar abaixo desse pai, desfazendo a escala dele, a entidade \
+             precisaria de Transform.scale {value}, e os limites são {min} e {max}. Deixe a \
+             escala dos pais mais perto de 1, ou troque de pai sem manter no lugar"
+        ),
         Problem::NoFields { kind } => {
             format!("{kind} é uma escolha e não tem campos. Escolha uma das opções")
         }
@@ -933,6 +952,17 @@ mod tests {
                 id: text(),
                 first_line: Some(3),
             },
+            Problem::TooLong {
+                what: "name",
+                length: 201,
+                max: 200,
+            },
+            Problem::LongField {
+                kind,
+                field: "path",
+                length: 1025,
+                max: 1024,
+            },
             Problem::InvalidName,
             Problem::MissingParent {
                 parent: text(),
@@ -1003,6 +1033,11 @@ mod tests {
             Problem::ChangedOnDisk,
             Problem::TooLarge { max: 16 },
             Problem::CannotKeepPlace,
+            Problem::CannotKeepScale {
+                value: 5e-5,
+                min: 1e-4,
+                max: 1e5,
+            },
             Problem::NoFields { kind },
             Problem::NoVariants { kind },
             Problem::WrongType {

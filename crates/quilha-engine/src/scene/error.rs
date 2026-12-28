@@ -65,6 +65,20 @@ pub enum Problem {
         id: String,
         first_line: Option<usize>,
     },
+    /// `what` is "id", "name" or "parent".
+    #[error("the {what} has {length} characters. Use at most {max}")]
+    TooLong {
+        what: &'static str,
+        length: usize,
+        max: usize,
+    },
+    #[error("{kind}.{field} has {length} characters. Use at most {max}")]
+    LongField {
+        kind: ComponentKind,
+        field: &'static str,
+        length: usize,
+        max: usize,
+    },
     #[error("the name is blank or has control characters. Give it a name with visible text")]
     InvalidName,
     #[error(
@@ -212,6 +226,10 @@ pub enum Problem {
         "keep_place cannot keep it where it is under that parent: an uneven scale above a rotation would skew it, and Transform has no skew. Make the scale of the parents uniform, or Reparent without keep_place"
     )]
     CannotKeepPlace,
+    #[error(
+        "keep_place would need a Transform.scale of {value} under that parent, whose own scale it has to undo, and the limits are {min} and {max}. Make the scale of the parents closer to 1, or Reparent without keep_place"
+    )]
+    CannotKeepScale { value: f32, min: f32, max: f32 },
     #[error("{kind} is a choice, not a set of fields. Set its variant instead")]
     NoFields { kind: ComponentKind },
     #[error("{kind} has fields, not variants. Set one of its fields instead")]

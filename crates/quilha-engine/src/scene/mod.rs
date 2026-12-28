@@ -6,6 +6,7 @@ mod document;
 mod entity;
 mod error;
 mod format;
+mod history;
 mod light_file;
 mod models;
 mod pick;
