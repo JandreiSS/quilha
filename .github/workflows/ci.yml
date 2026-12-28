@@ -42,3 +42,4 @@ jobs:
       # `quilha package` compiles the player without the network.
       - run: cargo fetch --locked
       - run: cargo run --locked -- package demos/workshop/scenes/workshop.ron --name Oficina --out out/oficina --skip-run
+      - run: cargo run --locked -- package demos/grove/scenes/grove.ron --name "Bosque ao entardecer" --out out/bosque --skip-run
