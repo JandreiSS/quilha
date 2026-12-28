@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::gizmo::{Axes, Snap};
 use crate::state::{Colliders, Editor, Options};
 use crate::texts::Language;
+use crate::window::SMALLEST;
 
 const VERSION: u32 = 1;
 /// A file of ours is much smaller.
@@ -91,12 +92,14 @@ impl Preferences {
             self.snap = Self::default().snap;
         }
         let panels = &mut self.panels;
-        for size in [
-            &mut panels.hierarchy,
-            &mut panels.inspector,
-            &mut panels.bottom,
+        // Each is also limited by the window that it is in.
+        for (size, most) in [
+            (&mut panels.hierarchy, SMALLEST.0),
+            (&mut panels.inspector, SMALLEST.0),
+            (&mut panels.bottom, SMALLEST.1),
         ] {
             size.take_if(|size| !sane(f64::from(*size)));
+            *size = size.map(|size| size.min(most as f32));
         }
         panels.scale.take_if(|scale| !SCALES.contains(scale));
         self.recent.truncate(MAX_RECENT);
@@ -412,6 +415,17 @@ mod tests {
             ..Preferences::default()
         };
         assert_eq!(*store.preferences(), expected);
+    }
+
+    #[test]
+    fn a_panel_is_not_larger_than_the_smallest_window_can_take() {
+        let folder = Folder::new("large");
+        folder.write("(version: 1, panels: (inspector: Some(1900), bottom: Some(5000)))");
+        let panels = folder.store().preferences().panels;
+        assert_eq!(
+            (panels.inspector, panels.bottom),
+            (Some(960.0), Some(600.0))
+        );
     }
 
     #[test]

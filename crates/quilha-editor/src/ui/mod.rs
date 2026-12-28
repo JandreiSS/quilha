@@ -358,10 +358,7 @@ impl PanelSize {
     /// `name` is the one of the panel, which was shown in `ui`.
     fn follow(&mut self, ui: &Ui, name: &str, size: f32) {
         // Else it is the window or what is inside of it that changed.
-        let edge = ui
-            .scope_id()
-            .with_salt(egui::IdSalt::new(name))
-            .with("__resize");
+        let edge = panel_id(ui, name).with("__resize");
         let ctx = ui.ctx();
         if ctx.is_being_dragged(edge) || ctx.drag_stopped_id() == Some(edge) {
             self.chosen = Some(size);
@@ -369,8 +366,14 @@ impl PanelSize {
     }
 }
 
+fn panel_id(ui: &Ui, name: &str) -> egui::Id {
+    ui.scope_id().with_salt(egui::IdSalt::new(name))
+}
+
 #[derive(Default)]
 struct Sizes {
+    /// The window that they were made for.
+    window: egui::Vec2,
     hierarchy: PanelSize,
     inspector: PanelSize,
     bottom: PanelSize,
@@ -531,6 +534,10 @@ impl Interface {
         } else {
             toolbar::status(ui, &mut pass, panels.viewport.hint());
             around(ui, &mut pass, panels, &mut self.sizes);
+            if pass.edits.contains(&Edit::Cancel) {
+                // Esc was for what a panel had in its hands, and not for the selection.
+                pass.acts.retain(|act| *act != Act::Escape);
+            }
             let small =
                 |edit: &Edit| matches!(edit, Edit::Draft { .. } | Edit::Commit | Edit::Cancel);
             if panels.viewport.is_pulling() {
@@ -617,6 +624,14 @@ impl Interface {
 /// What is around the picture.
 fn around(ui: &mut Ui, pass: &mut Pass<'_>, panels: &mut Panels, sizes: &mut Sizes) {
     let window = ui.ctx().content_rect().size();
+    if sizes.window != window {
+        // Panels do not grow back by themselves, after a small window.
+        sizes.window = window;
+        for name in ["bottom", "hierarchy", "inspector"] {
+            let id = panel_id(ui, name);
+            ui.data_mut(|data| data.remove::<egui::PanelState>(id));
+        }
+    }
     // As one surface with gaps.
     let area = ui.available_rect_before_wrap();
     ui.painter().rect_filled(area, 0.0, theme::BACK);

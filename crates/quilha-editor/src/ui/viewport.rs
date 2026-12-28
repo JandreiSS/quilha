@@ -503,9 +503,10 @@ fn steps(ui: &mut Ui, pass: &mut Pass<'_>, on: bool) {
         ("degrees", &Snap::DEGREES[..], snap.degrees),
     ];
     for (name, choices, now) in lists {
+        let language = pass.language;
         let text = |step| match name {
-            "meters" => texts::distance(step),
-            _ => texts::angle(step),
+            "meters" => texts::distance(language, step),
+            _ => texts::angle(language, step),
         };
         let mark = format!("tools/snap/{name}");
         let response = small_button(ui, None, &text(now), true, !on);

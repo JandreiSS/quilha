@@ -704,7 +704,7 @@ fn told(ui: &mut Ui, icon: Icon, text: &str, mark: &str, pass: &mut Pass<'_>) ->
 fn snap(pass: &Pass<'_>) -> String {
     let options = &pass.editor.options;
     if options.snapping {
-        texts::steps(options.snap)
+        texts::steps(pass.language, options.snap)
     } else {
         label::FREE.get(pass.language).to_owned()
     }

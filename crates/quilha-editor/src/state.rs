@@ -743,12 +743,14 @@ impl Editor {
         else {
             return true;
         };
-        // A handle that was taken and not pulled.
-        let nothing = component == ComponentKind::Transform.default_data()
-            && self
-                .document
-                .entity(&entity)
-                .is_some_and(|record| record.component(ComponentKind::Transform).is_none());
+        // Back to what it was, or a handle that was taken and not pulled.
+        let nothing = self.document.entity(&entity).is_some_and(|record| {
+            let kind = component.kind();
+            match record.component(kind) {
+                Some(now) => *now == component,
+                None => kind == ComponentKind::Transform && component == kind.default_data(),
+            }
+        });
         let done = nothing
             || self
                 .apply(Command::SetComponent {

@@ -126,6 +126,32 @@ fn panels_go_away_and_come_back() {
 }
 
 #[test]
+fn panels_fit_the_window_and_grow_back_with_it() {
+    let folder = Folder::new("fit", "models");
+    let Some(mut editor) = open(&folder, Some("a.ron"), (1600, 900)) else {
+        return;
+    };
+    let view = |editor: &Harness| editor.bench().marks().get("viewport").unwrap().rect;
+    let from = view(&editor).left_center() - egui::vec2(1.0, 0.0);
+    let to = from + egui::vec2(110.0, 0.0);
+    editor.drag(from, to, 6).unwrap();
+    editor.settle().unwrap();
+    let (large, sizes) = (view(&editor), editor.bench().panel_sizes());
+    assert!(sizes.hierarchy.is_some());
+
+    editor.resize((960, 600));
+    editor.settle().unwrap();
+    let small = view(&editor);
+    assert!(small.left() < large.left() - 100.0, "{small:?} {large:?}");
+    assert!(small.width() > 300.0 && small.height() > 250.0, "{small:?}");
+
+    editor.resize((1600, 900));
+    editor.settle().unwrap();
+    assert_eq!(view(&editor), large);
+    assert_eq!(editor.bench().panel_sizes(), sizes);
+}
+
+#[test]
 fn a_model_is_placed_from_lines_and_from_tiles() {
     let folder = Folder::new("files", "models");
     let Some(mut editor) = open(&folder, Some("a.ron"), (1600, 900)) else {

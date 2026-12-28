@@ -844,8 +844,12 @@ pub fn notices(language: Language, count: usize) -> String {
 }
 
 /// How far apart what is snapped to is.
-pub fn steps(snap: Snap) -> String {
-    format!("{} · {}", distance(snap.meters), angle(snap.degrees))
+pub fn steps(language: Language, snap: Snap) -> String {
+    let (meters, degrees) = (
+        distance(language, snap.meters),
+        angle(language, snap.degrees),
+    );
+    format!("{meters} · {degrees}")
 }
 
 pub fn future_id(language: Language, id: &str) -> String {
@@ -864,16 +868,25 @@ pub fn handle(handle: Handle) -> Text {
 }
 
 /// Meters, in the unit that needs no zeros.
-pub fn distance(meters: f64) -> String {
+pub fn distance(language: Language, meters: f64) -> String {
     match meters {
         ..0.01 => format!("{} mm", (meters * 1000.0).round()),
         ..1.0 => format!("{} cm", (meters * 100.0).round()),
-        _ => format!("{meters} m"),
+        _ => decimal(language, format!("{meters} m")),
     }
 }
 
-pub fn angle(degrees: f64) -> String {
-    format!("{degrees}°")
+pub fn angle(language: Language, degrees: f64) -> String {
+    decimal(language, format!("{degrees}°"))
+}
+
+/// A number in a sentence or in a label. Those of the scene, which can be typed,
+/// have a point in every language, as in the file.
+fn decimal(language: Language, number: String) -> String {
+    match language {
+        Language::English => number,
+        Language::Portuguese => number.replace('.', ","),
+    }
 }
 
 pub fn remove_component(language: Language, name: &str) -> String {
@@ -894,13 +907,7 @@ pub fn size(language: Language, bytes: u64) -> String {
     match bytes {
         0..1_000 => format!("{bytes} B"),
         1_000..1_000_000 => format!("{} KB", bytes / 1_000),
-        _ => {
-            let size = format!("{:.1} MB", bytes as f64 / 1e6);
-            match language {
-                Language::English => size,
-                Language::Portuguese => size.replace('.', ","),
-            }
-        }
+        _ => decimal(language, format!("{:.1} MB", bytes as f64 / 1e6)),
     }
 }
 
@@ -1196,6 +1203,18 @@ mod tests {
         for name in ["en-US", "es-ES", "pti", "", "C", "\u{0}"] {
             assert_eq!(Language::of_locale(name), Language::English, "{name}");
         }
+    }
+
+    #[test]
+    fn numbers_in_labels_are_as_each_language_writes_them() {
+        let (en, pt) = (Language::English, Language::Portuguese);
+        assert_eq!([angle(en, 22.5), angle(pt, 22.5)], ["22.5°", "22,5°"]);
+        assert_eq!([distance(en, 1.5), distance(pt, 1.5)], ["1.5 m", "1,5 m"]);
+        assert_eq!(
+            [size(en, 2_500_000), size(pt, 2_500_000)],
+            ["2.5 MB", "2,5 MB"]
+        );
+        assert_eq!(distance(pt, 0.25), "25 cm");
     }
 
     #[test]

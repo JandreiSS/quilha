@@ -6,7 +6,7 @@ use egui::{
     StrokeKind, Ui, pos2, vec2,
 };
 use quilha_engine::glam::{Mat4, Vec2};
-use quilha_engine::scene::{Command, ComponentData, ComponentKind, Transform};
+use quilha_engine::scene::{ComponentData, ComponentKind, Transform};
 
 use super::{Pass, salted, theme, widgets};
 use crate::gizmo::{Axes, Drag, Form, Gizmo, Handle, Manner, Part, Pulled, Ring};
@@ -98,6 +98,9 @@ struct Pull {
     drag: Drag,
     manner: Manner,
     pulled: Pulled,
+    /// Where the mouse took it. Until it leaves, this is only a click.
+    from: Vec2,
+    left: bool,
     /// Typed instead of pulled. Empty while the mouse decides.
     typed: String,
     wrong: bool,
@@ -110,16 +113,53 @@ struct After {
     drag: Drag,
     manner: Manner,
     pulled: Pulled,
-    /// While it is being typed.
-    text: Option<String>,
+    typing: Option<Typing>,
+}
+
+/// The value of the last pull while it is typed. As with the numbers of the
+/// inspector, it is a draft as long as it makes sense.
+struct Typing {
+    text: String,
+    /// What there was to begin with: the same is not a change.
+    first: String,
+    base: Base,
+    now: Pulled,
 }
 
 impl After {
     /// Until anything else happens to the entity.
-    fn holds(&self, editor: &Editor) -> bool {
-        editor.selection() == Some(&self.entity)
+    fn holds(&mut self, editor: &Editor) -> bool {
+        if let Some(typing) = &self.typing {
+            if typing.base.holds(editor) {
+                return true;
+            }
+            // Something else, such as saving, decided what was typed.
+            self.pulled = typing.now.clone();
+            self.typing = None;
+        }
+        editor.draft().is_none()
+            && editor.selection() == Some(&self.entity)
             && editor.above(&self.entity) == self.parent
             && shown(editor, &self.entity) == self.pulled.transform
+    }
+
+    /// Shows what is typed, or what there was if it makes no sense.
+    fn follow(&mut self, editor: &mut Editor) {
+        let Some(typing) = &mut self.typing else {
+            return;
+        };
+        let exact = exactly(&self.drag, &typing.text, self.manner);
+        match exact.filter(|_| typing.text != typing.first) {
+            Some(exact) => {
+                typing.base.show(editor, &exact.transform);
+                typing.now = exact;
+            }
+            None => {
+                typing.base.cancel(editor);
+                typing.base.drafted = false;
+                typing.now = self.pulled.clone();
+            }
+        }
     }
 }
 
@@ -175,6 +215,11 @@ impl Handles {
         self.after = None;
     }
 
+    /// Whether the exact value is being typed, which is then a draft.
+    fn typing(&self) -> Option<&Typing> {
+        self.after.as_ref()?.typing.as_ref()
+    }
+
     /// Takes, pulls and lets go of a handle. `size` is the one of the picture.
     pub fn update(&mut self, ui: &Ui, pass: &mut Pass<'_>, response: &Response, size: Vec2) {
         self.escaped = false;
@@ -225,12 +270,15 @@ impl Handles {
         }
         pull.type_in(&hand.events);
         pull.manner = manner;
-        let pulled = if pull.typed.is_empty() {
+        pull.left |= hand.now.is_some_and(|now| now != pull.from);
+        let pulled = if !pull.typed.is_empty() {
+            exactly(&pull.drag, &pull.typed, manner)
+        } else if pull.left {
             let view = &pass.editor.view;
             hand.now
                 .and_then(|now| pull.drag.update(view.ray(now, size), manner))
         } else {
-            exactly(&pull.drag, &pull.typed, manner)
+            Some(pull.drag.again(Manner::default()))
         };
         pull.wrong = pulled.is_none() && !pull.typed.is_empty();
         if let Some(pulled) = pulled {
@@ -249,14 +297,16 @@ impl Handles {
                 drag: pull.drag,
                 manner: pull.manner,
                 pulled: pull.pulled,
-                text: None,
+                typing: None,
             });
         }
     }
 
     fn grab(&mut self, ui: &Ui, pass: &mut Pass<'_>, at: Option<Vec2>, manner: Manner, size: Vec2) {
+        let Some(at) = at else {
+            return;
+        };
         let handle = |editor: &Editor| {
-            let at = at?;
             let gizmo = editor.gizmo(size)?;
             let handle = gizmo.handle_at(at)?;
             gizmo.grab(handle, editor.view.ray(at, size))
@@ -274,10 +324,9 @@ impl Handles {
         }
         let taken = handle(pass.editor).zip(Base::of(pass.editor));
         self.pull = taken.map(|(drag, base)| Pull {
-            pulled: drag.again(Manner {
-                snap: None,
-                ..manner
-            }),
+            pulled: drag.again(Manner::default()),
+            from: at,
+            left: false,
             base,
             drag,
             manner,
@@ -389,6 +438,7 @@ impl Handles {
             pass.mark_rect(ui, "viewport/value", area, false);
             return;
         }
+        let typing = self.typing().is_some();
         let Some(after) = &mut self.after else {
             return;
         };
@@ -398,11 +448,13 @@ impl Handles {
             let part = parts.find(|part| part.handle == handle);
             part.map(|part| part.at).or(gizmo.center())
         });
-        let Some(at) = part.map(beside) else {
+        // What is being typed stays in sight, wherever the camera goes.
+        let middle = typing.then(|| rect.center());
+        let Some(at) = part.map(beside).or(middle) else {
             return;
         };
         let id = salted(&["exact value"]);
-        let Some(text) = &mut after.text else {
+        let Some(typing) = &mut after.typing else {
             let value = written(handle, after.pulled.amounts);
             let area = tag_area(
                 &painter,
@@ -426,13 +478,17 @@ impl Handles {
             if label.clicked() {
                 let text = editable(handle, after.pulled.amounts);
                 widgets::select_all(ui, id, &text);
-                after.text = Some(text);
+                after.typing = Base::of(pass.editor).map(|base| Typing {
+                    first: text.clone(),
+                    text,
+                    base,
+                    now: after.pulled.clone(),
+                });
                 ui.memory_mut(|memory| memory.request_focus(id));
             }
             label.on_hover_text(note::EXACT_VALUE_HELP.get(pass.language));
             return;
         };
-        let exact = exactly(&after.drag, text, after.manner);
         let caption = texts::handle(handle).get(pass.language);
         let area = tag_area(&painter, rect, at, caption, "0000000000000");
         painter.rect_filled(area, theme::RADIUS, theme::RAISED);
@@ -442,13 +498,18 @@ impl Handles {
         painter.galley(pos2(area.left() + 10.0, middle), galley, theme::WEAK);
         let field = Rect::from_min_max(pos2(left, area.top() + 2.0), area.max - vec2(4.0, 2.0));
         let width = field.width();
-        let edit = widgets::field(text, id).desired_width(width);
+        let edit = widgets::field(&mut typing.text, id).desired_width(width);
         let response = ui.put(field, edit);
         pass.mark(ui, "viewport/value", &response);
-        let edge = if exact.is_none() { theme::ERROR } else { HOT };
+        let valid = exactly(&after.drag, &typing.text, after.manner).is_some();
+        let edge = if valid { HOT } else { theme::ERROR };
         let stroke = Stroke::new(1.0, edge);
         painter.rect_stroke(area, theme::RADIUS, stroke, StrokeKind::Inside);
-        if !response.lost_focus() {
+        if response.changed() {
+            after.follow(pass.editor);
+            ui.ctx().request_repaint();
+        }
+        if response.has_focus() {
             return;
         }
         let (escape, enter) = ui.input(|input| {
@@ -457,18 +518,20 @@ impl Handles {
                 input.key_pressed(Key::Enter),
             )
         });
-        match exact {
-            Some(exact) if !escape => {
-                pass.command(Command::SetComponent {
-                    entity: after.entity.clone(),
-                    component: ComponentData::Transform(exact.transform.clone()),
-                });
-                after.pulled = exact;
-                after.text = None;
-            }
+        if enter && !valid {
             // To be corrected.
-            None if enter => ui.memory_mut(|memory| memory.request_focus(id)),
-            _ => after.text = None,
+            ui.memory_mut(|memory| memory.request_focus(id));
+            return;
+        }
+        if let Some(typing) = after.typing.take() {
+            if escape {
+                typing.base.cancel(pass.editor);
+            } else {
+                after.pulled = typing.now;
+                if typing.base.has_changed() {
+                    pass.edits.push(Edit::Commit);
+                }
+            }
         }
     }
 }

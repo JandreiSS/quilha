@@ -52,6 +52,7 @@ struct Run {
 impl Nudge {
     /// Leaves what was done as one step to undo.
     pub fn settle(&mut self, editor: &mut Editor) {
+        self.held = [None; 6];
         if let Some(run) = self.run.take()
             && run.base.holds(editor)
             && run.base.has_changed()
@@ -64,13 +65,14 @@ impl Nudge {
     /// this. Returns whether Esc was.
     pub fn update(&mut self, ui: &Ui, editor: &mut Editor, listens: bool) -> bool {
         if self.run.as_ref().is_some_and(|run| !run.base.holds(editor)) {
-            // Someone else took it from here.
+            // Someone else took it from here. What the keys that are still down
+            // were for is over.
             if let Some(run) = self.run.take() {
                 run.base.cancel(editor);
             }
+            self.held = [None; 6];
         }
         if !listens || editor.selection().is_none() {
-            self.held = [None; 6];
             self.settle(editor);
             return false;
         }
