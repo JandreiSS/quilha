@@ -9,7 +9,7 @@ use std::fs;
 
 use common::{Folder, harness};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Vec2, pos2, vec2};
-use quilha_editor::{Edit, Harness};
+use quilha_editor::{Axes, Edit, Harness, Language, Request};
 use quilha_engine::glam::{self, Vec3};
 use quilha_engine::render::{OffscreenTarget, RgbaImage};
 use quilha_engine::scene::{Command, ComponentData, ComponentKind, Document, Transform};
@@ -1030,4 +1030,493 @@ fn the_outline_is_never_behind_the_inspector() {
         .editor
         .click_at(pos2(at.x, at.y), PointerButton::Primary, 1)
         .unwrap();
+}
+
+const HANDLES: [&str; 13] = [
+    "x", "y", "z", "xy", "xz", "yz", "size-x", "size-y", "size-z", "turn-x", "turn-y", "turn-z",
+    "all",
+];
+
+/// What is typed after a drag is a change like any other, not only once it is
+/// confirmed.
+#[test]
+fn a_value_half_typed_is_not_lost() {
+    for what in ["another handle", "saving", "playing", "closing", "a click"] {
+        let Some(mut bench) = Bench::open("half", BOX) else {
+            return;
+        };
+        bench.select("box", EYE, [0.0; 3]);
+        bench.pull("size-x", vec2(30.0, 5.0), NONE);
+        bench.press(Key::S, CTRL);
+        assert!(!bench.editor.editor().has_unsaved());
+        bench.editor.click("viewport/value").unwrap();
+        bench.press(Key::A, CTRL);
+        bench.editor.write("1,5").unwrap();
+        assert!(bench.editor.editor().has_unsaved(), "{what}");
+        assert_eq!(bench.shown("box").scale[0], 1.5, "it is seen at once");
+        match what {
+            "another handle" => {
+                let at = bench.take("y");
+                bench.button(at, false);
+            }
+            "saving" => {
+                bench.press(Key::S, CTRL);
+                assert!(!bench.editor.editor().has_unsaved());
+                let file = Document::open(bench.folder.0.join("a.ron")).unwrap();
+                assert!(file.to_ron().unwrap().contains("(1.5, 1.0, 1.0)"));
+            }
+            "playing" => {
+                bench.press(Key::F5, NONE);
+                let asked = bench.editor.editor_mut().take_requests();
+                let [Request::Play(document)] = &asked[..] else {
+                    panic!("it was not asked to play");
+                };
+                assert!(document.to_ron().unwrap().contains("(1.5, 1.0, 1.0)"));
+            }
+            "closing" => {
+                let close = Edit::Close { discard: false };
+                bench.editor.editor_mut().perform(close);
+                assert!(bench.editor.editor().question().is_some());
+            }
+            _ => bench.editor.click("hierarchy/ball").unwrap(),
+        }
+        assert!(bench.editor.editor().draft().is_none(), "{what}");
+        let sized = bench.saved("box");
+        assert_eq!((sized.scale[0], sized.position[0]), (1.5, 0.25), "{what}");
+    }
+}
+
+#[test]
+fn a_value_that_was_only_looked_at_does_not_change() {
+    let turned = BOX.replace("[Transform(),", "[Transform(rotation: (20, 30, 5)),");
+    let Some(mut bench) = Bench::open("looked", &turned) else {
+        return;
+    };
+    bench.select("box", EYE, [0.0; 3]);
+    bench.pull("x", vec2(33.0, 7.0), NONE);
+    let pulled = bench.saved("box");
+    bench.editor.click("viewport/value").unwrap();
+    bench.press(Key::Enter, NONE);
+    assert_eq!(bench.saved("box"), pulled);
+    // Typed, and then back as it was.
+    bench.editor.click("viewport/value").unwrap();
+    bench.press(Key::End, NONE);
+    bench.editor.write("5").unwrap();
+    assert!(bench.editor.editor().draft().is_some());
+    bench.press(Key::Backspace, NONE);
+    assert!(bench.editor.editor().draft().is_none());
+    bench.editor.click("hierarchy/ball").unwrap();
+    assert_eq!(bench.saved("box"), pulled);
+    assert_eq!(bench.undo_all(), 1);
+}
+
+/// Off the grid, and with a scale that no short decimal is.
+#[test]
+fn a_click_on_a_handle_changes_nothing() {
+    for (rotation, axes) in [
+        ("0, 0, 0", false),
+        ("13.3, 7.7, 3.1", false),
+        ("13.3, 7.7, 3.1", true),
+    ] {
+        let entity = format!(
+            r#"(id: "box", name: "Box", components: [Transform(position: (0.137, 0.213, -0.071),
+                rotation: ({rotation}), scale: (0.33333334, 0.33333334, 0.33333334)), Shape(Cube)]),"#
+        );
+        let Some(mut bench) = Bench::open("click", &entity) else {
+            return;
+        };
+        let mut left = HANDLES.to_vec();
+        for eye in [[2.0, 1.8, 2.8], [-2.8, 2.0, 2.0], [0.8, 3.0, -2.0]] {
+            bench.select("box", eye, [0.137, 0.213, -0.071]);
+            if axes != (bench.editor.editor().options.axes == Axes::World) {
+                bench.press(Key::X, NONE);
+            }
+            let start = bench.saved("box");
+            for name in left.clone() {
+                if !bench.has(&format!("viewport/handle/{name}")) {
+                    continue;
+                }
+                left.retain(|other| *other != name);
+                for snapping in [true, false] {
+                    bench.editor.editor_mut().options.snapping = snapping;
+                    let at = bench.take(name);
+                    bench.wait(3);
+                    assert!(bench.editor.editor().draft().is_none(), "{name} {snapping}");
+                    bench.button(at, false);
+                    bench.wait(2);
+                    assert_eq!(bench.saved("box"), start, "{name} {snapping}");
+                    assert!(!bench.editor.editor().document().can_undo(), "{name}");
+                    assert!(!bench.has("viewport/value"), "there is nothing to correct");
+                }
+
+                // And then only the numbers that are of the handle.
+                bench.pull(name, vec2(2.0, -1.0), NONE);
+                let now = bench.saved("box");
+                assert_ne!(now, start, "{name}");
+                let straight = rotation == "0, 0, 0";
+                for axis in 0..3 {
+                    let of = ["x", "y", "z"][axis];
+                    let mine = |kind: &str| match kind {
+                        "scale" => name == "all" || name == format!("size-{of}"),
+                        "rotation" => name.starts_with("turn") && (!straight || name.ends_with(of)),
+                        _ if name.starts_with("turn") || name == "all" => false,
+                        _ => !straight || name.trim_start_matches("size-").contains(of),
+                    };
+                    for (kind, a, b) in [
+                        ("position", now.position[axis], start.position[axis]),
+                        ("rotation", now.rotation[axis], start.rotation[axis]),
+                        ("scale", now.scale[axis], start.scale[axis]),
+                    ] {
+                        assert!(mine(kind) || a == b, "{name}: {kind} {of} {b} -> {a}");
+                    }
+                }
+                assert_eq!(bench.undo_all(), 1);
+                bench.look(eye, [0.137, 0.213, -0.071]);
+            }
+        }
+        assert!(left.is_empty(), "never seen: {left:?}");
+    }
+}
+
+#[test]
+fn a_number_typed_without_pulling_counts() {
+    let Some(mut bench) = Bench::open("unpulled", BOX) else {
+        return;
+    };
+    bench.select("box", EYE, [0.0; 3]);
+    let at = bench.take("x");
+    bench.editor.write("2").unwrap();
+    assert_eq!(bench.shown("box").position[0], 2.0);
+    // Taken back, it is as if nothing was typed.
+    bench.press(Key::Backspace, NONE);
+    assert_eq!(bench.shown("box"), Transform::default());
+    bench.button(at, false);
+    assert!(!bench.editor.editor().document().can_undo());
+}
+
+#[test]
+fn esc_on_a_number_of_the_inspector_keeps_the_selection() {
+    let Some(mut bench) = Bench::open("inspector-esc", BOX) else {
+        return;
+    };
+    bench.select("box", EYE, [0.0; 3]);
+    let at = bench.editor.find("inspector/Transform/position/x").unwrap();
+    let from = at.center();
+    bench.editor.frame(vec![Event::PointerMoved(from)]).unwrap();
+    bench.button(from, true);
+    let to = bench.slide(from, vec2(60.0, 0.0));
+    assert!(bench.editor.editor().draft().is_some());
+    bench.press(Key::Escape, NONE);
+    bench.button(to, false);
+    bench.wait(2);
+    assert_eq!(bench.saved("box"), Transform::default());
+    assert_eq!(bench.editor.editor().selection(), Some("box"));
+    // With nothing in the hand it is for the selection, as before.
+    bench.press(Key::Escape, NONE);
+    assert_eq!(bench.editor.editor().selection(), None);
+}
+
+#[test]
+fn a_held_key_is_over_with_what_it_moved() {
+    let family = r#"
+        (id: "table", name: "Table", components: [Transform(), Shape(Cube)]),
+        (id: "cup", name: "Cup", parent: "table", components: [
+            Transform(position: (0, 1, 0)), Shape(Cube)]),"#;
+    let Some(mut bench) = Bench::open("held", family) else {
+        return;
+    };
+    bench.select("cup", EYE, [0.0; 3]);
+    bench.editor.key(Key::ArrowRight, NONE, true).unwrap();
+    bench.wait(30);
+    assert!(bench.shown("cup").position[0] > 0.05);
+    bench.press(Key::Z, CTRL);
+    bench.wait(90);
+    assert_eq!(bench.shown("cup").position, [0.0, 1.0, 0.0]);
+    assert!(bench.editor.editor().document().can_redo());
+
+    bench.editor.key(Key::ArrowRight, NONE, false).unwrap();
+    bench.editor.key(Key::ArrowRight, NONE, true).unwrap();
+    bench.wait(30);
+    assert!(bench.shown("cup").position[0] > 0.05, "pressed again");
+    bench.press(Key::Delete, NONE);
+    assert_eq!(bench.editor.editor().selection(), Some("table"));
+    bench.wait(90);
+    assert_eq!(bench.shown("table"), Transform::default());
+    bench.editor.key(Key::ArrowRight, NONE, false).unwrap();
+    bench.press(Key::ArrowRight, NONE);
+    assert!(bench.shown("table").position[0] > 0.0);
+}
+
+#[test]
+fn a_small_step_counts_below_a_very_large_parent() {
+    let nested = r#"
+        (id: "huge", name: "Huge", components: [Transform(scale: (100000, 100000, 100000))]),
+        (id: "box", name: "Box", parent: "huge", components: [
+            Transform(scale: (0.0001, 0.0001, 0.0001)), Shape(Cube)]),"#;
+    let Some(mut bench) = Bench::open("huge", nested) else {
+        return;
+    };
+    bench.select("box", [15.0, 12.0, 25.0], [0.0; 3]);
+    for count in 1..=3 {
+        bench.press(Key::PageUp, CTRL);
+        let y = bench.world("box", [0.0; 3]).y;
+        assert!((y - 0.001 * count as f32).abs() < 1e-5, "{count}: {y}");
+    }
+}
+
+/// Always the same numbers, from a seed.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % sides as u64) as usize
+    }
+
+    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+        from[self.roll(from.len())]
+    }
+
+    fn between(&mut self, low: f32, high: f32) -> f32 {
+        low + (high - low) * self.roll(1001) as f32 / 1000.0
+    }
+}
+
+/// What a gesture must leave behind.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Leaves {
+    Nothing,
+    /// One step, or none if it changed nothing.
+    Step,
+    /// The value of a handle and then another one, typed.
+    TwoSteps,
+}
+
+const ENDS: [&str; 5] = ["enter", "escape", "save", "another entity", "language"];
+
+impl Bench {
+    fn text(&self) -> String {
+        self.editor.editor().document().to_ron().unwrap()
+    }
+
+    fn other_language(&mut self) {
+        let editor = self.editor.editor_mut();
+        editor.language = match editor.language {
+            Language::English => Language::Portuguese,
+            Language::Portuguese => Language::English,
+        };
+        self.wait(1);
+    }
+
+    /// Ends what is being typed. Returns whether it counts.
+    fn end(&mut self, how: &str) -> bool {
+        match how {
+            "escape" => self.press(Key::Escape, NONE),
+            "save" => {
+                self.press(Key::S, CTRL);
+                self.press(Key::Enter, NONE);
+            }
+            "another entity" => {
+                let other = match self.editor.editor().selection() {
+                    Some("box") => "hierarchy/ball",
+                    _ => "hierarchy/box",
+                };
+                self.editor.click(other).unwrap();
+            }
+            _ => {
+                if how == "language" {
+                    self.other_language();
+                }
+                self.press(Key::Enter, NONE);
+            }
+        }
+        how != "escape"
+    }
+
+    fn gesture(&mut self, dice: &mut Dice) -> (String, Leaves) {
+        let kind = dice.pick(&[
+            "pull", "pull", "pull", "value", "click", "keys", "keys", "field", "number",
+        ]);
+        let handles: Vec<&str> = HANDLES
+            .into_iter()
+            .filter(|name| self.has(&format!("viewport/handle/{name}")))
+            .collect();
+        assert!(!handles.is_empty());
+        let handle = dice.pick(&handles);
+        let by = vec2(dice.between(-60.0, 60.0), dice.between(-60.0, 60.0));
+        let keys = dice.pick(&[NONE, NONE, CTRL, SHIFT, ALT]);
+        let how = dice.pick(&ENDS);
+        let digits = dice.pick(&["0.5", "1,25", "2", "0.333", "-1", "x"]);
+        let what = format!("{kind} {handle} {by:?} {keys:?} {how} {digits}");
+        let leaves = match kind {
+            "click" => {
+                let at = self.take(handle);
+                self.hold(keys);
+                self.wait(2);
+                self.button(at, false);
+                self.hold(NONE);
+                Leaves::Nothing
+            }
+            "pull" => {
+                let from = self.take(handle);
+                self.hold(keys);
+                let to = self.slide(from, by);
+                match how {
+                    "escape" => self.press(Key::Escape, NONE),
+                    "language" => self.other_language(),
+                    "enter" => self.editor.write(digits).unwrap(),
+                    _ => {}
+                }
+                self.button(to, false);
+                self.hold(NONE);
+                if how == "escape" {
+                    Leaves::Nothing
+                } else {
+                    Leaves::Step
+                }
+            }
+            "value" => {
+                self.pull(handle, by, NONE);
+                if !self.has("viewport/value") {
+                    return (what, Leaves::Step);
+                }
+                self.editor.click("viewport/value").unwrap();
+                self.press(Key::A, CTRL);
+                self.editor.write(digits).unwrap();
+                let sizes = handle == "all" || handle.starts_with("size");
+                if digits == "x" || (sizes && digits == "-1") {
+                    // Enter would leave it there, to be corrected.
+                    self.press(Key::Escape, NONE);
+                    Leaves::Step
+                } else if self.end(how) {
+                    Leaves::TwoSteps
+                } else {
+                    Leaves::Step
+                }
+            }
+            "keys" => {
+                let key = dice.pick(&[Key::ArrowLeft, Key::ArrowUp, Key::PageUp]);
+                self.hold(keys);
+                self.editor.key(key, keys, true).unwrap();
+                self.wait(1 + dice.roll(40) as u32);
+                if how == "escape" {
+                    self.editor.press(Key::Escape, NONE).unwrap();
+                }
+                self.editor.key(key, keys, false).unwrap();
+                self.hold(NONE);
+                self.wait(60);
+                if how == "escape" {
+                    Leaves::Nothing
+                } else {
+                    Leaves::Step
+                }
+            }
+            _ => {
+                let place = dice.pick(&["position/x", "position/z", "rotation/y", "scale/y"]);
+                let mark = format!("inspector/Transform/{place}");
+                if kind == "number" {
+                    // Far enough not to be a click.
+                    let from = self.editor.find(&mark).unwrap().center();
+                    self.editor.frame(vec![Event::PointerMoved(from)]).unwrap();
+                    self.button(from, true);
+                    let to = self.slide(from, vec2(by.x + 12.0_f32.copysign(by.x), 0.0));
+                    if how == "escape" {
+                        self.press(Key::Escape, NONE);
+                    }
+                    self.button(to, false);
+                } else {
+                    let digits = dice.pick(&["0.5", "1,25", "2"]);
+                    self.editor.click(&mark).unwrap();
+                    self.press(Key::A, CTRL);
+                    self.editor.write(digits).unwrap();
+                    self.end(how);
+                }
+                if how == "escape" {
+                    Leaves::Nothing
+                } else {
+                    Leaves::Step
+                }
+            }
+        };
+        (what, leaves)
+    }
+}
+
+/// Whatever is done, in any order: a gesture is one step, Esc changes nothing and
+/// nothing is left half done.
+#[test]
+fn any_gesture_is_one_step_and_leaves_nothing_behind() {
+    let entities = r#"
+        (id: "base", name: "Base", components: [
+            Transform(position: (0.1, 0, 0), rotation: (0, 30, 0), scale: (2, 1, 1.5))]),
+        (id: "box", name: "Box", parent: "base", components: [
+            Transform(position: (0.137, 0.2, 0), rotation: (10, 0, 5), scale: (0.33333334, 0.5, 0.7)),
+            Shape(Cube)]),
+        (id: "ball", name: "Ball", components: [
+            Transform(position: (1.5, 0.3333333, 0)), Shape(Sphere)]),"#;
+    let Some(mut bench) = Bench::open("random", entities) else {
+        return;
+    };
+    let path = bench.folder.0.join("a.ron");
+    let first = fs::read_to_string(&path).unwrap();
+    let mut dice = Dice(0x5EED_0007);
+    let mut changed = 0;
+    for round in 0..60 {
+        let id = dice.pick(&["box", "ball"]);
+        // Someone else writes the file, and what was here is given up.
+        if round % 12 == 11 {
+            fs::write(
+                &path,
+                first.replace("1.5, 0.3333333", &format!("1.5, 0.{round}")),
+            )
+            .unwrap();
+            let editor = bench.editor.editor_mut();
+            editor.poll_disk();
+            editor.perform(Edit::Reload { discard: true });
+            bench.wait(2);
+            assert!(!bench.editor.editor().document().can_undo());
+            assert_eq!(bench.text(), fs::read_to_string(&path).unwrap());
+        }
+        bench.editor.click(&format!("hierarchy/{id}")).unwrap();
+        let options = &mut bench.editor.editor_mut().options;
+        options.snapping = dice.roll(2) == 0;
+        options.axes = dice.pick(&[Axes::Object, Axes::World]);
+        let to = bench.world(id, [0.0; 3]);
+        let away = Vec3::new(dice.between(1.5, 3.0), dice.between(1.5, 3.0), 3.5);
+        bench.look((to + away).to_array(), to.to_array());
+
+        let before = bench.text();
+        let start = bench.shown(id);
+        let (what, leaves) = bench.gesture(&mut dice);
+        let what = format!("{round}: {id} {what}");
+        bench.wait(2);
+        let editor = bench.editor.editor();
+        assert!(editor.draft().is_none(), "{what}");
+        assert!(editor.question().is_none(), "{what}");
+        assert_eq!(bench.shown(id), bench.saved(id), "{what}");
+        let after = bench.text();
+        if leaves == Leaves::Nothing {
+            assert_eq!(after, before, "{what}");
+            assert_eq!(editor.selection(), Some(id), "{what}");
+        }
+        if after == before {
+            continue;
+        }
+        changed += 1;
+        let mut steps = 0;
+        let most = if leaves == Leaves::TwoSteps { 2 } else { 1 };
+        while bench.text() != before {
+            assert!(steps < most, "{what}");
+            bench.press(Key::Z, CTRL);
+            steps += 1;
+        }
+        assert_eq!(bench.shown(id), start, "{what}");
+        for _ in 0..steps {
+            bench.press(Key::Y, CTRL);
+        }
+        assert_eq!(bench.text(), after, "{what}");
+    }
+    assert!(changed > 25, "{changed}");
 }

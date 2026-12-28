@@ -429,6 +429,10 @@ impl Interface {
         sizes
             .inspector
             .follow(ui, "inspector", inspector.response.rect.width());
+        if pass.edits.contains(&Edit::Cancel) {
+            // Esc was for what a panel had in its hands, and not for the selection.
+            pass.acts.retain(|act| *act != Act::Escape);
+        }
         let small = |edit: &Edit| matches!(edit, Edit::Draft { .. } | Edit::Commit | Edit::Cancel);
         if panels.viewport.is_pulling() {
             // A field that lost the focus to the handle has nothing to say about it.

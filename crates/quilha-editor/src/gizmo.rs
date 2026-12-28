@@ -184,6 +184,39 @@ pub struct Frame {
     detail: f64,
 }
 
+/// How a number of the file becomes another one.
+#[derive(Clone, Copy, PartialEq)]
+enum Rounding {
+    /// Pulled freely: one that is as good as the last one stays as it was, however
+    /// it is written.
+    Free,
+    /// Asked for, by a person or by the steps.
+    Exact,
+}
+
+impl Rounding {
+    fn of(manner: Manner) -> Self {
+        if manner.snap.is_some() {
+            Self::Exact
+        } else {
+            Self::Free
+        }
+    }
+
+    /// To a multiple of `size`.
+    fn round(self, from: f64, to: f64, size: f64) -> f64 {
+        let near = match self {
+            Self::Free => size * 0.5,
+            Self::Exact => from.abs() * 1e-12,
+        };
+        if (to - from).abs() <= near {
+            from
+        } else {
+            step(to, size)
+        }
+    }
+}
+
 impl Frame {
     /// `None` if the parent flattens everything.
     pub fn new(subject: Subject) -> Option<Self> {
@@ -283,14 +316,15 @@ impl Frame {
     /// Moved by meters of the world.
     pub fn moved(&self, by: DVec3) -> Transform {
         let mut moved = self.subject.transform.clone();
-        self.shift(&mut moved, clean(self.inverse.transform_vector3(by)));
+        let by = clean(self.inverse.transform_vector3(by));
+        self.shift(&mut moved, by, Rounding::Exact);
         moved
     }
 
     /// Turned by degrees, around what the arc of an axis shows. Also returns how
     /// many they were, since some angles have limits.
     pub fn turned(&self, axis: usize, degrees: f64) -> (Transform, f64) {
-        self.turn(axis, degrees, None)
+        self.turn(axis, degrees, None, Rounding::Exact)
     }
 
     /// Whether an entity can be turned that way at all.
@@ -299,12 +333,13 @@ impl Frame {
     }
 
     /// Adds to the position, in units of the parent.
-    fn shift(&self, transform: &mut Transform, by: DVec3) {
+    fn shift(&self, transform: &mut Transform, by: DVec3, rounding: Rounding) {
         for (axis, by) in by.to_array().into_iter().enumerate() {
-            if by.abs() > 1e-9 {
+            let unit = self.parent.col(axis).truncate().length();
+            if by.abs() * unit > 1e-9 {
                 let from = f64::from(transform.position[axis]);
-                let unit = self.parent.col(axis).truncate().length();
-                transform.position[axis] = short(step(from + by, self.fine(unit)));
+                let to = rounding.round(from, from + by, self.fine(unit));
+                transform.position[axis] = short(to);
             }
         }
     }
@@ -312,11 +347,17 @@ impl Frame {
     /// What to round a number to that is worth so many meters, as a decimal.
     fn fine(&self, meters: f64) -> f64 {
         let digits = (self.detail / meters.max(1e-9)).log10() + 1e-6;
-        10_f64.powi(digits.floor().clamp(-7.0, -4.0) as i32)
+        10_f64.powi(digits.floor().clamp(-12.0, -4.0) as i32)
     }
 
     /// Also returns by how much it turned.
-    fn turn(&self, axis: usize, degrees: f64, snap: Option<f64>) -> (Transform, f64) {
+    fn turn(
+        &self,
+        axis: usize,
+        degrees: f64,
+        snap: Option<f64>,
+        rounding: Rounding,
+    ) -> (Transform, f64) {
         let start = &self.subject.transform;
         let mut turned = start.clone();
         let Spin { around, number } = self.spin(axis);
@@ -324,7 +365,7 @@ impl Frame {
             let from = f64::from(start.rotation[number]);
             let mut angle = match snap {
                 Some(snap) => step(from + degrees, snap),
-                None => step(from + degrees, 1e-4),
+                None => rounding.round(from, from + degrees, 1e-4),
             };
             if number == 0 && self.subject.turns.level {
                 angle = angle.clamp(-90.0, 90.0);
@@ -348,6 +389,7 @@ impl Frame {
         &self,
         ways: [(usize, f64); N],
         snap: Option<Snap>,
+        rounding: Rounding,
     ) -> (Transform, [f64; N]) {
         let start = wide(self.subject.transform.position).to_array();
         let mut by = DVec3::ZERO;
@@ -368,12 +410,18 @@ impl Frame {
             amount
         });
         let mut moved = self.subject.transform.clone();
-        self.shift(&mut moved, by);
+        self.shift(&mut moved, by, rounding);
         (moved, amounts)
     }
 
     /// Gives a side a size in meters, which is also returned as it became.
-    fn stretch(&self, axis: usize, size: f64, manner: Manner) -> (Transform, f64) {
+    fn stretch(
+        &self,
+        axis: usize,
+        size: f64,
+        manner: Manner,
+        rounding: Rounding,
+    ) -> (Transform, f64) {
         let start = wide(self.subject.transform.scale);
         let sides = self.sides();
         let [min, max] = scale_limits();
@@ -381,7 +429,10 @@ impl Frame {
             step(size, snap.meters).max(step(snap.meters, snap.meters))
         });
         let size = size.max(SMALLEST.min(sides[axis] * start[axis]));
-        let round = |axis: usize, scale: f64| step(scale, self.fine(sides[axis])).clamp(min, max);
+        let round = |axis: usize, scale: f64| {
+            let scale = rounding.round(start[axis], scale, self.fine(sides[axis]));
+            scale.clamp(min, max)
+        };
         let mut scale = start;
         if manner.even {
             // One factor for all, or the proportions would change.
@@ -404,13 +455,17 @@ impl Frame {
             }
             let by = (start - scale) * still;
             let turned = orientation(&sized);
-            self.shift(&mut sized, turned * by);
+            // Without what is only there because the angles are rounded.
+            let by = turned * by;
+            let least = by.length() * 1e-9;
+            let by = by.to_array().map(|v| if v.abs() < least { 0.0 } else { v });
+            self.shift(&mut sized, DVec3::from_array(by), rounding);
         }
         (sized, sides[axis] * scale[axis])
     }
 
     /// Sizes everything by a factor, which is also returned as it became.
-    fn grow(&self, factor: f64, snap: Option<Snap>) -> (Transform, f64) {
+    fn grow(&self, factor: f64, snap: Option<Snap>, rounding: Rounding) -> (Transform, f64) {
         let start = self.subject.transform.scale.map(f64::from);
         let sides = self.sides();
         let largest = (0..3).map(|axis| sides[axis] * start[axis]);
@@ -429,7 +484,8 @@ impl Frame {
             .min(max / start.into_iter().fold(0.0, f64::max));
         let mut grown = self.subject.transform.clone();
         for axis in 0..3 {
-            let scale = step(start[axis] * factor, self.fine(sides[axis]));
+            let scale = start[axis] * factor;
+            let scale = rounding.round(start[axis], scale, self.fine(sides[axis]));
             grown.scale[axis] = short(scale.clamp(min, max));
         }
         (grown, factor)
@@ -870,29 +926,33 @@ impl Drag {
 
     /// With the mouse where it was the last time.
     pub fn again(&self, manner: Manner) -> Pulled {
-        let [a, b] = self.pulled;
+        self.with(self.pulled, manner, Rounding::of(manner))
+    }
+
+    fn with(&self, [a, b]: [f64; 2], manner: Manner, rounding: Rounding) -> Pulled {
         let (transform, amounts) = match self.handle {
             Handle::Move(axis) => {
-                let (moved, [a]) = self.frame.slide([(axis, a)], manner.snap);
+                let (moved, [a]) = self.frame.slide([(axis, a)], manner.snap, rounding);
                 (moved, [a, 0.0])
             }
             Handle::Plane(axis) => {
                 let [u, v] = others(axis);
-                self.frame.slide([(u, a), (v, b)], manner.snap)
+                self.frame.slide([(u, a), (v, b)], manner.snap, rounding)
             }
             Handle::Size(axis) => {
                 let both = if manner.centered { 2.0 } else { 1.0 };
-                let (sized, size) = self.frame.stretch(axis, self.size(axis) + a * both, manner);
+                let size = self.size(axis) + a * both;
+                let (sized, size) = self.frame.stretch(axis, size, manner, rounding);
                 (sized, [size, 0.0])
             }
             Handle::Turn(axis) => {
                 let snap = manner.snap.filter(|_| !self.away);
                 let snap = snap.map(|snap| snap.degrees);
-                let (turned, degrees) = self.frame.turn(axis, a, snap);
+                let (turned, degrees) = self.frame.turn(axis, a, snap, rounding);
                 (turned, [degrees, 0.0])
             }
             Handle::All => {
-                let (grown, factor) = self.frame.grow(a.exp2(), manner.snap);
+                let (grown, factor) = self.frame.grow(a.exp2(), manner.snap, rounding);
                 (grown, [factor, 0.0])
             }
         };
@@ -918,18 +978,14 @@ impl Drag {
         };
         let (transform, amounts) = match self.handle {
             Handle::Size(axis) => {
-                let (sized, size) = self.frame.stretch(axis, a, manner);
+                let (sized, size) = self.frame.stretch(axis, a, manner, Rounding::Exact);
                 (sized, [size, 0.0])
             }
             Handle::All => {
-                let (grown, factor) = self.frame.grow(a, None);
+                let (grown, factor) = self.frame.grow(a, None, Rounding::Exact);
                 (grown, [factor, 0.0])
             }
-            _ => {
-                let mut typed = self.clone();
-                typed.pulled = [a, b];
-                return Some(typed.again(manner));
-            }
+            _ => return Some(self.with([a, b], manner, Rounding::Exact)),
         };
         Some(Pulled { transform, amounts })
     }
@@ -1359,6 +1415,31 @@ mod tests {
     }
 
     #[test]
+    fn nothing_changes_while_nothing_is_pulled() {
+        let start = Transform {
+            position: [0.123_456_7, 1.0 / 3.0, -7.654_321],
+            rotation: [20.0 / 3.0, 50.0 / 7.0, -10.0 / 3.0],
+            scale: [1.0 / 3.0, 2.0 / 3.0, 1.0 / 7.0],
+        };
+        for (parent, axes) in parents().into_iter().flat_map(|p| BOTH.map(|a| (p, a))) {
+            let gizmo = gizmo(&start, parent, axes);
+            for part in gizmo.parts() {
+                let ray = view().ray(part.at, SIZE);
+                let mut drag = gizmo.grab(part.handle, ray).unwrap();
+                for (even, centered) in [(false, false), (true, false), (false, true)] {
+                    let manner = Manner {
+                        snap: None,
+                        even,
+                        centered,
+                    };
+                    let still = drag.update(ray, manner).unwrap();
+                    assert_eq!(still.transform, start, "{:?}", part.handle);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_square_moves_along_two_axes() {
         for (parent, axes) in parents().into_iter().flat_map(|p| BOTH.map(|a| (p, a))) {
             for axis in 0..3 {
@@ -1571,7 +1652,7 @@ mod tests {
             ..Transform::default()
         };
         let frame = gizmo(&start, Mat4::IDENTITY, Axes::Object).frame;
-        let (turned, by) = frame.turn(1, 10.0, Some(15.0));
+        let (turned, by) = frame.turn(1, 10.0, Some(15.0), Rounding::Exact);
         assert_eq!((turned.rotation, by), ([0.0, 15.0, 0.0], 8.0));
     }
 
