@@ -49,7 +49,12 @@ one, or a picture, put it on a child. They are solid and still without Body2d; w
 they fall. Everything only turns around Z, the third value of Transform.rotation.
 - Walker2d is a character with its entity at the feet and no Body2d: its picture is a child, half \
 its height above. The player moves it with Left and Right, runs with Fast and jumps with Jump or \
-Forward.
+Forward, lower if the key is let go on the way up: in a script, `press` it and also `hold` it for \
+a whole jump. It \
+climbs `step` and `slope`, weighs 70 kg on what it stands on, and pushes what is dynamic: up to \
+16 kg at full speed, something heavier as much slower as it is heavier.
+- Hinge2d, with Body2d Dynamic, holds the center of the body, which only turns: up to `limit` \
+degrees to each side of rotation 0, as a seesaw.
 
 A tool that fails says why and how to fix it, and changes nothing.";
 

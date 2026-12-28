@@ -4,15 +4,16 @@ use quilha_engine::ecs::entity::Entity;
 use quilha_engine::ecs::query::With;
 use quilha_engine::glam::{Vec2, Vec4};
 use quilha_engine::render::{Overlay, OverlayItem, Place};
-use quilha_engine::scene::Walker;
+use quilha_engine::scene::{Walker, Walker2d};
 use quilha_engine::{Action, EngineError, Game, Input, Stage};
 
-/// Walks with the `Walker`, if there is one; without it, physics runs and the
-/// camera of the scene looks. Esc pauses, which frees the cursor, and the window
+/// Walks with the `Walker` or the `Walker2d`, if there is one; without it,
+/// physics runs and the camera of the scene looks. Esc pauses, which frees the cursor, and the window
 /// closes the game.
 #[derive(Default)]
 pub struct Walkabout {
     walker: Option<Entity>,
+    walker2d: Option<Entity>,
     paused: bool,
 }
 
@@ -20,6 +21,8 @@ impl Game for Walkabout {
     fn start(&mut self, stage: &mut Stage) -> Result<(), EngineError> {
         let mut walkers = stage.world.query_filtered::<Entity, With<Walker>>();
         self.walker = walkers.iter(stage.world).next();
+        let mut walkers = stage.world.query_filtered::<Entity, With<Walker2d>>();
+        self.walker2d = walkers.iter(stage.world).next();
         Ok(())
     }
 
@@ -29,6 +32,8 @@ impl Game for Walkabout {
             *stage.paused = self.paused;
         } else if let Some(walker) = self.walker {
             stage.walk(walker, input);
+        } else if let Some(walker) = self.walker2d {
+            stage.walk2d(walker, input);
         }
     }
 
@@ -126,6 +131,34 @@ mod tests {
         assert!(!after.paused && after.texts.is_empty());
         assert_eq!(app.window_mode().cursor, CursorMode::Captured);
         assert_ne!(after.walker, report.walker);
+    }
+
+    #[test]
+    fn a_2d_walker_walks_jumps_and_pauses() {
+        let mut app = open_game(
+            &Document::from_ron(
+                r#"(version: 1, entities: [
+                    (id: "floor", components: [
+                        Transform(position: (0.0, -0.5, 0.0)),
+                        BoxCollider2d(width: 40.0, height: 1.0)]),
+                    (id: "hero", components: [Walker2d()]),
+                    (id: "view", components: [Camera2d()]),
+                ])"#,
+                "test.ron".as_ref(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let ahead = Input::default().with_held(Action::Right);
+        simulate(&mut app, vec![ahead.clone(); 60]);
+        let walker = app.report().walker2d.unwrap();
+        assert!(walker.position[0] > 3.0 && walker.grounded, "{walker:?}");
+        simulate(&mut app, [Input::default().with_pressed(Action::Jump)]);
+        assert!(!app.report().walker2d.unwrap().grounded);
+        simulate(&mut app, [Input::default().with_pressed(Action::Pause)]);
+        let report = app.report();
+        simulate(&mut app, vec![ahead; 30]);
+        assert_eq!(app.report().walker2d, report.walker2d);
     }
 
     #[test]

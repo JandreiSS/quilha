@@ -381,6 +381,24 @@ fn a_2d_scene_is_made_and_seen_with_the_tools() {
     let report = client.done("play", json!({"steps": 10}));
     assert_eq!(report["step"], 10, "{report}");
     assert_eq!(report["walker2d"]["id"], "hero", "{report}");
+    // The hero walks on the ground, jumps while the key is held, and lands.
+    let mut hero = |script: &str| {
+        let script = format!("(version: 1, steps: [{script}])");
+        let report = client.done("play", json!({"script": script}));
+        report["walker2d"].clone()
+    };
+    let walked = hero("(count: 60, hold: [Right])");
+    let x = walked["position"][0].as_f64().unwrap();
+    assert!(x > 3.0, "{walked}");
+    assert_eq!(walked["grounded"], true, "{walked}");
+    assert_eq!(walked["facing_left"], false, "{walked}");
+    let jumping = hero("(count: 20, press: [Jump], hold: [Jump])");
+    let y = jumping["position"][1].as_f64().unwrap();
+    assert!(y > 1.0, "{jumping}");
+    assert_eq!(jumping["grounded"], false, "{jumping}");
+    let back = hero("(count: 90, press: [Jump], hold: [Jump]), (count: 30, hold: [Left])");
+    assert!(back["position"][1].as_f64().unwrap() < 0.05, "{back}");
+    assert_eq!(back["facing_left"], true, "{back}");
     let shot = client.call("play", json!({"steps": 2, "image": true}));
     assert_eq!(pixel(&picture(&shot).unwrap(), 4, 4), BLUE_OF_DUSK);
     let profile = json!({"width": 64, "height": 36, "frames": 2});
