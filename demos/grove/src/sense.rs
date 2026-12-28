@@ -1,39 +1,45 @@
-//! What the rules ask of the 2D physics. Kept in one place: most of it is not in
-//! the engine yet, and each function then answers that nothing happens.
+//! What the rules ask of the 2D physics. Kept in one place.
 
 use quilha_engine::ecs::entity::Entity;
 use quilha_engine::glam::Vec2;
-use quilha_engine::scene::Transform;
+use quilha_engine::scene::Walker2d;
 use quilha_engine::{Impact2d, Stage};
 
-/// What overlaps a sensor. Waits for `Physics2d::overlaps`.
-pub fn overlaps(_stage: &Stage, _sensor: Entity) -> Vec<Entity> {
-    Vec::new()
+/// Meters above the feet that a walker feels ahead at: below the top of what is
+/// low, as the ball.
+const FEEL_UP: f32 = 0.3;
+/// Meters past its side that it feels.
+const FEEL_PAST: f32 = 0.1;
+
+/// What overlaps a sensor.
+pub fn overlaps(stage: &Stage, sensor: Entity) -> Vec<Entity> {
+    stage.physics2d.overlaps(sensor)
 }
 
-/// Kilograms of a moving body. Waits for `Physics2d::mass`.
-pub fn mass(_stage: &Stage, _body: Entity) -> Option<f32> {
-    None
+/// Kilograms of a moving body.
+pub fn mass(stage: &Stage, body: Entity) -> Option<f32> {
+    stage.physics2d.mass(body)
 }
 
-/// What was hit in the last step. Waits for `Physics2d::impacts`.
-pub fn impacts(_stage: &Stage) -> Vec<Impact2d> {
-    Vec::new()
+/// What was hit in the last step.
+pub fn impacts(stage: &Stage) -> Vec<Impact2d> {
+    stage.physics2d.impacts().to_vec()
 }
 
 /// What the walker at `feet` touches just ahead, on the side `way` points to (1
-/// is right). Waits for `Physics2d::cast_ray`.
-pub fn ahead(_stage: &Stage, _walker: Entity, _feet: Vec2, _way: f32) -> Option<Entity> {
-    None
+/// is right).
+pub fn ahead(stage: &Stage, walker: Entity, feet: Vec2, way: f32) -> Option<Entity> {
+    let radius = stage.world.get::<Walker2d>(walker)?.radius;
+    let from = feet + Vec2::new(0.0, FEEL_UP);
+    let toward = Vec2::new(way, 0.0);
+    let reach = radius + FEEL_PAST;
+    let hit = stage
+        .physics2d
+        .cast_ray(from, toward, reach, Some(walker))?;
+    Some(hit.entity)
 }
 
 /// Puts a body or a walker elsewhere, at rest. `angle` is in radians.
 pub fn put(stage: &mut Stage, entity: Entity, at: Vec2, angle: f32) {
     stage.physics2d.place(stage.world, entity, at, angle);
-    // Also without physics, and it agrees with what `place` writes.
-    if let Some(mut place) = stage.world.get_mut::<Transform>(entity) {
-        place.position[0] = at.x;
-        place.position[1] = at.y;
-        place.rotation[2] = angle.to_degrees();
-    }
 }
