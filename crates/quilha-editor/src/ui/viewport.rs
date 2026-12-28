@@ -26,7 +26,15 @@ pub struct Viewport {
     /// In points.
     size: Vec2,
     flying: bool,
-    drag: Option<(Handle, Drag)>,
+    pull: Option<Pull>,
+}
+
+/// A handle in the hand.
+struct Pull {
+    /// Only this one is moved, whatever is selected meanwhile.
+    entity: String,
+    handle: Handle,
+    drag: Drag,
 }
 
 /// Between the world and the screen.
@@ -67,7 +75,11 @@ impl Viewport {
 
     /// Lets go of a handle. Returns whether one was being pulled.
     pub fn cancel(&mut self) -> bool {
-        self.drag.take().is_some()
+        self.pull.take().is_some()
+    }
+
+    pub fn is_pulling(&self) -> bool {
+        self.pull.is_some()
     }
 
     pub fn show(
@@ -105,7 +117,7 @@ impl Viewport {
         let playing = pass.editor.is_playing();
         if playing {
             self.flying = false;
-            self.drag = None;
+            self.pull = None;
         } else {
             self.navigate(ui, pass.editor, &response);
             self.pull(ui, pass, &response);
@@ -155,7 +167,7 @@ impl Viewport {
         let pressed = ui.input(|input| input.pointer.button_pressed(PointerButton::Secondary));
         if !held {
             self.flying = false;
-        } else if pressed && response.contains_pointer() && self.drag.is_none() {
+        } else if pressed && response.contains_pointer() && self.pull.is_none() {
             self.flying = true;
             // The keys are for the camera now, not for a field.
             if let Some(id) = ui.memory(|memory| memory.focused()) {
@@ -208,39 +220,55 @@ impl Viewport {
     /// Selects with a click, and changes the selection with its handles.
     fn pull(&mut self, ui: &Ui, pass: &mut Pass<'_>, response: &Response) {
         let editor = &mut *pass.editor;
-        let (origin, now, ctrl) = ui.input(|input| {
+        let (origin, now, ctrl, down) = ui.input(|input| {
             let pointer = &input.pointer;
             (
                 pointer.press_origin(),
                 pointer.interact_pos(),
                 input.modifiers.command,
+                pointer.primary_down(),
             )
         });
         let now = self.cursor(response, now);
+        let lost = self.pull.take_if(|pull| {
+            let selected = editor.selection() == Some(pull.entity.as_str());
+            !selected || !(down || response.drag_stopped())
+        });
+        if let Some(lost) = lost
+            && editor
+                .draft()
+                .is_some_and(|draft| draft.entity == lost.entity)
+        {
+            editor.perform(Edit::Cancel);
+        }
         if response.drag_started_by(PointerButton::Primary)
+            && let Some(entity) = editor.selection().map(str::to_owned)
             && let Some(origin) = self.cursor(response, origin)
             && let Some(gizmo) = editor.gizmo(self.size)
             && let Some(handle) = gizmo.handle_at(&editor.view, self.size, origin)
         {
             let ray = editor.view.ray(origin, self.size);
-            self.drag = gizmo.grab(handle, ray).map(|drag| (handle, drag));
+            self.pull = gizmo.grab(handle, ray).map(|drag| Pull {
+                entity,
+                handle,
+                drag,
+            });
         }
-        if let Some((_, drag)) = &mut self.drag
+        if let Some(pull) = &mut self.pull
             && let Some(now) = now
-            && let Some(entity) = editor.selection().map(str::to_owned)
         {
             let ray = editor.view.ray(now, self.size);
-            if let Some(transform) = drag.update(ray, editor.snap(ctrl)) {
+            if let Some(transform) = pull.drag.update(ray, editor.snap(ctrl)) {
                 // At once, or the handles would stay a frame behind the picture.
                 editor.perform(Edit::Draft {
-                    entity,
+                    entity: pull.entity.clone(),
                     component: ComponentData::Transform(transform),
                 });
             }
             // Esc ends a drag of egui too, but it is to drop what was done.
             let dropped = ui.input(|input| input.key_pressed(Key::Escape));
             if response.drag_stopped() && !dropped {
-                self.drag = None;
+                self.pull = None;
                 pass.edits.push(Edit::Commit);
             }
         } else if response.clicked_by(PointerButton::Primary)
@@ -296,7 +324,7 @@ impl Viewport {
             let area = Rect::from_center_size(at, vec2(24.0, 24.0));
             let mark = format!("viewport/marker/{id}");
             let mut hovered = false;
-            if selected || self.flying || self.drag.is_some() || !view.enabled() {
+            if selected || self.flying || self.pull.is_some() || !view.enabled() {
                 // The handles are there.
                 pass.mark_rect(ui, &mark, area, false);
             } else {
@@ -341,7 +369,7 @@ impl Viewport {
         };
         let hover = ui.input(|input| input.pointer.hover_pos());
         let hover = self.cursor(response, hover.filter(|_| response.contains_pointer()));
-        let held = self.drag.as_ref().map(|(handle, _)| *handle);
+        let held = self.pull.as_ref().map(|pull| pull.handle);
         let hot = held.or_else(|| {
             let cursor = hover.filter(|_| !self.flying)?;
             gizmo.handle_at(&pass.editor.view, self.size, cursor)
@@ -403,7 +431,7 @@ impl Viewport {
         }
         let hint = if self.flying {
             pt::text::FLYING_HINT.to_owned()
-        } else if self.drag.is_some() {
+        } else if self.pull.is_some() {
             let values = dragged_values(pass.editor);
             format!("{values}   {}", pt::text::DRAG_HINT)
         } else {

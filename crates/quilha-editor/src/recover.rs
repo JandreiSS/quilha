@@ -19,6 +19,13 @@ pub fn recover(editor: &mut Editor) -> Option<Result<PathBuf, String>> {
     }
     // It may be what broke. The document is whole without it.
     let _ = catch_unwind(AssertUnwindSafe(|| editor.perform(Edit::Commit)));
+    if let Some(typed) = editor.typed() {
+        tracing::warn!(
+            "the text {:?}, typed in {}, was refused and is not in it",
+            typed.text,
+            typed.entity
+        );
+    }
     let document = editor.document();
     let text = match document.to_ron() {
         Ok(text) => text,

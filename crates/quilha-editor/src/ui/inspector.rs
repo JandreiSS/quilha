@@ -16,7 +16,7 @@ use super::assets::Assets;
 use super::widgets::{self, Change, Number};
 use super::{Pass, name_of, salted, theme};
 use crate::pt;
-use crate::state::{Edit, Editor, Level};
+use crate::state::{Edit, Editor, Level, TextPlace};
 
 /// Of the names of fields. The values take the rest.
 const LABELS: f32 = 122.0;
@@ -167,13 +167,11 @@ fn head(ui: &mut Ui, pass: &mut Pass<'_>, record: &EntityRecord) {
     row(ui, pt::label::NAME, "", |ui| {
         let width = ui.available_width();
         let field = salted(&["name", id]);
-        let (response, name) = widgets::text(ui, field, &record.name, "", width);
+        let place = (id.as_str(), TextPlace::Name);
+        let response = widgets::text(ui, pass, field, place, &record.name, "", width);
         pass.mark(ui, "inspector/name", &response);
-        if let Some(name) = name {
-            let entity = id.clone();
-            pass.command(Command::Rename { entity, name });
-        }
     });
+    refused(ui, pass, "inspector/name", id, TextPlace::Name);
     row(ui, pt::label::ID, pt::text::ID_FIXED, |ui| {
         let text = RichText::new(id).color(theme::WEAK);
         let label = egui::Label::new(text).truncate().selectable(true);
@@ -268,6 +266,19 @@ fn wrong(ui: &mut Ui, pass: &mut Pass<'_>, mark: &str, text: &str) {
     let text = RichText::new(text).size(13.0).color(theme::ERROR);
     let response = ui.add(egui::Label::new(text).wrap());
     pass.mark(ui, &format!("{mark}/error"), &response);
+}
+
+/// Why a text was refused, and the way out of it.
+fn refused(ui: &mut Ui, pass: &mut Pass<'_>, mark: &str, entity: &str, place: TextPlace) {
+    let typed = pass.editor.typed();
+    let typed = typed.filter(|typed| typed.entity == entity && typed.place == place);
+    let Some(errors) = typed.and_then(|typed| typed.problems.as_ref()) else {
+        return;
+    };
+    let problems = errors.0.iter().map(|error| pt::problem(&error.problem));
+    let mut lines: Vec<String> = problems.collect();
+    lines.push(pt::text::REFUSED_HELP.to_owned());
+    wrong(ui, pass, mark, &lines.join("\n"));
 }
 
 fn set(pass: &mut Pass<'_>, entity: &str, component: ComponentData) {
@@ -400,6 +411,10 @@ impl Section<'_> {
             FieldValue::Vec3(value) => self.vec3(ui, pass, &mark, field, value, bad),
             FieldValue::Text(value) => self.text(ui, pass, assets, &mark, field, &value),
         });
+        let place = TextPlace::Field(kind, field.name);
+        if widgets::typed(pass, self.entity, place, "").1 {
+            return refused(ui, pass, &mark, self.entity, place);
+        }
         for text in &problems {
             wrong(ui, pass, &mark, text);
         }
@@ -484,14 +499,15 @@ impl Section<'_> {
         let hint = if is_clip { pt::label::FIRST_CLIP } else { "" };
         let id = salted(&[self.entity, mark]);
         let width = ui.available_width() - list;
-        let (response, typed) = widgets::text(ui, id, value, hint, width);
+        let place = TextPlace::Field(kind, field.name);
+        let response = widgets::text(ui, pass, id, (self.entity, place), value, hint, width);
         let response = if value.is_empty() {
             response
         } else {
             response.on_hover_text(value)
         };
         pass.mark(ui, mark, &response);
-        let mut chosen = typed;
+        let mut chosen = None;
         if is_model || is_clip {
             let button = Button::new(pt::label::CHOOSE).min_size(theme::field(84.0));
             let button = ui.add(button);
@@ -504,8 +520,12 @@ impl Section<'_> {
                 } else {
                     self.choose_clip(ui, pass, &list, value)
                 };
-                chosen = found.or(chosen.take());
+                chosen = found;
             });
+        }
+        if chosen.is_some() && pass.editor.typed().is_some() {
+            // It takes the place of what was typed.
+            pass.edits.push(Edit::Cancel);
         }
         if let Some(text) = chosen.filter(|text| text != value) {
             self.put(pass, field.name, FieldValue::Text(text));

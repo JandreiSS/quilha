@@ -11,8 +11,8 @@ use std::time::SystemTime;
 use quilha_engine::glam::{Mat4, Vec2, Vec3};
 use quilha_engine::render::{self, Camera, Gpu, OffscreenTarget, RenderError, Renderer};
 use quilha_engine::scene::{
-    Command, ComponentData, ComponentKind, DiskState, Document, LightStatus, Model, Preview,
-    Problem, SceneErrors, Shape, Transform, light_path,
+    Command, ComponentData, ComponentKind, DiskState, Document, FieldValue, LightStatus, Model,
+    Preview, Problem, SceneErrors, Shape, Transform, light_path,
 };
 use quilha_engine::{EngineError, Input, Project};
 
@@ -75,9 +75,16 @@ pub enum Edit {
         entity: String,
         component: ComponentData,
     },
-    /// The draft becomes one `SetComponent`: one step to undo.
+    /// A text in the middle of being typed. It is kept as a [`Typed`], and any
+    /// other edit commits it first.
+    Type {
+        entity: String,
+        place: TextPlace,
+        text: String,
+    },
+    /// The draft and the text each become a command: one step to undo.
     Commit,
-    /// Forgets the draft, or answers no to the question.
+    /// Forgets the draft and the text, or answers no to the question.
     Cancel,
     Answer(Answer),
     /// Hides a notice, by [`Notice::id`].
@@ -158,6 +165,24 @@ pub struct Draft {
     pub entity: String,
     pub component: ComponentData,
     /// Why it would be refused. The picture keeps the last one without problems.
+    pub problems: Option<SceneErrors>,
+}
+
+/// Where a text of an entity is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextPlace {
+    Name,
+    /// A field of a component.
+    Field(ComponentKind, &'static str),
+}
+
+/// A text that is not the one of the document, and not in it yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Typed {
+    pub entity: String,
+    pub place: TextPlace,
+    pub text: String,
+    /// Why it was refused. It stays to be corrected, until [`Edit::Cancel`].
     pub problems: Option<SceneErrors>,
 }
 
@@ -270,6 +295,7 @@ pub struct Editor {
     preview: Preview,
     selection: Option<String>,
     draft: Option<Draft>,
+    typed: Option<Typed>,
     notices: Vec<Notice>,
     next_notice: u64,
     question: Option<Question>,
@@ -299,6 +325,8 @@ pub struct Editor {
     /// The renderer has something.
     used: bool,
     loading: bool,
+    /// The models that failed, and whether each has a file.
+    failed_models: BTreeMap<String, bool>,
     light_stale: bool,
     light_stamp: Option<(u64, SystemTime)>,
 
@@ -318,6 +346,7 @@ impl Editor {
             preview,
             selection: None,
             draft: None,
+            typed: None,
             notices: Vec::new(),
             next_notice: 0,
             question: None,
@@ -335,6 +364,7 @@ impl Editor {
             fresh: false,
             used: false,
             loading: false,
+            failed_models: BTreeMap::new(),
             light_stale: true,
             light_stamp: None,
             view,
@@ -363,6 +393,10 @@ impl Editor {
         self.draft.as_ref()
     }
 
+    pub fn typed(&self) -> Option<&Typed> {
+        self.typed.as_ref()
+    }
+
     /// From the oldest to the newest.
     pub fn notices(&self) -> &[Notice] {
         &self.notices
@@ -372,8 +406,8 @@ impl Editor {
         self.question.as_ref()
     }
 
-    /// Whether someone else changed the file and there are changes here too. To
-    /// settle it: `Reload`, `KeepMine` or `SaveAs`.
+    /// Whether someone else changed the file and taking it would lose something
+    /// from here: changes, or what can be redone. To settle it: `Reload`, `KeepMine` or `SaveAs`.
     pub fn conflict(&self) -> bool {
         self.conflict.is_some()
     }
@@ -402,6 +436,7 @@ impl Editor {
     pub fn has_unsaved(&self) -> bool {
         self.document.is_modified()
             || self.draft.is_some()
+            || self.typed.is_some()
             || self.missing
             || self.kept.is_some()
             || self.rejected.is_some()
@@ -447,11 +482,18 @@ impl Editor {
         // the focus, and leave it open.
         match edit {
             Edit::Draft { entity, component } => return self.show_draft(entity, component),
+            Edit::Type {
+                entity,
+                place,
+                text,
+            } => return self.show_text(entity, place, text),
             Edit::Commit => {
                 self.commit();
                 return;
             }
-            Edit::Cancel if self.draft.is_some() => return self.cancel(),
+            Edit::Cancel if self.draft.is_some() || self.typed.is_some() => {
+                return self.cancel();
+            }
             Edit::Dismiss(id) => return self.notices.retain(|notice| notice.id != id),
             _ => {}
         }
@@ -469,17 +511,27 @@ impl Editor {
         );
         if discards {
             self.cancel();
-        } else if !self.commit() && !matches!(edit, Edit::Select(_)) {
-            // One has to see why what was typed was refused.
-            return;
+        } else if !self.commit() {
+            // One has to see why what was typed was refused. A text is still there to
+            // be lost, so leaving it behind asks.
+            let goes_on = match edit {
+                Edit::New { .. } | Edit::Open { .. } | Edit::Reload { .. } | Edit::Close { .. } => {
+                    self.typed.is_some()
+                }
+                Edit::Select(_) => self.typed.is_none(),
+                _ => false,
+            };
+            if !goes_on {
+                return;
+            }
         }
         match edit {
             Edit::Command(command) => self.command(command),
             Edit::New { path, discard } => self.create(path, discard),
             Edit::Open { path, discard } => self.open(path, discard),
             Edit::Save { overwrite } => {
-                if overwrite && self.conflict.is_some() {
-                    self.kept = self.conflict.take();
+                if overwrite {
+                    self.keep_mine();
                 }
                 let done = self.save();
                 self.go_on(done);
@@ -492,11 +544,7 @@ impl Editor {
                 self.save_as(&path, agreed);
             }
             Edit::Reload { discard } => self.reload(discard),
-            Edit::KeepMine => {
-                if self.conflict.is_some() {
-                    self.kept = self.conflict.take();
-                }
-            }
+            Edit::KeepMine => self.keep_mine(),
             Edit::Close { discard } => {
                 if discard || !self.ask_unsaved(Edit::Close { discard: true }) {
                     self.requests.push(Request::Close);
@@ -519,6 +567,7 @@ impl Editor {
             }
             // Done above.
             Edit::Draft { .. }
+            | Edit::Type { .. }
             | Edit::Commit
             | Edit::Cancel
             | Edit::Answer(_)
@@ -533,6 +582,9 @@ impl Editor {
         };
         let done = match question {
             Question::Unsaved { then } if answer == Answer::Save => {
+                if !self.commit() {
+                    return;
+                }
                 self.after_save = Some(*then);
                 self.save()
             }
@@ -562,14 +614,22 @@ impl Editor {
         }
     }
 
-    // The draft.
+    // The draft and the text.
 
     fn show_draft(&mut self, entity: String, component: ComponentData) {
+        // One that was refused was already told.
+        if self
+            .typed
+            .as_ref()
+            .is_some_and(|typed| typed.problems.is_none())
+        {
+            self.commit_text();
+        }
         let another = self.draft.as_ref().is_some_and(|draft| {
             draft.entity != entity || draft.component.kind() != component.kind()
         });
         if another {
-            self.commit();
+            self.commit_draft();
         }
         if self.document.entity(&entity).is_none() {
             let error = Problem::UnknownEntity {
@@ -590,8 +650,80 @@ impl Editor {
         });
     }
 
+    fn show_text(&mut self, entity: String, place: TextPlace, text: String) {
+        let another = self
+            .typed
+            .as_ref()
+            .is_some_and(|typed| typed.entity != entity || typed.place != place);
+        if another && !self.commit_text() {
+            return;
+        }
+        // The same as before is not a change. As long as this is one, nothing is
+        // taken from the disk, so what it is compared with is what one started from.
+        let now = self.text(&entity, place);
+        self.typed = now.is_some_and(|now| now != text).then_some(Typed {
+            entity,
+            place,
+            text,
+            problems: None,
+        });
+    }
+
+    /// A text of the document.
+    fn text(&self, entity: &str, place: TextPlace) -> Option<String> {
+        let record = self.document.entity(entity)?;
+        match place {
+            TextPlace::Name => Some(record.name.clone()),
+            TextPlace::Field(kind, field) => match record.component(kind)?.field(field)? {
+                FieldValue::Text(text) => Some(text),
+                _ => None,
+            },
+        }
+    }
+
     /// Whether nothing was refused.
     fn commit(&mut self) -> bool {
+        let text = self.commit_text();
+        self.commit_draft() && text
+    }
+
+    /// If it is refused, the text stays where it is.
+    fn commit_text(&mut self) -> bool {
+        let Some(typed) = self.typed.take() else {
+            return true;
+        };
+        let entity = typed.entity.clone();
+        let text = typed.text.clone();
+        let command = match typed.place {
+            TextPlace::Name => Command::Rename { entity, name: text },
+            TextPlace::Field(kind, field) => {
+                let record = self.document.entity(&entity);
+                let component = record.and_then(|record| record.component(kind));
+                let Some(mut component) = component.cloned() else {
+                    return true;
+                };
+                if let Err(problem) = component.set_field(field, FieldValue::Text(text)) {
+                    self.refuse(&problem.into());
+                    return false;
+                }
+                Command::SetComponent { entity, component }
+            }
+        };
+        match self.try_apply(command) {
+            Ok(_) => true,
+            Err(errors) => {
+                self.refuse(&errors);
+                self.typed = Some(Typed {
+                    problems: Some(errors),
+                    ..typed
+                });
+                false
+            }
+        }
+    }
+
+    /// Whether it was not refused.
+    fn commit_draft(&mut self) -> bool {
         let Some(Draft {
             entity, component, ..
         }) = self.draft.take()
@@ -617,6 +749,7 @@ impl Editor {
     }
 
     fn cancel(&mut self) {
+        self.typed = None;
         if let Some(draft) = self.draft.take() {
             self.preview.restore(&draft.entity);
             self.redraw(&draft.entity);
@@ -679,22 +812,20 @@ impl Editor {
 
     /// The ids that changed, or `None` if it was refused.
     fn apply(&mut self, command: Command) -> Option<Vec<String>> {
-        match self.document.apply(command) {
-            Ok(outcome) => {
-                let changed = outcome.changed;
-                // What was wrong with them may not be so anymore.
-                self.notices.retain(|notice| {
-                    let entity = notice.entity.as_ref();
-                    entity.is_none_or(|entity| !changed.contains(entity))
-                });
-                self.follow_document();
-                Some(changed)
-            }
-            Err(errors) => {
-                self.refuse(&errors);
-                None
-            }
-        }
+        let result = self.try_apply(command);
+        result.inspect_err(|errors| self.refuse(errors)).ok()
+    }
+
+    /// As [`Self::apply`], without telling the errors.
+    fn try_apply(&mut self, command: Command) -> Result<Vec<String>, SceneErrors> {
+        let changed = self.document.apply(command)?.changed;
+        // What was wrong with them may not be so anymore.
+        self.notices.retain(|notice| {
+            let entity = notice.entity.as_ref();
+            entity.is_none_or(|entity| !changed.contains(entity))
+        });
+        self.follow_document();
+        Ok(changed)
     }
 
     fn follow_document(&mut self) {
@@ -703,6 +834,8 @@ impl Editor {
         self.revision += 1;
         let document = &self.document;
         self.selection.take_if(|id| document.entity(id).is_none());
+        self.typed
+            .take_if(|typed| document.entity(&typed.entity).is_none());
     }
 
     fn place_model(&mut self, model: &str, at: Vec3) {
@@ -782,6 +915,7 @@ impl Editor {
         self.view.camera = first_view(&self.document, &mut self.preview).camera;
         self.selection = None;
         self.draft = None;
+        self.typed = None;
         self.notices.clear();
         self.settle();
         self.outlines.clear();
@@ -799,6 +933,20 @@ impl Editor {
         self.kept = None;
         self.dropped_comments = None;
         self.missing = false;
+        self.forget(&[pt::text::CONFLICT, pt::text::MISSING]);
+    }
+
+    fn keep_mine(&mut self) {
+        if self.conflict.is_some() {
+            self.kept = self.conflict.take();
+            self.forget(&[pt::text::CONFLICT]);
+        }
+    }
+
+    /// Takes away the notices of what is not so anymore.
+    fn forget(&mut self, texts: &[&str]) {
+        self.notices
+            .retain(|notice| !texts.contains(&notice.text.as_str()));
     }
 
     fn reload(&mut self, discard: bool) {
@@ -947,8 +1095,8 @@ impl Editor {
     }
 
     /// Looks at the disk, for about once per second: takes what someone else
-    /// wrote, or reports a conflict if there are changes here. Waits while
-    /// something is being changed or asked. Returns whether there is something new
+    /// wrote, or reports a conflict if that would lose something from here. Waits
+    /// while a value is being changed or something is asked. Returns whether there is something new
     /// to show.
     pub fn poll_disk(&mut self) -> bool {
         let shown = |editor: &Self| {
@@ -993,7 +1141,11 @@ impl Editor {
         if self.kept.as_ref() == Some(&found) {
             return;
         }
-        if self.document.is_modified() {
+        let loses = self.document.is_modified() || self.document.can_redo() || self.typed.is_some();
+        if loses {
+            if self.missing {
+                self.settle();
+            }
             self.kept = None;
             self.conflict = Some(found);
             return;
@@ -1077,7 +1229,33 @@ impl Editor {
             self.revision += 1;
         }
         self.loading = loading;
+        self.look_at_failed_models();
         Ok(loading)
+    }
+
+    /// Only once for each: the disk is not for every frame.
+    fn look_at_failed_models(&mut self) {
+        let errors = self.preview.model_errors();
+        self.failed_models
+            .retain(|path, _| errors.contains_key(path));
+        let folder = self.document.path().and_then(Path::parent);
+        for path in errors.keys() {
+            if !self.failed_models.contains_key(path) {
+                let file = folder.unwrap_or(Path::new("")).join(path);
+                self.failed_models.insert(path.clone(), file.exists());
+            }
+        }
+    }
+
+    /// Why each model that failed is not in the picture, in Portuguese.
+    pub fn model_problems(&self) -> Vec<String> {
+        let errors = self.preview.model_errors().iter();
+        errors
+            .map(|(path, error)| match self.failed_models.get(path) {
+                Some(false) => pt::model_missing(path),
+                _ => pt::model_error(path, error),
+            })
+            .collect()
     }
 
     /// What to draw, through the camera of the editor.
@@ -1786,15 +1964,90 @@ mod tests {
         editor.poll_disk();
         assert!(editor.document.entity("other").is_none());
         assert_eq!(shown_x(&editor, "box"), 4.0);
-        // Once it is a change, it is a conflict; without it, theirs is taken.
+        // Once it is a change, it is a conflict.
         editor.perform(Edit::Commit);
         editor.poll_disk();
         assert!(editor.conflict());
         assert_eq!(x(&editor, "box"), 4.0);
-        editor.perform(Edit::Command(Command::Undo));
+        editor.perform(Edit::Reload { discard: true });
         editor.poll_disk();
         assert!(!editor.conflict());
         assert!(editor.document.entity("other").is_some());
+
+        // Without it, theirs is taken.
+        let mut editor = folder.with(BOX);
+        editor.perform(draft("box", at(4.0)));
+        folder.write("a.ron", TWO);
+        editor.perform(Edit::Cancel);
+        editor.poll_disk();
+        assert!(!editor.conflict());
+        assert!(editor.document.entity("other").is_some());
+    }
+
+    #[test]
+    fn what_can_be_redone_is_not_lost_to_the_disk() {
+        let folder = Folder::new("redo");
+        let mut editor = folder.with(BOX);
+        editor.perform(set("box", at(4.0)));
+        editor.perform(Edit::Command(Command::Undo));
+        assert!(!editor.has_unsaved());
+        folder.write("a.ron", TWO);
+        editor.poll_disk();
+        assert!(editor.conflict());
+        assert!(editor.document.entity("other").is_none());
+        editor.perform(Edit::Command(Command::Redo));
+        assert_eq!(x(&editor, "box"), 4.0);
+        editor.perform(Edit::Reload { discard: true });
+        assert!(!editor.conflict() && !editor.document.can_redo());
+        assert!(editor.document.entity("other").is_some());
+    }
+
+    /// The notices of the file are gone once there is nothing to do about them.
+    #[test]
+    fn a_settled_file_is_not_told_about_anymore() {
+        let folder = Folder::new("settled");
+        let file = folder.0.join("a.ron");
+        let about_file = |editor: &Editor| {
+            let told = told(editor);
+            told.contains(pt::text::CONFLICT) || told.contains(pt::text::MISSING)
+        };
+        for settle in [
+            Edit::Reload { discard: true },
+            Edit::KeepMine,
+            Edit::Save { overwrite: true },
+            save_as("b.ron"),
+        ] {
+            let _ = fs::remove_file(folder.0.join("b.ron"));
+            let mut editor = conflict(&folder);
+            editor.perform(SAVE);
+            editor.poll_disk();
+            assert!(about_file(&editor), "it is not settled yet");
+            editor.perform(settle.clone());
+            assert!(!about_file(&editor), "{settle:?}");
+        }
+
+        for back in [BOX, TWO] {
+            let mut editor = folder.with(BOX);
+            let same = folder.read("a.ron");
+            fs::remove_file(&file).unwrap();
+            editor.poll_disk();
+            assert!(about_file(&editor));
+            if back == BOX {
+                fs::write(&file, same).unwrap();
+            } else {
+                folder.write("a.ron", back);
+            }
+            editor.poll_disk();
+            assert!(!about_file(&editor));
+        }
+        // Back with something else, and there are changes here.
+        let mut editor = folder.with(BOX);
+        editor.perform(set("box", at(4.0)));
+        fs::remove_file(&file).unwrap();
+        editor.poll_disk();
+        folder.write("a.ron", TWO);
+        editor.poll_disk();
+        assert!(editor.conflict() && !about_file(&editor));
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::fs;
 use std::path::Path;
 
 use egui::{Key, Modifiers};
-use quilha_editor::{Edit, Harness};
+use quilha_editor::{Edit, Harness, SMALLEST};
 use quilha_engine::glam::Vec3;
 use quilha_engine::scene::{Command, ComponentKind};
 
@@ -81,8 +81,19 @@ fn every_part_of_the_interface() {
     let mut editor = open(Some(ROOM), (1280, 720));
     editor.click("hierarchy/floor").unwrap();
     save(&mut editor, "small");
+    editor.press(Key::F1, Modifiers::NONE).unwrap();
+    save(&mut editor, "small-shortcuts");
+    editor.press(Key::Escape, Modifiers::NONE).unwrap();
     editor.editor_mut().perform(Edit::Play);
     save(&mut editor, "playing");
+
+    let mut editor = open(Some(ROOM), SMALLEST);
+    editor.click("hierarchy/floor").unwrap();
+    editor.click("inspector/name").unwrap();
+    editor.press(Key::A, Modifiers::COMMAND).unwrap();
+    editor.write(" ").unwrap();
+    editor.press(Key::S, Modifiers::COMMAND).unwrap();
+    save(&mut editor, "smallest");
 
     let mut editor = open(None, LARGE);
     editor.click("toolbar/new").unwrap();

@@ -9,6 +9,7 @@ use egui::{
 
 use super::Pass;
 use super::theme;
+use crate::state::{Edit, TextPlace};
 
 /// What happened to a field in this frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,12 +45,18 @@ impl Number {
         let typed: Option<String> = ui.data_mut(|data| data.remove_temp(id));
 
         let response = if editing {
-            let fresh = typed.is_none() || started;
-            let mut text = typed.filter(|_| !started);
+            let last = id.with("last");
+            let known = ui.data(|data| data.get_temp::<f32>(last));
+            // Someone else may change it, and then it is not what was typed.
+            let changed = known.is_some_and(|known| known != self.value)
+                && typed.as_deref().and_then(parse) != Some(self.value);
+            let fresh = typed.is_none() || started || changed;
+            let mut text = typed.filter(|_| !fresh);
             let text = text.get_or_insert_with(|| self.value.to_string());
             if fresh {
                 select_all(ui, id, text);
             }
+            ui.data_mut(|data| data.insert_temp(last, self.value));
             let response = ui.put(rect, field(text, id).desired_width(width));
             let number = parse(text);
             if response.changed() {
@@ -190,45 +197,70 @@ pub fn round(value: f64, step: f64) -> f32 {
     }
 }
 
-/// A line of text. Returns what was typed, once it is decided with Enter, Tab or
-/// a click elsewhere, and only if it is another text.
+/// A line of text of the scene. What is typed is kept in the editor, and decided
+/// with Enter, Tab or a click elsewhere.
 pub fn text(
     ui: &mut Ui,
+    pass: &mut Pass<'_>,
     id: Id,
+    (entity, place): (&str, TextPlace),
     value: &str,
     hint: &str,
     width: f32,
-) -> (Response, Option<String>) {
+) -> Response {
     let (_, rect) = ui.allocate_space(theme::field(width));
+    let (mut text, wrong) = typed(pass, entity, place, value);
     let editing = has_focus(ui, id);
     let started = ui.memory(|memory| !memory.had_focus_last_frame(id));
-    let typed: Option<String> = ui.data_mut(|data| data.remove_temp(id));
-    if !editing {
-        let mut text = value.to_owned();
-        let response = ui.put(
-            rect,
-            field(&mut text, id).desired_width(width).hint_text(hint),
-        );
-        let dropped = ui.input(|input| input.key_pressed(Key::Escape));
-        let decided = typed.filter(|typed| !dropped && typed != value);
-        return (response, decided);
-    }
-    let fresh = typed.is_none() || started;
-    let mut text = typed
-        .filter(|_| !started)
-        .unwrap_or_else(|| value.to_owned());
-    if fresh {
+    let seen: Option<String> = ui.data_mut(|data| data.remove_temp(id));
+    // To type over it, also when someone else changed it.
+    if editing && (started || seen.as_ref() != Some(&text)) {
         select_all(ui, id, &text);
     }
     let response = ui.put(
         rect,
         field(&mut text, id).desired_width(width).hint_text(hint),
     );
-    if response.lost_focus() {
-        return (response, (text != value).then_some(text));
+    if wrong {
+        outline(ui, rect, theme::ERROR);
     }
-    ui.data_mut(|data| data.insert_temp(id, text));
-    (response, None)
+    if editing {
+        ui.data_mut(|data| data.insert_temp(id, text.clone()));
+    }
+    follow(pass, &response, entity, place, text);
+    response
+}
+
+/// What is typed in a place, or else its `value`, and whether it was refused.
+pub fn typed(pass: &Pass<'_>, entity: &str, place: TextPlace, value: &str) -> (String, bool) {
+    let typed = pass.editor.typed();
+    let typed = typed.filter(|typed| typed.entity == entity && typed.place == place);
+    match typed {
+        Some(typed) => (typed.text.clone(), typed.problems.is_some()),
+        None => (value.to_owned(), false),
+    }
+}
+
+/// Gives the editor what is typed in a field, which was just drawn.
+pub fn follow(
+    pass: &mut Pass<'_>,
+    response: &Response,
+    entity: &str,
+    place: TextPlace,
+    text: String,
+) {
+    let typed = pass.editor.typed();
+    let waiting = typed.is_some_and(|typed| typed.entity == entity && typed.place == place);
+    if response.changed() || (waiting && response.has_focus()) {
+        pass.text_field = Some(response.id);
+    }
+    if response.changed() {
+        pass.edits.push(Edit::Type {
+            entity: entity.to_owned(),
+            place,
+            text,
+        });
+    }
 }
 
 /// Like the numbers and texts that are not being typed.

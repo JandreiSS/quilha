@@ -16,7 +16,12 @@ pub fn conflict(ui: &mut Ui, pass: &mut Pass<'_>) {
         .inner_margin(Margin::symmetric(12, 8));
     egui::Panel::top("conflict").frame(frame).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            let text = RichText::new(pt::text::CONFLICT).color(theme::BRIGHT);
+            let text = if pass.editor.has_unsaved() {
+                pt::text::CONFLICT
+            } else {
+                pt::text::CONFLICT_REDO
+            };
+            let text = RichText::new(text).color(theme::BRIGHT);
             ui.label(text);
             ui.add_space(8.0);
             let mut choice = |ui: &mut Ui, name: &str, label: &str| {
@@ -41,11 +46,7 @@ pub fn conflict(ui: &mut Ui, pass: &mut Pass<'_>) {
 pub fn show(ui: &mut Ui, pass: &mut Pass<'_>) {
     // The newest is the one to read.
     let notices: Vec<Notice> = pass.editor.notices().iter().rev().cloned().collect();
-    let errors = pass.editor.preview().model_errors();
-    let models: Vec<String> = errors
-        .iter()
-        .map(|(path, error)| pt::model_error(path, error))
-        .collect();
+    let models = pass.editor.model_problems();
     ui.horizontal(|ui| {
         ui.label(theme::title(pt::label::NOTICES));
         let count = notices.len() + models.len();

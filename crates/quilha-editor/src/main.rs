@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
-use quilha_editor::{ERROR_MARK, Edit, Editor, EditorError, Harness, Level, open_window, play};
+use quilha_editor::{
+    ERROR_MARK, Edit, Editor, EditorError, Harness, Level, SMALLEST, open_window, play,
+};
 use quilha_engine::Project;
 
 /// Editor visual de cenas da Quilha
@@ -147,8 +149,13 @@ fn parse_size(text: &str) -> Result<(u32, u32), String> {
     let help = || "use LARGURAxALTURA em pixels, como 2560x1440".to_owned();
     let (width, height) = text.split_once('x').ok_or_else(help)?;
     match (width.parse(), height.parse()) {
-        (Ok(width), Ok(height)) if width >= 640 && height >= 480 => Ok((width, height)),
-        (Ok(_), Ok(_)) => Err("o editor precisa de pelo menos 640x480".to_owned()),
+        (Ok(width), Ok(height)) if width >= SMALLEST.0 && height >= SMALLEST.1 => {
+            Ok((width, height))
+        }
+        (Ok(_), Ok(_)) => Err(format!(
+            "o editor precisa de pelo menos {}x{}",
+            SMALLEST.0, SMALLEST.1
+        )),
         _ => Err(help()),
     }
 }

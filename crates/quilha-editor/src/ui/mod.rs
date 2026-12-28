@@ -75,6 +75,8 @@ pub struct Interface {
     panels: Panels,
     /// A text or a number was being typed at the end of the last frame.
     typing: bool,
+    /// The field of [`Editor::typed`], as long as it has the focus.
+    text_field: Option<Id>,
     seen: Seen,
 }
 
@@ -105,6 +107,8 @@ pub(crate) struct Pass<'a> {
     pub acts: Vec<Act>,
     /// A model to put in the middle of the picture, from the list of files.
     pub place: Option<String>,
+    /// The field of [`Editor::typed`], as long as it has the focus.
+    pub text_field: Option<Id>,
     pub no_file: bool,
     pub light: LightStatus,
 }
@@ -216,8 +220,14 @@ impl Act {
     fn applies(self, pass: &Pass<'_>) -> bool {
         let editor = &pass.editor;
         match self {
-            Self::Save => editor.has_unsaved() || pass.no_file,
-            Self::Undo => editor.document().can_undo() || editor.draft().is_some(),
+            Self::Save => {
+                // Typed in this same frame.
+                let typed = |edit: &Edit| matches!(edit, Edit::Type { .. } | Edit::Draft { .. });
+                editor.has_unsaved() || pass.no_file || pass.edits.iter().any(typed)
+            }
+            Self::Undo => {
+                editor.document().can_undo() || editor.draft().is_some() || editor.typed().is_some()
+            }
             Self::Redo => editor.document().can_redo(),
             Self::Duplicate | Self::Delete | Self::Rename => editor.selection().is_some(),
             Self::Frame => !editor.document().entities().is_empty(),
@@ -225,6 +235,23 @@ impl Act {
             _ => true,
         }
     }
+
+    /// Whether its key works in the middle of a text, which is committed first.
+    /// The others would be of the text, or take it by surprise.
+    fn while_typing(self) -> bool {
+        matches!(
+            self,
+            Self::New | Self::Open | Self::Save | Self::SaveAs | Self::Play
+        )
+    }
+}
+
+/// How much of a panel is wanted, how little it can do with and the part of the
+/// window that it may take, so that there is always room for the scene.
+fn panel_size(whole: f32, wanted: f32, least: f32, part: f32, most: f32) -> (f32, egui::Rangef) {
+    let most = (whole * most).max(least);
+    let size = wanted.min(whole * part).clamp(least, most);
+    (size, egui::Rangef::new(least, most))
 }
 
 impl Interface {
@@ -237,6 +264,7 @@ impl Interface {
             marks: Marks::default(),
             panels: Panels::default(),
             typing: false,
+            text_field: None,
             seen: Seen::default(),
         }
     }
@@ -266,22 +294,30 @@ impl Interface {
             edits: Vec::new(),
             acts: Vec::new(),
             place: None,
+            text_field: self.text_field,
             no_file: self.seen.no_file,
             light: self.seen.light.unwrap_or(LightStatus::NotUsed),
         };
         let panels = &mut self.panels;
         let asking = panels.dialog.is_some() || pass.editor.question().is_some();
         let menu = egui::Popup::is_any_open(ui.ctx());
-        let busy = self.typing || asking || menu || panels.viewport.is_flying();
-        if !busy {
-            pass.acts.extend(pressed(ui.ctx()));
+        // What is being dragged is not to be deleted, copied or left behind.
+        let dragging = ui.ctx().dragged_id().is_some() || panels.viewport.is_pulling();
+        if !(asking || menu || panels.viewport.is_flying()) {
+            let typing = self.typing;
+            pass.acts
+                .extend(pressed(ui.ctx()).into_iter().filter(|act| {
+                    (!typing || act.while_typing()) && (!dragging || *act == Act::Escape)
+                }));
         }
 
         toolbar::show(ui, &mut pass);
         notices::conflict(ui, &mut pass);
+        let window = ui.ctx().content_rect().size();
+        let (size, range) = panel_size(window.y, 230.0, 110.0, 0.27, 0.34);
         egui::Panel::bottom("bottom")
-            .default_size(230.0)
-            .min_size(110.0)
+            .default_size(size)
+            .size_range(range)
             .frame(egui::Frame::new().fill(theme::PANEL))
             .show(ui, |ui| {
                 egui::Panel::right("notices")
@@ -293,16 +329,18 @@ impl Interface {
                     .frame(theme::panel())
                     .show(ui, |ui| panels.assets.show(ui, &mut pass));
             });
+        let (size, range) = panel_size(window.x, 300.0, 180.0, 0.21, 0.28);
         egui::Panel::left("hierarchy")
-            .default_size(300.0)
-            .size_range(200.0..=700.0)
+            .default_size(size)
+            .size_range(range)
             .frame(theme::panel())
             .show(ui, |ui| {
                 panels.hierarchy.show(ui, &mut pass, &mut panels.dialog);
             });
+        let (size, range) = panel_size(window.x, 410.0, 320.0, 0.34, 0.38);
         egui::Panel::right("inspector")
-            .default_size(410.0)
-            .size_range(320.0..=800.0)
+            .default_size(size)
+            .size_range(range)
             .frame(theme::panel())
             .show(ui, |ui| {
                 panels.inspector.show(ui, &mut pass, &panels.assets)
@@ -314,6 +352,15 @@ impl Interface {
                 panels.viewport.show(ui, &mut pass, picture, &mut output);
             });
 
+        // Enter, Tab, a click elsewhere or anything that takes the field away.
+        if let Some(id) = pass.text_field
+            && !ui.memory(|memory| memory.has_focus(id))
+        {
+            pass.text_field = None;
+            let dropped = ui.input(|input| input.key_pressed(Key::Escape));
+            pass.edits
+                .push(if dropped { Edit::Cancel } else { Edit::Commit });
+        }
         for act in std::mem::take(&mut pass.acts) {
             if act.applies(&pass) {
                 panels.act(act, &mut pass);
@@ -327,6 +374,7 @@ impl Interface {
             &panels.assets,
             size,
         );
+        self.text_field = pass.text_field;
         output.edits = pass.edits;
         self.typing = ui.ctx().text_edit_focused();
         output
@@ -392,7 +440,8 @@ impl Panels {
             Act::Play => pass.edits.push(Edit::Play),
             Act::Escape => {
                 let pulling = self.viewport.cancel();
-                let dragging = pulling || pass.editor.draft().is_some();
+                let editor = &pass.editor;
+                let dragging = pulling || editor.draft().is_some() || editor.typed().is_some();
                 pass.edits.push(if dragging {
                     Edit::Cancel
                 } else {

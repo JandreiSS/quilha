@@ -29,7 +29,8 @@ const RETRY: Duration = Duration::from_millis(16);
 const MOST_DOUBLINGS: u32 = 5;
 /// In points.
 const SIZE: (f64, f64) = (1600.0, 900.0);
-const SMALLEST: (f64, f64) = (960.0, 600.0);
+/// The smallest window in which every panel fits, in points.
+pub const SMALLEST: (u32, u32) = (960, 600);
 
 /// A thread has something for [`Jobs::collect`].
 struct Woken;

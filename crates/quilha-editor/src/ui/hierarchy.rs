@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use egui::{
-    Align, Align2, Color32, FontId, Key, Layout, Pos2, Rect, Response, RichText, ScrollArea, Sense,
+    Align, Align2, Color32, FontId, Layout, Pos2, Rect, Response, RichText, ScrollArea, Sense,
     Shape, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 use quilha_engine::scene::{Command, ComponentKind, EntityRecord};
@@ -11,7 +11,7 @@ use quilha_engine::scene::{Command, ComponentKind, EntityRecord};
 use super::dialogs::Dialog;
 use super::{Act, Pass, salted, theme, toolbar, widgets};
 use crate::pt;
-use crate::state::{Edit, Editor};
+use crate::state::{Edit, Editor, TextPlace};
 
 const INDENT: f32 = 16.0;
 
@@ -26,7 +26,6 @@ pub struct Hierarchy {
 
 struct Rename {
     entity: String,
-    text: String,
     started: bool,
 }
 
@@ -60,7 +59,6 @@ impl Hierarchy {
             .and_then(|id| editor.document().entity(id));
         self.rename = entity.map(|record| Rename {
             entity: record.id.clone(),
-            text: record.name.clone(),
             started: false,
         });
         // The row may be scrolled away, or not match the search.
@@ -201,26 +199,21 @@ impl Hierarchy {
             && rename.entity == id
         {
             let field_id = salted(&["rename", id]);
+            let (mut text, _) = widgets::typed(pass, id, TextPlace::Name, &record.name);
             if !rename.started {
                 rename.started = true;
-                widgets::select_all(ui, field_id, &rename.text);
+                widgets::select_all(ui, field_id, &text);
                 ui.memory_mut(|memory| memory.request_focus(field_id));
                 response.scroll_to_me(None);
             }
-            let field = widgets::field(&mut rename.text, field_id)
+            let field = widgets::field(&mut text, field_id)
                 .min_size(vec2(0.0, rect.height()))
                 .margin(egui::Margin::symmetric(4, 2))
                 .desired_width(name.width());
             let field = ui.put(name, field);
             pass.mark(ui, "hierarchy/rename", &field);
+            widgets::follow(pass, &field, id, TextPlace::Name, text);
             if !field.has_focus() {
-                let dropped = ui.input(|input| input.key_pressed(Key::Escape));
-                if !dropped && rename.text != record.name {
-                    pass.command(Command::Rename {
-                        entity: id.to_owned(),
-                        name: rename.text.clone(),
-                    });
-                }
                 self.rename = None;
             }
             return response;
@@ -279,7 +272,6 @@ impl Hierarchy {
         if response.double_clicked() {
             self.rename = Some(Rename {
                 entity: id.to_owned(),
-                text: record.name.clone(),
                 started: false,
             });
         }
@@ -376,7 +368,6 @@ impl Hierarchy {
         if item(ui, "rename", pt::label::RENAME, "F2", true) {
             self.rename = Some(Rename {
                 entity: id.clone(),
-                text: record.name.clone(),
                 started: false,
             });
         }

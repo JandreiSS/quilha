@@ -97,6 +97,8 @@ pub fn show(
         Dialog::Open(_) => 640.0,
         _ => 520.0,
     };
+    // Of a list, with room for what is around it.
+    let list = (ctx.content_rect().height() - 260.0).clamp(80.0, 360.0);
     let shown = modal(ctx, "dialog").show(ctx, |ui| {
         ui.set_width(width);
         match open {
@@ -118,7 +120,7 @@ pub fn show(
                     })
                 })
             }
-            Dialog::Open(field) => open_dialog(ui, pass, field, assets),
+            Dialog::Open(field) => open_dialog(ui, pass, field, assets, list),
             Dialog::Create(create) => create.show(ui, pass, viewport),
             Dialog::Shortcuts => shortcuts(ui, pass),
         }
@@ -249,6 +251,7 @@ fn open_dialog(
     pass: &mut Pass<'_>,
     field: &mut PathField,
     assets: &Assets,
+    height: f32,
 ) -> Closing {
     ui.label(theme::title(pt::label::OPEN_SCENE));
     ui.add_space(4.0);
@@ -266,8 +269,8 @@ fn open_dialog(
     let mut chosen = None;
     ui.add_space(4.0);
     ScrollArea::vertical()
-        .max_height(360.0)
-        .min_scrolled_height(360.0)
+        .max_height(height)
+        .min_scrolled_height(height)
         .auto_shrink(false)
         .show(ui, |ui| {
             if first.is_none() {
@@ -391,7 +394,8 @@ impl Create {
 }
 
 fn shortcuts(ui: &mut Ui, pass: &mut Pass<'_>) -> Closing {
-    ui.label(theme::title(pt::label::SHORTCUTS));
+    let title = ui.label(theme::title(pt::label::SHORTCUTS));
+    pass.mark(ui, "dialog/title", &title);
     ui.add_space(6.0);
     let line = |ui: &mut Ui, keys: &str, text: &str| {
         ui.horizontal(|ui| {
@@ -402,22 +406,32 @@ fn shortcuts(ui: &mut Ui, pass: &mut Pass<'_>) -> Closing {
                 ui.label(RichText::new(keys).color(theme::BRIGHT));
             });
             ui.label(text);
-        });
+        })
+        .response
     };
-    ui.spacing_mut().item_spacing.y = 3.0;
-    let mut told = Vec::new();
-    for shortcut in &SHORTCUTS {
-        if !told.contains(&shortcut.act) {
-            told.push(shortcut.act);
-            let keys: Vec<&str> = shortcut.act.keys().collect();
-            line(ui, &keys.join(pt::text::OR), pt::act(shortcut.act));
-        }
-    }
-    ui.add_space(8.0);
-    ui.label(theme::small(pt::label::IN_THE_VIEW));
-    for (keys, text) in pt::VIEW_KEYS {
-        line(ui, keys, text);
-    }
+    // The button below it is always in sight.
+    let height = (ui.ctx().content_rect().height() - 170.0).max(80.0);
+    ScrollArea::vertical()
+        .max_height(height)
+        .min_scrolled_height(height)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 3.0;
+            let mut told = Vec::new();
+            for shortcut in &SHORTCUTS {
+                if !told.contains(&shortcut.act) {
+                    told.push(shortcut.act);
+                    let keys: Vec<&str> = shortcut.act.keys().collect();
+                    line(ui, &keys.join(pt::text::OR), pt::act(shortcut.act));
+                }
+            }
+            ui.add_space(8.0);
+            let mut last = ui.label(theme::small(pt::label::IN_THE_VIEW));
+            for (keys, text) in pt::VIEW_KEYS {
+                last = line(ui, keys, text);
+            }
+            pass.mark(ui, "dialog/last", &last);
+        });
     ui.add_space(10.0);
     let mut closing = None;
     ui.allocate_ui_with_layout(

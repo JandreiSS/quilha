@@ -26,8 +26,8 @@ pub use play::{ERROR_MARK, Playing, play};
 pub use recover::recover;
 pub use state::{
     Answer, Colliders, Draft, Edit, Editor, Level, Notice, Options, Outline, Question, Request,
-    Template, Version,
+    Template, TextPlace, Typed, Version,
 };
 pub use ui::{Interface, Mark, Marks, Picture, UiOutput};
 pub use view::View;
-pub use window::open_window;
+pub use window::{SMALLEST, open_window};

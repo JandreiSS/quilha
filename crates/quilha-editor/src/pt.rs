@@ -9,6 +9,7 @@ use std::fmt::Write;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use quilha_engine::assets::AssetError;
 use quilha_engine::render::RenderError;
 use quilha_engine::scene::{
     ComponentKind, ComponentSchema, FieldSchema, LightStatus, Problem, SceneError, SceneErrors,
@@ -110,6 +111,8 @@ pub mod label {
 pub mod text {
     pub const CONFLICT: &str = "O arquivo mudou no disco e você tem mudanças que não foram \
         salvas. Escolha entre recarregar, manter as suas ou salvar com outro nome";
+    pub const CONFLICT_REDO: &str = "O arquivo mudou no disco. Recarregar apaga o que você ainda \
+        pode refazer";
     pub const MISSING: &str = "O arquivo da cena não está mais no disco. Salve para gravá-lo de \
         novo";
     pub const RELOADED: &str = "A cena foi recarregada do disco";
@@ -147,6 +150,7 @@ pub mod text {
         seus componentes";
     pub const COLOR: &str = "Escolher a cor";
     pub const ID_FIXED: &str = "O id nasce do nome e não muda ao renomear";
+    pub const REFUSED_HELP: &str = "Corrija o texto, ou tecle Esc para desistir dele";
     pub const PATH_HELP: &str = "A partir da pasta do projeto, como cenas/sala.ron. Pode ficar \
         sem o .ron, e a pasta é criada se faltar";
     pub const PLACE_HELP: &str = "Põe o modelo na cena, no chão, no meio da vista. Também dá para \
@@ -340,11 +344,33 @@ pub fn model_error(path: &str, error: &str) -> String {
     format!("O modelo {path:?} não abriu. Corrija o arquivo e use Tentar de novo. Detalhe: {error}")
 }
 
+/// Of a model that has no file.
+pub fn model_missing(path: &str) -> String {
+    format!(
+        "O arquivo {path} não existe. Copie-o para lá e use Tentar de novo, ou escolha outro \
+         modelo no inspetor"
+    )
+}
+
 /// What stops the editor, the game or the bake. What only a programmer could
 /// cause is shown in English.
 pub fn engine_error(error: &EngineError) -> String {
     match error {
         EngineError::Render(error) => render_error(error),
+        EngineError::Asset(AssetError::Read { file, path, cause })
+            if cause.kind() == io::ErrorKind::NotFound =>
+        {
+            // A model may be of more than one file.
+            let of = if path == file {
+                String::new()
+            } else {
+                format!(", usado pelo modelo {file},")
+            };
+            format!(
+                "Um modelo da cena não abriu: o arquivo {path}{of} não existe. Copie-o para lá, ou \
+                 escolha outro modelo"
+            )
+        }
         EngineError::Asset(error) => {
             format!("Um modelo da cena não abriu. Corrija o arquivo ou o caminho. Detalhe: {error}")
         }
@@ -369,6 +395,11 @@ pub fn engine_error(error: &EngineError) -> String {
         ),
         EngineError::SaveLight { path, source } => format!(
             "Não foi possível gravar a luz em {} ({source}). Confira a pasta e as permissões",
+            path.display()
+        ),
+        EngineError::NotOurLight { path } => format!(
+            "O arquivo {} não é uma luz da Quilha, então não foi substituído. Mova-o para outra \
+             pasta, ou salve a cena com outro nome",
             path.display()
         ),
         _ => error.to_string(),
