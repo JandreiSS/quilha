@@ -9,6 +9,8 @@ pub(crate) mod pixels;
 mod probes;
 pub(crate) mod reference;
 
+use std::ops::Range;
+
 use bytemuck::{Pod, Zeroable};
 
 use crate::baked::{Baked, Grid};
@@ -238,8 +240,7 @@ impl Rays {
         })
     }
 
-    /// Adds what the rays need before the first is traced, and then finds the
-    /// light of the probes.
+    /// Adds what the rays need before the first is traced.
     pub fn build<'f>(&'f self, graph: &mut Graph<'f>, pipelines: &'f RayPipelines) {
         let geometry = &self.geometry;
         if geometry.bends() {
@@ -248,8 +249,23 @@ impl Rays {
             });
         }
         graph.work("structures", |encoder| geometry.build(encoder));
+    }
+
+    /// The work that finds the light of the probes, after [`Rays::build`], in parts
+    /// to send to the GPU one at a time. A frame of a window has no more than one.
+    pub fn probe_parts(&self) -> Vec<Range<u32>> {
+        self.probes.iter().flat_map(Probes::parts).collect()
+    }
+
+    /// Adds one of [`Rays::probe_parts`].
+    pub fn find_light<'f>(
+        &'f self,
+        graph: &mut Graph<'f>,
+        pipelines: &'f RayPipelines,
+        part: Range<u32>,
+    ) {
         if let Some((probes, world)) = self.probes.as_ref().zip(self.bind_group.as_ref()) {
-            probes.rounds(graph, pipelines, world);
+            probes.build(graph, pipelines, world, part);
         }
     }
 }

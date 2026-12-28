@@ -665,7 +665,8 @@ impl Renderer {
     }
 
     /// Draws `view` as a picture of its own, which does not depend on what was
-    /// drawn before. Takes the time of many frames. The next [`Renderer::render`]
+    /// drawn before. Takes the time of many frames, and waits for the GPU along the
+    /// way if it traces rays. The next [`Renderer::render`]
     /// has nothing to go on from: its edges are not smooth yet.
     ///
     /// Call it where [`Renderer::render`] would be called. To get the image too,
@@ -763,7 +764,7 @@ impl Renderer {
             self.rays = None;
         }
         let pictures = pictures_of(view, purpose, size, self.is_traced);
-        for (index, &(step, order)) in pictures.iter().enumerate() {
+        for (index, &(step, mut order)) in pictures.iter().enumerate() {
             if let Some((globals, viewpoint)) = &prepared {
                 let moment = self.temporal.moment(step, viewpoint);
                 let globals = globals.at(&moment);
@@ -775,6 +776,14 @@ impl Renderer {
                 // Reaches the GPU along with the next submission.
                 gpu.queue
                     .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+            }
+            if let View::Scene(scene) = view
+                && order.is_first
+                && purpose == Purpose::Still
+                && self.is_traced
+            {
+                self.find_still_light(gpu, &scene.sky)?;
+                order.is_first = false;
             }
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             // Out of `self` while the passes borrow it.
@@ -804,6 +813,33 @@ impl Renderer {
                     rays.advance();
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Finds the light of a still picture before its first pass. The probes take many
+    /// rounds, which all at once could keep the GPU for longer than the system
+    /// lets it.
+    fn find_still_light(&self, gpu: &Gpu, sky: &Sky) -> Result<(), RenderError> {
+        let Some((rays, pipelines)) = self.traced() else {
+            return Ok(());
+        };
+        let mut first = Graph::default();
+        self.light_passes(&mut first, sky);
+        rays.build(&mut first, pipelines);
+        let parts = rays.probe_parts().into_iter().map(|part| {
+            let mut graph = Graph::default();
+            rays.find_light(&mut graph, pipelines, part);
+            graph
+        });
+        for graph in std::iter::once(first).chain(parts) {
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            // They write to no texture of the pool, which stays as it is.
+            graph
+                .execute(gpu, &mut TexturePool::default(), None, &mut encoder)
+                .map_err(|error| RenderError::Passes(error.to_string()))?;
+            gpu.queue.submit([encoder.finish()]);
+            gpu.wait()?;
         }
         Ok(())
     }
@@ -874,6 +910,9 @@ impl Renderer {
                     && let Some((rays, pipelines)) = traced
                 {
                     rays.build(&mut graph, pipelines);
+                    for part in rays.probe_parts() {
+                        rays.find_light(&mut graph, pipelines, part);
+                    }
                 }
                 // The rest of the scene, with the light of the rays or the baked one.
                 let lit = traced.and_then(|(rays, _)| rays.scene());

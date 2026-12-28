@@ -498,6 +498,49 @@ fn only_what_is_new_to_the_probes_takes_more_rounds() {
     assert_eq!(rounds(&scene, 80, false), 1, "after a still picture");
 }
 
+/// Too much work at once and the system resets the GPU.
+#[test]
+fn large_volumes_are_done_in_parts() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mut scene = with_volume();
+    let volume = scene.volume.as_mut().unwrap();
+    // 8000 probes.
+    volume.spacing = 3.0 / 20.0;
+    let Studio { gpu, renderer, .. } = &mut studio;
+    let target = OffscreenTarget::new(gpu, 64, 64).unwrap();
+    let view = View::Scene(&scene);
+    let mut picture = |is_still: bool| {
+        let picture = if is_still {
+            target.capture(gpu, renderer, view).unwrap()
+        } else {
+            target.frame(gpu, renderer, view).unwrap()
+        };
+        let rays = renderer.rays.as_ref().unwrap();
+        (picture, rays.probe_parts(), rays.rounds().unwrap())
+    };
+    let mean = |image: &RgbaImage| {
+        let sum: u32 = image.pixels().map(|pixel| u32::from(pixel.0[1])).sum();
+        sum as f32 / (image.width() * image.height()) as f32
+    };
+    // What a window owes a new volume goes over many frames, and nothing is lost.
+    let mut last = None;
+    for frame in 0..40 {
+        let (image, parts, _) = picture(false);
+        assert_eq!(parts.len(), 1, "{frame}");
+        assert_eq!(parts[0].len(), 1, "{frame}");
+        last = Some(image);
+    }
+    let (still, parts, [before, after]) = picture(true);
+    assert!(parts.iter().all(|part| part.len() == 1), "{parts:?}");
+    assert_eq!(parts.len() as u32, after - before);
+    assert!(parts.len() > 1);
+    let difference = (mean(&last.unwrap()) - mean(&still)).abs();
+    assert!(difference < 1.0, "{difference}");
+    assert!(picture(true).0 == still);
+}
+
 #[test]
 fn a_gpu_without_rays_draws_as_if_nobody_asked() {
     let Some(_) = open_gpu() else { return };

@@ -1,12 +1,14 @@
 //! The volume of probes that `ray_probes.wgsl` keeps up to date, a few rays at a
 //! time.
 
+use std::ops::Range;
+
 use super::Frame;
 use super::pipelines::{FOUND_FORMAT, ProbePipelines, RayPipelines, SET_FORMAT};
-use crate::Gpu;
 use crate::baked::{Atlas, Baked, BakedUniform, Grid, create_texture, reflections};
 use crate::graph::Graph;
 use crate::offscreen::extent;
+use crate::{BakedLight, Gpu};
 
 /// These two must match `ray_probes.wgsl`.
 const SETS: u32 = 8;
@@ -17,6 +19,10 @@ const FIRST_ROUNDS: u32 = 3 * SETS;
 /// Rounds of a still picture, which must look the same as if it had been in a
 /// window for long.
 const STILL_ROUNDS: u32 = 8 * SETS;
+/// The most that is sent to the GPU at once: a round of the largest volume. With
+/// many lamps it takes 15 ms in a fast GPU, and the system resets one that is busy
+/// for 2 seconds.
+const MOST_RAYS: u32 = BakedLight::MAX_VOLUME_PROBES * SET_RAYS;
 
 /// What the probes know, for the scene shaders. There are two: each round reads
 /// one and fills the other.
@@ -40,6 +46,8 @@ pub(super) struct Probes {
     sets: [Sets; 2],
     /// Rounds done before this frame, and with it.
     rounds: [u32; 2],
+    /// Extra rounds left for the next frames.
+    owed: u32,
     /// The camera shot of the last picture.
     shot: Option<u64>,
 }
@@ -117,6 +125,7 @@ impl Probes {
             found,
             sets,
             rounds: [0; 2],
+            owed: 0,
             shot: None,
         }
     }
@@ -144,12 +153,17 @@ impl Probes {
         // another shot, the scene may be another too.
         let is_new = done == 0 || self.shot != Some(frame.shot);
         self.shot = Some(frame.shot);
+        if frame.is_still {
+            self.owed = 0;
+        } else if is_new {
+            self.owed = FIRST_ROUNDS;
+        }
         let more = match self.grid {
             None => 0,
             Some(_) if frame.is_still => STILL_ROUNDS,
-            Some(_) if is_new => FIRST_ROUNDS,
-            Some(_) => 1,
+            Some(grid) => self.owed.clamp(1, most_rounds(&grid)),
         };
+        self.owed = self.owed.saturating_sub(more);
         // Only the first rounds and the place among the sets matter.
         let done = if done >= SETS {
             SETS + done % SETS
@@ -164,15 +178,26 @@ impl Probes {
         &self.sides[(self.rounds[1] % 2) as usize].scene
     }
 
-    /// Adds the rounds of this frame. `world` is group 2 of `rays.wgsl`.
-    pub fn rounds<'f>(
+    /// The rounds of this picture, in the parts to send to the GPU one at a time. A
+    /// frame of a window has no more than one.
+    pub fn parts(&self) -> impl Iterator<Item = Range<u32>> + use<> {
+        let [first, end] = self.rounds;
+        let most = self.grid.as_ref().map_or(1, most_rounds);
+        (first..end)
+            .step_by(most as usize)
+            .map(move |start| start..end.min(start + most))
+    }
+
+    /// Adds some rounds. `world` is group 2 of `rays.wgsl`.
+    pub fn build<'f>(
         &'f self,
         graph: &mut Graph<'f>,
         pipelines: &'f RayPipelines,
         world: &'f wgpu::BindGroup,
+        rounds: Range<u32>,
     ) {
         let pipelines = &pipelines.probes;
-        for round in self.rounds[0]..self.rounds[1] {
+        for round in rounds {
             let last = &self.sides[(round % 2) as usize].scene;
             let next = &self.sides[((round + 1) % 2) as usize];
             let set = (round % SETS) as usize;
@@ -212,6 +237,11 @@ impl Probes {
             }
         }
     }
+}
+
+/// How many rounds the GPU may get at once.
+fn most_rounds(grid: &Grid) -> u32 {
+    (MOST_RAYS / (grid.len().max(1) * SET_RAYS)).max(1)
 }
 
 /// Fills a texture with a pass of its own. `inputs` are groups 1 and 2.
