@@ -27,9 +27,6 @@ const MAX_REACH: f32 = 255.0;
 // How much each ray widens per meter: together, those of all sets fill the
 // sphere.
 const CONE: f32 = 0.055;
-// Lamps grow no stronger closer than 10 cm, or the few rays that end next to one
-// would stand for much more than what is there.
-const CLOSEST_LAMP: f32 = 0.01;
 // A probe inside of something takes the light from the ones around: from one to
 // the side of a surface, for each part of one in front...
 const SIDE: f32 = 0.05;
@@ -106,34 +103,6 @@ fn dice(probe: u32, ray: u32, batch: u32) -> f32 {
     return f32(((state >> 22u) ^ state) >> 8u) / 16777216.0;
 }
 
-// Every surface counts as matte, as in `capture.wgsl`: a probe has too few rays
-// for highlights.
-fn matte_surface(paint: Paint, place: Place, direction: vec3f) -> Surface {
-    let n_v = clamp(-dot(paint.normal, direction), MIN_N_V, 1.0);
-    let response = response(paint, n_v);
-    let matte = response.diffuse + response.specular;
-    let none = vec3f(0.0);
-    return Surface(paint.normal, place.face, -direction, n_v, 1.0, none, 0.0, none, matte);
-}
-
-// Light of the sky at a surface out of the volume, or of what is in its way.
-// Nothing knows what is around it, so this looks.
-fn light_beyond(surface: Surface, position: vec3f, random: vec2f) -> vec3f {
-    // More often towards the normal, as it matters more there.
-    let turn = 2.0 * PI * random.x;
-    let z = 1.0 - 2.0 * random.y;
-    let side = sqrt(max(1.0 - z * z, 0.0));
-    let direction = normalize(surface.normal * 1.001 + vec3f(side * cos(turn), side * sin(turn), z));
-    let hit = closest(off_surface(position, surface.own_normal), direction, FARTHEST, CONE);
-    if hit.distance < 0.0 {
-        return sky_color(direction);
-    }
-    let place = place_at(hit, direction, CONE);
-    let paint = paint_at(hit, place);
-    let other = matte_surface(paint, place, direction);
-    return paint.emissive + direct_light(other, place.position, CLOSEST_LAMP, random.x);
-}
-
 // What each ray finds. a: meters, negative if it is the back of something with
 // only one side, which is the inside of something solid. One row per probe.
 @fragment
@@ -148,7 +117,7 @@ fn fs_rays(in: Round) -> @location(0) vec4f {
     }
     let place = place_at(hit, direction, CONE);
     let distance = min(hit.distance, MAX_REACH);
-    if !place.is_front && (ray_draws[hit.draw].flags & DOUBLE_SIDED) == 0u {
+    if is_inside(hit, place) {
         return vec4f(0.0, 0.0, 0.0, -max(distance, 1e-6));
     }
     let paint = paint_at(hit, place);
@@ -163,7 +132,7 @@ fn fs_rays(in: Round) -> @location(0) vec4f {
     var around = volume.normal * volume.part;
     if volume.part < 1.0 {
         let random = vec2f(first_dice, dice(probe, ray + 7919u, batch));
-        around += light_beyond(surface, place.position, random) * (1.0 - volume.part);
+        around += light_beyond(surface, place.position, random, CONE) * (1.0 - volume.part);
     }
     let light = paint.emissive
         + surface.diffuse * around

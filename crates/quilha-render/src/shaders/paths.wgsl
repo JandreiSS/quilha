@@ -107,11 +107,6 @@ fn turn_at(stop: Stop) -> Turn {
     return Turn(direction, respond(surface, direction) / chance);
 }
 
-// The back of what has only one side, which is the inside of something solid.
-fn is_inside(hit: Hit, place: Place) -> bool {
-    return !place.is_front && (ray_draws[hit.draw].flags & DOUBLE_SIDED) == 0u;
-}
-
 // Light that arrives at a point from a direction, by one of the paths it may
 // take.
 fn arriving_light(origin: vec3f, first_direction: vec3f) -> vec3f {

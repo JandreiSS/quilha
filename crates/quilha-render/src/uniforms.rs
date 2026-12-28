@@ -169,6 +169,16 @@ impl Globals {
         }
     }
 
+    /// The same, for rays that leave the pixels. `before` is how many pictures had
+    /// them.
+    pub fn after(self, before: u32) -> Self {
+        Self {
+            // Small numbers stay exact.
+            paths: Vec4::X * (before % 4096) as f32,
+            ..self
+        }
+    }
+
     /// The same, for a picture made of paths.
     pub fn with(self, paths: Paths) -> Self {
         let Paths {

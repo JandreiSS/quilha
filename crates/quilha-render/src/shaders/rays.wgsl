@@ -411,3 +411,37 @@ fn seen_microfacet(to_camera: vec3f, alpha: f32, random: vec2f) -> vec3f {
     let half_vector = vec3f(side * cos(turn), side * sin(turn), z) + stretched;
     return normalize(vec3f(half_vector.xy * alpha, max(half_vector.z, 1e-6)));
 }
+
+// The back of what has only one side, which is the inside of something solid.
+fn is_inside(hit: Hit, place: Place) -> bool {
+    return !place.is_front && (ray_draws[hit.draw].flags & DOUBLE_SIDED) == 0u;
+}
+
+// Lamps grow no stronger closer than 10 cm, or the few rays that end next to one
+// would stand for much more than what is there.
+const CLOSEST_LAMP: f32 = 0.01;
+
+// For rays that stand for many: every surface counts as matte, as in
+// `capture.wgsl`. They are too few for highlights.
+fn matte_surface(paint: Paint, place: Place, direction: vec3f) -> Surface {
+    let n_v = clamp(-dot(paint.normal, direction), MIN_N_V, 1.0);
+    let response = response(paint, n_v);
+    let matte = response.diffuse + response.specular;
+    let none = vec3f(0.0);
+    return Surface(paint.normal, place.face, -direction, n_v, 1.0, none, 0.0, none, matte);
+}
+
+// Light of the sky at a surface out of the volume, or of what is in its way.
+// Nothing knows what is around it, so this looks. `cone` is as in `closest`.
+fn light_beyond(surface: Surface, position: vec3f, random: vec2f, cone: f32) -> vec3f {
+    // More often towards the normal, as it matters more there.
+    let direction = normalize(surface.normal * 1.001 + any_direction(random));
+    let hit = closest(off_surface(position, surface.own_normal), direction, FARTHEST, cone);
+    if hit.distance < 0.0 {
+        return sky_color(direction);
+    }
+    let place = place_at(hit, direction, cone);
+    let paint = paint_at(hit, place);
+    let other = matte_surface(paint, place, direction);
+    return paint.emissive + direct_light(other, place.position, CLOSEST_LAMP, random.x);
+}

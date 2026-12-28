@@ -5,6 +5,7 @@ pub(crate) mod geometry;
 mod lamps;
 pub(crate) mod materials;
 pub(crate) mod pipelines;
+pub(crate) mod pixels;
 mod probes;
 pub(crate) mod reference;
 
@@ -20,6 +21,7 @@ use crate::{Gpu, Light, LightVolume};
 use geometry::Geometry;
 use lamps::Lamps;
 use pipelines::RayPipelines;
+use pixels::{Histories, Seen, Tracer};
 use probes::Probes;
 
 /// Matches `RayDraw` in `rays.wgsl`.
@@ -49,6 +51,8 @@ pub(crate) struct World<'a> {
 pub(crate) struct Frame<'a> {
     /// Group 0 of the scene shaders, with the baked light.
     pub scene: &'a wgpu::BindGroup,
+    /// Of the picture.
+    pub size: (u32, u32),
     /// Makes the same group with other light.
     pub bind_scene: &'a dyn Fn(&Baked) -> wgpu::BindGroup,
     /// See [`Renderer::render_still`](crate::Renderer::render_still).
@@ -65,6 +69,8 @@ pub(crate) struct Rays {
     lamps: Lamps,
     /// `None` before the first [`Rays::prepare`].
     probes: Option<Probes>,
+    /// `None` until something is drawn with rays of its own.
+    histories: Option<Histories>,
     /// How many materials and textures the shaders can see.
     known: [usize; 2],
     /// Group 2 of the shaders that trace rays.
@@ -81,6 +87,7 @@ impl Rays {
             materials: None,
             lamps: Lamps::new(&gpu.device, 16),
             probes: None,
+            histories: None,
             known: [0; 2],
             bind_group: None,
             excess_reported: false,
@@ -150,6 +157,9 @@ impl Rays {
             _ => Probes::new(gpu, &pipelines.probes, grid, frame),
         };
         self.probes.insert(probes).prepare(frame);
+        if self.histories.as_ref().map(Histories::size) != Some(frame.size) {
+            self.histories = Some(Histories::new(gpu, frame.size));
+        }
         Ok(())
     }
 
@@ -203,6 +213,23 @@ impl Rays {
     /// Group 0 of the scene shaders, with the light that the rays found.
     pub fn scene(&self) -> Option<&wgpu::BindGroup> {
         self.probes.as_ref().map(Probes::scene)
+    }
+
+    /// A picture was drawn.
+    pub fn advance(&mut self) {
+        if let Some(histories) = &mut self.histories {
+            histories.advance();
+        }
+    }
+
+    /// What adds the passes that trace rays from the picture.
+    pub fn tracer<'f>(&'f self, pipelines: &'f RayPipelines, seen: Seen<'f>) -> Option<Tracer<'f>> {
+        Some(Tracer {
+            seen,
+            world: self.bind_group.as_ref()?,
+            pipelines,
+            histories: self.histories.as_ref()?,
+        })
     }
 
     /// Adds what the rays need before the first is traced, and then finds the

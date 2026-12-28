@@ -4,7 +4,7 @@
 //! `cargo run --release -p demo-workshop --example film -- demos/workshop/scripts/tour.ron 200 20 1280x720 out/film`
 //!
 //! saves the 20 frames after step 200. `still.png` is a capture of the last,
-//! which it should look like.
+//! which it should look like. A last argument is the lighting, `baked` or `traced`.
 
 use std::error::Error;
 use std::path::Path;
@@ -19,8 +19,8 @@ const WARMUP: usize = 30;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
-    let [script, skip, frames, size, folder] = arguments.as_slice() else {
-        return Err("usage: film SCRIPT.ron SKIP FRAMES WIDTHxHEIGHT FOLDER".into());
+    let [script, skip, frames, size, folder, lighting @ ..] = arguments.as_slice() else {
+        return Err("usage: film SCRIPT.ron SKIP FRAMES WIDTHxHEIGHT FOLDER [LIGHTING]".into());
     };
     let (skip, frames): (usize, usize) = (skip.parse()?, frames.parse()?);
     let (width, height) = size
@@ -34,6 +34,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let gpu = Gpu::headless()?;
     let target = OffscreenTarget::new(&gpu, width.parse()?, height.parse()?)?;
     let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+    if let Some(lighting) = lighting.first() {
+        renderer.set_lighting(lighting.parse()?);
+    }
     game.load(&gpu, &mut renderer)?;
 
     for (step, input) in script.inputs().take(skip + frames).enumerate() {

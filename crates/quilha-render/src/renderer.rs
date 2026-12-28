@@ -26,6 +26,7 @@ use crate::pipelines::{
 };
 use crate::profiler::Profiler;
 use crate::rays::pipelines::{RayPipelines, SUM_FORMAT};
+use crate::rays::pixels::Seen;
 use crate::rays::reference::{self, PathPipelines, Paths, Reference};
 use crate::rays::{Frame, Rays, World};
 use crate::reflections;
@@ -475,13 +476,25 @@ impl Renderer {
     }
 
     /// Sends the scene to where rays look for it. Returns whether it worked.
-    fn prepare_rays(&mut self, gpu: &Gpu, scene: &Scene, purpose: Purpose) -> bool {
-        let sent = self.send_rays(gpu, scene, purpose);
+    fn prepare_rays(
+        &mut self,
+        gpu: &Gpu,
+        scene: &Scene,
+        size: (u32, u32),
+        purpose: Purpose,
+    ) -> bool {
+        let sent = self.send_rays(gpu, scene, size, purpose);
         sent.inspect_err(|error| self.report_no_rays(error)).is_ok()
     }
 
     /// Like [`Renderer::prepare_rays`], but the error tells what is wrong.
-    fn send_rays(&mut self, gpu: &Gpu, scene: &Scene, purpose: Purpose) -> Result<(), String> {
+    fn send_rays(
+        &mut self,
+        gpu: &Gpu,
+        scene: &Scene,
+        size: (u32, u32),
+        purpose: Purpose,
+    ) -> Result<(), String> {
         let pipelines = match self.ray_pipelines.take() {
             Some(pipelines) => pipelines,
             None => self
@@ -516,6 +529,7 @@ impl Renderer {
         };
         let frame = Frame {
             scene: &self.instances.bind_group,
+            size,
             bind_scene: &bind_scene,
             is_still: purpose != Purpose::Frame,
             is_first: self.temporal.is_first(),
@@ -533,7 +547,7 @@ impl Renderer {
         samples: u32,
     ) -> Result<(), RenderError> {
         let purpose = Purpose::Reference(samples);
-        self.send_rays(gpu, scene, purpose)
+        self.send_rays(gpu, scene, size, purpose)
             .map_err(RenderError::NoRayTracing)?;
         if self.path_pipelines.is_none()
             && let Some(rays) = &self.ray_pipelines
@@ -740,7 +754,7 @@ impl Renderer {
                         self.prepare_reference(gpu, scene, size, samples)?;
                         true
                     }
-                    _ => traces && self.prepare_rays(gpu, scene, purpose),
+                    _ => traces && self.prepare_rays(gpu, scene, size, purpose),
                 };
                 Some((globals, viewpoint))
             }
@@ -749,12 +763,15 @@ impl Renderer {
             self.rays = None;
         }
         let pictures = pictures_of(view, purpose, size);
-        for &(step, order) in &pictures {
+        for (index, &(step, order)) in pictures.iter().enumerate() {
             if let Some((globals, viewpoint)) = &prepared {
-                let mut globals = globals.at(&self.temporal.moment(step, viewpoint));
-                if let Some(paths) = order.paths {
-                    globals = globals.with(paths);
-                }
+                let moment = self.temporal.moment(step, viewpoint);
+                let globals = globals.at(&moment);
+                let globals = match order.paths {
+                    Some(paths) => globals.with(paths),
+                    None if moment.is_still => globals.after(index as u32),
+                    None => globals.after(moment.count),
+                };
                 // Reaches the GPU along with the next submission.
                 gpu.queue
                     .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
@@ -783,6 +800,9 @@ impl Renderer {
                 && order.paths.is_none_or(|paths| paths.is_last)
             {
                 self.temporal.advance(step, viewpoint);
+                if let Some(rays) = &mut self.rays {
+                    rays.advance();
+                }
             }
         }
         Ok(())
@@ -981,7 +1001,24 @@ impl Renderer {
             .ambient_occlusion
             .then(|| occlusion::passes(graph, screen, pipelines, size, [depth, normals]));
         reads.extend(occlusion);
+        let tracer = traced.and_then(|(rays, pipelines)| {
+            let seen = Seen {
+                gpu: screen.gpu,
+                sampler: screen.sampler,
+                scene: lit,
+                size,
+                depth,
+                normals,
+                motion,
+            };
+            rays.tracer(pipelines, seen)
+        });
         let reflections = effects.reflections.then(|| {
+            if let Some(tracer) = tracer {
+                return tracer.mirror(graph, |graph, noisy| {
+                    reflections::blur(graph, screen, pipelines, size, [depth, normals, noisy])
+                });
+            }
             let pyramid = self.temporal.whole_pyramid();
             let inputs = reflections::Inputs {
                 depth,
@@ -1724,6 +1761,8 @@ mod tests {
                     include_str!("shaders/indirect_traced.wgsl"),
                 ),
                 ("ray_probes.wgsl", include_str!("shaders/ray_probes.wgsl")),
+                ("ray_pixels.wgsl", include_str!("shaders/ray_pixels.wgsl")),
+                ("ray_mirror.wgsl", include_str!("shaders/ray_mirror.wgsl")),
                 ("paths.wgsl", include_str!("shaders/paths.wgsl")),
                 ("path_scene.wgsl", include_str!("shaders/path_scene.wgsl")),
                 ("path_sum.wgsl", include_str!("shaders/path_sum.wgsl")),

@@ -5,7 +5,7 @@
 //! `cargo run --release -p demo-model --example flythrough -- scene.ron 60 1280x720 out/fly`
 //!
 //! `still.png` is a capture from where the camera ends, which the last frame
-//! should look like.
+//! should look like. A last argument is the lighting, `baked` or `traced`.
 
 use std::error::Error;
 use std::path::Path;
@@ -22,8 +22,8 @@ const TURN: f32 = 0.06;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
-    let [scene, frames, size, folder] = arguments.as_slice() else {
-        return Err("usage: flythrough SCENE.ron FRAMES WIDTHxHEIGHT FOLDER".into());
+    let [scene, frames, size, folder, lighting @ ..] = arguments.as_slice() else {
+        return Err("usage: flythrough SCENE.ron FRAMES WIDTHxHEIGHT FOLDER [LIGHTING]".into());
     };
     let frames: u32 = frames.parse()?;
     let (width, height) = size
@@ -36,6 +36,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let gpu = Gpu::headless()?;
     let target = OffscreenTarget::new(&gpu, width.parse()?, height.parse()?)?;
     let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+    if let Some(lighting) = lighting.first() {
+        renderer.set_lighting(lighting.parse()?);
+    }
     app.load(&gpu, &mut renderer)?;
 
     for frame in 0..frames {

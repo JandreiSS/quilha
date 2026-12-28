@@ -280,3 +280,64 @@ fn a_still_picture_only_depends_on_the_scene() {
     let still = brightness(&picture);
     assert!((window - still).abs() < 1.0, "{window} {still}");
 }
+
+/// The picture does not have it, so the baked light cannot show it.
+#[test]
+fn a_mirror_shows_what_is_behind_the_camera() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let object = |shape, transform, material| Object {
+        shape,
+        transform,
+        material,
+        key: 0,
+    };
+    let mirror = Material {
+        color: Vec3::ONE,
+        metallic: 1.0,
+        roughness: 0.05,
+        ..Default::default()
+    };
+    let glow = Material {
+        color: Vec3::ZERO,
+        emissive: Vec3::new(1.0, 0.05, 0.05),
+        ..Default::default()
+    };
+    let wall = Mat4::from_translation(Vec3::Z * -3.0);
+    let behind = Mat4::from_translation(Vec3::new(1.5, 0.0, 3.0));
+    let scene = Scene {
+        camera: Camera {
+            position: Vec3::ZERO,
+            ..Default::default()
+        },
+        sky: Sky {
+            zenith: Vec3::splat(0.2),
+            horizon: Vec3::splat(0.2),
+            ground: Vec3::splat(0.2),
+        },
+        objects: vec![
+            object(
+                Shape::Cube,
+                wall * Mat4::from_scale(Vec3::new(20.0, 20.0, 1.0)),
+                mirror,
+            ),
+            object(Shape::Cube, behind, glow),
+        ],
+        ..Default::default()
+    };
+    // As far behind the mirror as it is in front of it.
+    let is_red = |picture: &RgbaImage, x: f32| {
+        let away = 2.5 + 2.5 + 2.5;
+        let half = scene.camera.fov_y * 0.5;
+        let place = 0.5 + 0.5 * x / (away * half.tan());
+        let [red, green, ..] = picture.get_pixel((place * SIZE as f32) as u32, SIZE / 2).0;
+        red > 2 * green
+    };
+    let still = studio.still(&scene);
+    assert!(is_red(&still, 1.5));
+    assert!(!is_red(&still, -1.5));
+    assert!(is_red(&studio.wait(8, &scene), 1.5));
+    studio.renderer.set_lighting(Lighting::Baked);
+    assert!(!is_red(&studio.still(&scene), 1.5));
+}

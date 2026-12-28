@@ -7,6 +7,7 @@ use super::RayDraw;
 use super::geometry::BendTask;
 use super::lamps::Header;
 use super::materials::{RayMaterial, most_textures};
+use super::pixels::PixelPipelines;
 use crate::baked::{DISTANCE_FORMAT, IRRADIANCE_FORMAT};
 use crate::mesh::{Influence, Vertex};
 use crate::pipelines::{HDR_FORMAT, Layouts, TracedMeshes, filling_pipeline};
@@ -23,6 +24,7 @@ pub(crate) struct RayPipelines {
     pub most_textures: u32,
     pub bend: wgpu::ComputePipeline,
     pub probes: ProbePipelines,
+    pub pixels: PixelPipelines,
     /// The meshes of the picture, lit by what the rays find.
     pub meshes: TracedMeshes,
 }
@@ -67,6 +69,7 @@ impl RayPipelines {
         let world = world(device, most_textures);
         Self {
             probes: ProbePipelines::new(device, layouts, &world, sources),
+            pixels: PixelPipelines::new(device, layouts, &world, sources),
             meshes: TracedMeshes::new(
                 device,
                 &layouts.scene_pipeline,
@@ -112,7 +115,7 @@ impl ProbePipelines {
                 bind_group_layouts: groups,
                 ..Default::default()
             });
-            filling_pipeline(device, &layout, &shader, ("vs_round", entry), format)
+            filling_pipeline(device, &layout, &shader, ("vs_round", entry), &[format])
         };
         let scene = Some(&layouts.scene);
         let of_found = [scene, Some(&found)];

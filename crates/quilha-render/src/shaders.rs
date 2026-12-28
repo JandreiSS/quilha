@@ -41,6 +41,8 @@ pub(crate) struct ShaderSources {
     indirect_baked: Cow<'static, str>,
     indirect_traced: Cow<'static, str>,
     ray_probes: Cow<'static, str>,
+    ray_pixels: Cow<'static, str>,
+    ray_mirror: Cow<'static, str>,
     path_sum: Cow<'static, str>,
     path_scene: Cow<'static, str>,
     paths: Cow<'static, str>,
@@ -78,6 +80,8 @@ impl ShaderSources {
         indirect_baked: Cow::Borrowed(include_str!("shaders/indirect_baked.wgsl")),
         indirect_traced: Cow::Borrowed(include_str!("shaders/indirect_traced.wgsl")),
         ray_probes: Cow::Borrowed(include_str!("shaders/ray_probes.wgsl")),
+        ray_pixels: Cow::Borrowed(include_str!("shaders/ray_pixels.wgsl")),
+        ray_mirror: Cow::Borrowed(include_str!("shaders/ray_mirror.wgsl")),
         path_sum: Cow::Borrowed(include_str!("shaders/path_sum.wgsl")),
         path_scene: Cow::Borrowed(include_str!("shaders/path_scene.wgsl")),
         paths: Cow::Borrowed(include_str!("shaders/paths.wgsl")),
@@ -123,6 +127,8 @@ impl ShaderSources {
             indirect_baked: file("indirect_baked.wgsl")?,
             indirect_traced: file("indirect_traced.wgsl")?,
             ray_probes: file("ray_probes.wgsl")?,
+            ray_pixels: file("ray_pixels.wgsl")?,
+            ray_mirror: file("ray_mirror.wgsl")?,
             path_sum: file("path_sum.wgsl")?,
             path_scene: file("path_scene.wgsl")?,
             paths: file("paths.wgsl")?,
@@ -335,6 +341,23 @@ impl ShaderSources {
         module
     }
 
+    /// Rays that leave the surfaces of the picture.
+    fn ray_pixels(&self) -> ShaderModule<'_> {
+        let mut module = self.rays();
+        module.files.push(("screen.wgsl", &self.screen));
+        module.files.push(("view.wgsl", &self.view));
+        module.files.push(("ray_pixels.wgsl", &self.ray_pixels));
+        module
+    }
+
+    /// What surfaces reflect.
+    pub fn ray_mirror(&self) -> ShaderModule<'_> {
+        let mut module = self.ray_pixels();
+        module.label = "ray mirror";
+        module.files.push(("ray_mirror.wgsl", &self.ray_mirror));
+        module
+    }
+
     /// Meshes lit by whole paths of light.
     pub fn path_scene(&self) -> ShaderModule<'_> {
         let mut module = self.rays();
@@ -383,6 +406,7 @@ impl ShaderSources {
             self.bend(),
             self.traced_scene(),
             self.ray_probes(),
+            self.ray_mirror(),
             self.path_scene(),
             self.path_sum(),
         ]
@@ -498,6 +522,6 @@ mod tests {
             assert!(guide.contains(&format!("{name} at line ")), "{name}");
             files += 1;
         }
-        assert!(files > 31, "{files}");
+        assert!(files > 33, "{files}");
     }
 }

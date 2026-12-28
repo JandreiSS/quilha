@@ -741,14 +741,14 @@ struct PipelineSpec<'a> {
     blend: Option<wgpu::BlendState>,
 }
 
-/// For a pass that fills a texture of `format`, from the names of the functions of
-/// its shader.
+/// For a pass that fills textures of these `formats`, from the names of the
+/// functions of its shader.
 pub(crate) fn filling_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     entries: (&str, &str),
-    format: wgpu::TextureFormat,
+    formats: &[wgpu::TextureFormat],
 ) -> wgpu::RenderPipeline {
     PipelineSpec {
         label: entries.1,
@@ -759,7 +759,7 @@ pub(crate) fn filling_pipeline(
         primitive: Default::default(),
         depth: None,
         samples: 1,
-        formats: &[format],
+        formats,
         blend: None,
     }
     .build(device)

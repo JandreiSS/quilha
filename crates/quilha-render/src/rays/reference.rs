@@ -66,7 +66,7 @@ impl PathPipelines {
         let of_scene = layout([&layouts.scene, &layouts.material, world]);
         let of_sum = layout([&layouts.scene, &inputs, world]);
         let fill =
-            |entry, format| filling_pipeline(device, &of_sum, &sum, ("vs_main", entry), format);
+            |entry, format| filling_pipeline(device, &of_sum, &sum, ("vs_main", entry), &[format]);
         Self {
             meshes: TracedMeshes::new(device, &of_scene, &scene, "fs_paths", SUM_FORMAT),
             sky: TracedMeshes::sky(device, &of_scene, &scene, SUM_FORMAT),
