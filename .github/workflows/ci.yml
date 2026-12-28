@@ -25,3 +25,20 @@ jobs:
       # Hosted machines have no real GPU, and reference images depend on the
       # vendor, so image tests run on developer machines (QUILHA_REQUIRE_GPU=1).
       - run: cargo test --workspace --locked --lib --bins
+
+  # The folder a player receives, on both systems. No GPU here, so the game is
+  # not run: that is done on developer machines.
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      # `quilha package` compiles the player without the network.
+      - run: cargo fetch --locked
+      - run: cargo run --locked -- package demos/workshop/scenes/workshop.ron --name Oficina --out out/oficina --skip-run
