@@ -313,7 +313,8 @@ impl Thumbnails {
             .filter(|(_, known)| known.texture.is_some())
             .map(|(path, known)| (known.seen, path.clone()))
             .collect();
-        hidden.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // By name among those of the same time, for it to be always the same ones.
+        hidden.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         for (_, path) in hidden.into_iter().take(held - MOST_HELD) {
             self.known.remove(&path);
         }
