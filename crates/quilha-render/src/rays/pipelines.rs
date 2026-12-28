@@ -42,6 +42,8 @@ pub(crate) struct ProbePipelines {
 
 /// What the rays find.
 pub(crate) const FOUND_FORMAT: wgpu::TextureFormat = HDR_FORMAT;
+/// Averages of any number of pictures.
+pub(crate) const SUM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// Each set of rays, for both atlases.
 pub(crate) const SET_FORMAT: wgpu::TextureFormat = HDR_FORMAT;
 
@@ -65,7 +67,13 @@ impl RayPipelines {
         let world = world(device, most_textures);
         Self {
             probes: ProbePipelines::new(device, layouts, &world, sources),
-            meshes: TracedMeshes::new(device, layouts, sources),
+            meshes: TracedMeshes::new(
+                device,
+                &layouts.scene_pipeline,
+                &sources.traced_scene().compile(device),
+                "fs_main",
+                HDR_FORMAT,
+            ),
             world,
             most_textures,
             bend_inputs,

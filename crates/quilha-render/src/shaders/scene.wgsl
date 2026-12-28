@@ -47,16 +47,9 @@ fn vs_main(
     return out;
 }
 
-// Coverage of anti-aliased lines at every multiple of `spacing`.
-fn grid_lines(point: vec2f, spacing: f32, width: f32) -> f32 {
+fn seen_grid_lines(point: vec2f, spacing: f32, width: f32) -> f32 {
     let position = point / spacing;
-    let pixel = fwidth(position);
-    let distance = abs(fract(position - 0.5) - 0.5);
-    let half_width = max(vec2f(width / spacing) * 0.5, pixel * 0.5);
-    let line = 1.0 - smoothstep(half_width, half_width + pixel, distance);
-    // Fades out where lines get closer than a few pixels, avoiding moire.
-    let visible = line * (1.0 - smoothstep(vec2f(0.1), vec2f(0.4), pixel));
-    return max(visible.x, visible.y);
+    return grid_lines(position, fwidth(position), width / spacing);
 }
 
 // Turns `normal`, which points out of the front of the mesh, by the normal
@@ -151,7 +144,7 @@ fn painted(in: Varyings, front: bool) -> Paint {
 
     let metallic = instance.options.y * material.metallic * surface.b;
     var color = instance.color.rgb * base_color.rgb;
-    let grid = max(grid_lines(in.world.xz, 1.0, 0.015) * 0.35, grid_lines(in.world.xz, 5.0, 0.04) * 0.7);
+    let grid = max(seen_grid_lines(in.world.xz, 1.0, 0.015) * 0.35, seen_grid_lines(in.world.xz, 5.0, 0.04) * 0.7);
     color = mix(color, color * 0.25, grid * instance.options.x);
     return Paint(color, roughness, emissive, metallic, normal);
 }

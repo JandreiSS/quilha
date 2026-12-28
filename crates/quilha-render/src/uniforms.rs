@@ -6,6 +6,7 @@ use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 
 use crate::clusters::{Clusters, GRID};
 use crate::environment::irradiance;
+use crate::rays::reference::Paths;
 use crate::shadows::{CASCADES, LOCAL_MAPS, ShadowView};
 use crate::temporal::{Moment, Viewpoint};
 use crate::{Fog, Light, LightKind, Object, Projection, Scene};
@@ -73,6 +74,7 @@ pub(crate) struct Globals {
     depth_range: Vec4,
     fog: Vec4,
     fog_shape: Vec4,
+    paths: Vec4,
 }
 
 impl Globals {
@@ -142,6 +144,7 @@ impl Globals {
             fog: fog.color.max(Vec3::ZERO).extend(fog.density.max(0.0)),
             // At 1, all the light would be in a single direction.
             fog_shape: Vec4::X * fog.anisotropy.clamp(-0.95, 0.95),
+            paths: Vec4::ZERO,
         }
     }
 
@@ -163,6 +166,20 @@ impl Globals {
                 self.temporal.w,
             ),
             ..*self
+        }
+    }
+
+    /// The same, for a picture made of paths.
+    pub fn with(self, paths: Paths) -> Self {
+        let Paths {
+            before,
+            count,
+            joined,
+            ..
+        } = paths;
+        Self {
+            paths: Vec4::new(before as f32, count as f32, joined as f32, 0.0),
+            ..self
         }
     }
 }

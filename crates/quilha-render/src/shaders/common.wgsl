@@ -51,6 +51,9 @@ struct Globals {
     fog: vec4f,
     // x: how much of what it sends on goes forward, from -1 to 1
     fog_shape: vec4f,
+    // For `paths.wgsl`. x: how many each pixel followed before, y: how many to
+    // follow now, z: as x, but only of those in the average so far
+    paths: vec4f,
 }
 
 struct Instance {

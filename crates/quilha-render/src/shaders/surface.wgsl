@@ -63,3 +63,14 @@ fn response(paint: Paint, n_v: f32) -> Response {
     let diffuse = paint.color * (1.0 - paint.metallic) * max(1.0 - specular, vec3f(0.0));
     return Response(f0, f90, bounces, specular, diffuse);
 }
+
+// Coverage of anti-aliased lines at every whole number. `pixel` is how much a
+// pixel covers.
+fn grid_lines(position: vec2f, pixel: vec2f, width: f32) -> f32 {
+    let distance = abs(fract(position - 0.5) - 0.5);
+    let half_width = max(vec2f(width) * 0.5, pixel * 0.5);
+    let line = 1.0 - smoothstep(half_width, half_width + pixel, distance);
+    // Fades out where lines get closer than a few pixels, avoiding moire.
+    let visible = line * (1.0 - smoothstep(vec2f(0.1), vec2f(0.4), pixel));
+    return max(visible.x, visible.y);
+}

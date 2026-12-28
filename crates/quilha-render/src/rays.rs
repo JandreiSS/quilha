@@ -6,6 +6,7 @@ mod lamps;
 pub(crate) mod materials;
 pub(crate) mod pipelines;
 mod probes;
+pub(crate) mod reference;
 
 use bytemuck::{Pod, Zeroable};
 
@@ -193,8 +194,8 @@ impl Rays {
         })
     }
 
-    /// `None` before the first [`Rays::prepare`].
-    #[cfg(test)]
+    /// Group 2 of the shaders that trace rays. `None` before the first
+    /// [`Rays::prepare`].
     pub fn bind_group(&self) -> Option<&wgpu::BindGroup> {
         self.bind_group.as_ref()
     }

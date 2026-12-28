@@ -144,10 +144,6 @@ pub fn profile_with(
     let (total, passes) = summarize(&measured);
     let info = gpu.info();
     let asked = renderer.lighting();
-    let used = match gpu.no_ray_tracing() {
-        None => asked,
-        Some(_) => Lighting::Baked,
-    };
     Ok(Profile {
         device: Device {
             name: info.name,
@@ -158,7 +154,7 @@ pub fn profile_with(
         frames: options.frames,
         warmup: options.warmup,
         asked_lighting: asked,
-        lighting: used,
+        lighting: renderer.lighting_in_use(&gpu),
         total,
         update: spread(updates),
         passes,

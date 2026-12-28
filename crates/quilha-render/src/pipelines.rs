@@ -33,7 +33,7 @@ pub(crate) struct Layouts {
     /// What earlier passes found about the light of each pixel.
     pub found: wgpu::BindGroupLayout,
     empty_pipeline: wgpu::PipelineLayout,
-    scene_pipeline: wgpu::PipelineLayout,
+    pub scene_pipeline: wgpu::PipelineLayout,
     prepass_pipeline: wgpu::PipelineLayout,
     /// See [`crate::screen::Screen::pass`].
     occlusion_pipeline: wgpu::PipelineLayout,
@@ -669,25 +669,53 @@ impl BakePipelines {
     }
 }
 
-/// Lit meshes for [`Lighting::Traced`](crate::Lighting::Traced), indexed by
-/// [`Faces`].
+/// Meshes lit with rays, indexed by [`Faces`]. Like the ones of [`Pipelines`], they
+/// go after the prepass.
 pub(crate) struct TracedMeshes([wgpu::RenderPipeline; 4]);
 
 impl TracedMeshes {
-    pub fn new(device: &wgpu::Device, layouts: &Layouts, sources: &ShaderSources) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        shader: &wgpu::ShaderModule,
+        entry: &str,
+        format: wgpu::TextureFormat,
+    ) -> Self {
         let spec = PipelineSpec {
             label: "traced meshes",
-            layout: &layouts.scene_pipeline,
-            shader: &sources.traced_scene().compile(device),
-            entries: ("vs_main", Some("fs_main")),
+            layout,
+            shader,
+            entries: ("vs_main", Some(entry)),
             buffers: &[Some(VERTEX_LAYOUT)],
             primitive: Default::default(),
             depth: Some(DepthUse::EQUAL),
             samples: 1,
-            formats: &[HDR_FORMAT],
+            formats: &[format],
             blend: None,
         };
         Self(spec.build_for_faces(device))
+    }
+
+    /// The sky behind them.
+    pub fn sky(
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        shader: &wgpu::ShaderModule,
+        format: wgpu::TextureFormat,
+    ) -> wgpu::RenderPipeline {
+        PipelineSpec {
+            label: "sky among paths",
+            layout,
+            shader,
+            entries: ("vs_sky", Some("fs_sky")),
+            buffers: &[],
+            primitive: Default::default(),
+            depth: Some(DepthUse::EQUAL),
+            samples: 1,
+            formats: &[format],
+            blend: None,
+        }
+        .build(device)
     }
 
     pub fn get(&self, faces: Faces) -> &wgpu::RenderPipeline {

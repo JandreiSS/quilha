@@ -41,6 +41,9 @@ pub(crate) struct ShaderSources {
     indirect_baked: Cow<'static, str>,
     indirect_traced: Cow<'static, str>,
     ray_probes: Cow<'static, str>,
+    path_sum: Cow<'static, str>,
+    path_scene: Cow<'static, str>,
+    paths: Cow<'static, str>,
 }
 
 impl ShaderSources {
@@ -75,6 +78,9 @@ impl ShaderSources {
         indirect_baked: Cow::Borrowed(include_str!("shaders/indirect_baked.wgsl")),
         indirect_traced: Cow::Borrowed(include_str!("shaders/indirect_traced.wgsl")),
         ray_probes: Cow::Borrowed(include_str!("shaders/ray_probes.wgsl")),
+        path_sum: Cow::Borrowed(include_str!("shaders/path_sum.wgsl")),
+        path_scene: Cow::Borrowed(include_str!("shaders/path_scene.wgsl")),
+        paths: Cow::Borrowed(include_str!("shaders/paths.wgsl")),
     };
 
     fn read(folder: &Path) -> Result<Self, String> {
@@ -117,6 +123,9 @@ impl ShaderSources {
             indirect_baked: file("indirect_baked.wgsl")?,
             indirect_traced: file("indirect_traced.wgsl")?,
             ray_probes: file("ray_probes.wgsl")?,
+            path_sum: file("path_sum.wgsl")?,
+            path_scene: file("path_scene.wgsl")?,
+            paths: file("paths.wgsl")?,
         })
     }
 
@@ -326,6 +335,34 @@ impl ShaderSources {
         module
     }
 
+    /// Meshes lit by whole paths of light.
+    pub fn path_scene(&self) -> ShaderModule<'_> {
+        let mut module = self.rays();
+        module.label = "path scene";
+        for file in self.traced_scene().files {
+            if !module.files.contains(&file) {
+                module.files.push(file);
+            }
+        }
+        module.files.push(("paths.wgsl", &self.paths));
+        module.files.push(("path_scene.wgsl", &self.path_scene));
+        module
+    }
+
+    /// The average of many pictures of [`ShaderSources::path_scene`].
+    pub fn path_sum(&self) -> ShaderModule<'_> {
+        let mut module = self.rays();
+        module.label = "path sum";
+        for file in self.fog().files {
+            if !module.files.contains(&file) {
+                module.files.push(file);
+            }
+        }
+        module.files.push(("paths.wgsl", &self.paths));
+        module.files.push(("path_sum.wgsl", &self.path_sum));
+        module
+    }
+
     /// Helps to find the line of an error, which counts from the start of the
     /// joined text.
     pub fn line_guide(&self) -> String {
@@ -346,6 +383,8 @@ impl ShaderSources {
             self.bend(),
             self.traced_scene(),
             self.ray_probes(),
+            self.path_scene(),
+            self.path_sum(),
         ]
         .map(|module| module.line_guide())
         .join("\n")
@@ -459,6 +498,6 @@ mod tests {
             assert!(guide.contains(&format!("{name} at line ")), "{name}");
             files += 1;
         }
-        assert!(files > 28, "{files}");
+        assert!(files > 31, "{files}");
     }
 }

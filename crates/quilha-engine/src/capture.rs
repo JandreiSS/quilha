@@ -199,15 +199,12 @@ mod tests {
             }
             Err(error) => panic!("{error}"),
         }
-        // Without rays, a reference would be a lie. With them, the renderer may
-        // not draw one yet, which is the same error.
-        if let Err(error) = take(CaptureLight::Reference { samples: 1 }) {
-            assert!(
-                matches!(error, EngineError::Render(RenderError::NoRayTracing(_))),
-                "{error}"
-            );
-        } else {
-            assert!(Gpu::headless().unwrap().no_ray_tracing().is_none());
+        // Without rays, a reference would be a lie.
+        let can_trace = Gpu::headless().unwrap().no_ray_tracing().is_none();
+        match take(CaptureLight::Reference { samples: 1 }) {
+            Ok(_) => assert!(can_trace),
+            Err(EngineError::Render(RenderError::NoRayTracing(_))) => assert!(!can_trace),
+            Err(error) => panic!("{error}"),
         }
     }
 

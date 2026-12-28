@@ -138,6 +138,8 @@ struct Place {
     uv: vec2f,
     // Part of a side of a texture that the ray covers.
     covered: f32,
+    // Meters across the ray.
+    width: f32,
 }
 
 fn place_at(hit: Hit, direction: vec3f, cone: f32) -> Place {
@@ -156,6 +158,7 @@ fn place_at(hit: Hit, direction: vec3f, cone: f32) -> Place {
         is_front,
         corners.uv,
         covered_part(corners, face, direction, cone * hit.distance),
+        cone * hit.distance,
     );
 }
 
@@ -209,8 +212,8 @@ fn is_blocked(origin: vec3f, direction: vec3f, reach: f32) -> bool {
     return rayQueryGetCommittedIntersection(&query).kind != RAY_QUERY_INTERSECTION_NONE;
 }
 
-// What the thing at a place is made of. Grids and bumps are left out: they are
-// smaller than what rays look for.
+// What the thing at a place is made of, without its grid and bumps, which are
+// smaller than what most rays look for.
 fn paint_at(hit: Hit, place: Place) -> Paint {
     let instance = &instances[hit.draw];
     let material = &ray_materials[ray_draws[hit.draw].material];
@@ -225,6 +228,62 @@ fn paint_at(hit: Hit, place: Place) -> Paint {
         (*instance).options.y * (*material).metallic * surface.b,
         place.normal,
     );
+}
+
+// `paint_at` with everything that a camera would see.
+fn detailed_paint_at(hit: Hit, place: Place) -> Paint {
+    var paint = paint_at(hit, place);
+    let own = ray_draws[hit.draw];
+    let instance = &instances[hit.draw];
+    let material = &ray_materials[own.material];
+
+    let strength = (*instance).options.x;
+    if strength > 0.0 {
+        let point = place.position.xz;
+        // Lines need some width to be smooth.
+        let seen = vec2f(max(place.width, 1e-3));
+        let grid = max(
+            grid_lines(point, seen, 0.015) * 0.35,
+            grid_lines(point / 5.0, seen / 5.0, 0.04 / 5.0) * 0.7,
+        );
+        paint.color = mix(paint.color, paint.color * 0.25, grid * strength);
+    }
+
+    let bumps = (*material).textures.z;
+    if bumps == NO_TEXTURE {
+        return paint;
+    }
+    let texel = read_ray_texture(bumps, place.uv, place.covered).xyz;
+    // As `bend_normal` of `scene.wgsl`, with sides of the triangle instead of
+    // pixels.
+    let first = own.first_index + hit.triangle * 3u;
+    let a = ray_vertices[own.first_vertex + ray_indices[first]];
+    let b = ray_vertices[own.first_vertex + ray_indices[first + 1u]];
+    let c = ray_vertices[own.first_vertex + ray_indices[first + 2u]];
+    let position = vec3f(a.position[0], a.position[1], a.position[2]);
+    let to_b = vec3f(b.position[0], b.position[1], b.position[2]) - position;
+    let to_c = vec3f(c.position[0], c.position[1], c.position[2]) - position;
+    let x = ((*instance).model * vec4f(to_b, 0.0)).xyz;
+    let y = ((*instance).model * vec4f(to_c, 0.0)).xyz;
+    let uv_b = vec2f(b.uv[0] - a.uv[0], b.uv[1] - a.uv[1]);
+    let uv_c = vec2f(c.uv[0] - a.uv[0], c.uv[1] - a.uv[1]);
+    let side = select(-1.0, 1.0, place.is_front);
+    let normal = place.normal * side;
+    let across_x = cross(y, normal);
+    let across_y = cross(normal, x);
+    let area = dot(x, across_x);
+    let tangent = across_x * uv_b.x + across_y * uv_c.x;
+    let bitangent = -(across_x * uv_b.y + across_y * uv_c.y);
+    let longest = max(dot(tangent, tangent), dot(bitangent, bitangent));
+    if area == 0.0 || longest == 0.0 {
+        return paint;
+    }
+    let bend = (texel * 2.0 - 1.0039216) * vec3f(vec2f((*material).normal_scale), 1.0);
+    let bent = (tangent * bend.x + bitangent * bend.y) * (sign(area) * inverseSqrt(longest)) + normal * bend.z;
+    if dot(bent, bent) >= 1e-4 {
+        paint.normal = normalize(bent) * side;
+    }
+    return paint;
 }
 
 // Lamps that get a ray of their own at each place. With more of them in reach,
@@ -308,4 +367,47 @@ fn direct_light(surface: Surface, position: vec3f, closest: f32, dice: f32) -> v
         }
     }
     return light;
+}
+
+// Part of the light from a distance that the haze takes the place of.
+fn haze_part(distance: f32) -> f32 {
+    return 1.0 - exp(-pow(distance / globals.horizon.a, 2.0));
+}
+
+// Axes across a direction, and the direction. From Duff et al. 2017.
+fn axes_of(normal: vec3f) -> mat3x3f {
+    let side = select(-1.0, 1.0, normal.z >= 0.0);
+    let a = -1.0 / (side + normal.z);
+    let b = normal.x * normal.y * a;
+    return mat3x3f(
+        vec3f(1.0 + side * normal.x * normal.x * a, side * b, -side * normal.x),
+        vec3f(b, side + normal.y * normal.y * a, -normal.y),
+        normal,
+    );
+}
+
+// Any direction as likely as any other, from two numbers from 0 to 1.
+fn any_direction(random: vec2f) -> vec3f {
+    let turn = 2.0 * PI * random.x;
+    let z = 1.0 - 2.0 * random.y;
+    let side = sqrt(max(1.0 - z * z, 0.0));
+    return vec3f(side * cos(turn), side * sin(turn), z);
+}
+
+// Around +Z, more often towards it, as light matters to a matte surface.
+fn matte_direction(random: vec2f) -> vec3f {
+    let turn = 2.0 * PI * random.x;
+    let side = sqrt(random.y);
+    return vec3f(side * cos(turn), side * sin(turn), sqrt(1.0 - random.y));
+}
+
+// One of the microfacets around +Z that `to_camera` sees, as often as it sees
+// them. From Dupuy and Benyoub 2023.
+fn seen_microfacet(to_camera: vec3f, alpha: f32, random: vec2f) -> vec3f {
+    let stretched = normalize(vec3f(to_camera.xy * alpha, to_camera.z));
+    let turn = 2.0 * PI * random.x;
+    let z = (1.0 - random.y) * (1.0 + stretched.z) - stretched.z;
+    let side = sqrt(max(1.0 - z * z, 0.0));
+    let half_vector = vec3f(side * cos(turn), side * sin(turn), z) + stretched;
+    return normalize(vec3f(half_vector.xy * alpha, max(half_vector.z, 1e-6)));
 }

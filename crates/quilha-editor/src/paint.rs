@@ -343,7 +343,12 @@ impl Workbench {
             return Ok(());
         };
         let lighting = self.editor.options.lighting;
-        let traced = lighting == Lighting::Traced && self.editor.no_ray_tracing().is_none();
+        // Each scene has a new renderer, so it is told every time.
+        self.renderer
+            .set_lighting(match self.editor.no_ray_tracing() {
+                None => lighting,
+                Some(_) => Lighting::Baked,
+            });
         let camera = &self.editor.view.camera;
         let [x, y, z] = camera.position.to_array();
         let drawn = Drawn {
@@ -355,15 +360,16 @@ impl Workbench {
         };
         if self.drawn.as_ref() != Some(&drawn) {
             self.drawn = Some(drawn);
-            self.left = if traced { SETTLE_TRACED } else { SETTLE };
+            self.left = match self.renderer.lighting_in_use(gpu) {
+                Lighting::Traced => SETTLE_TRACED,
+                Lighting::Baked => SETTLE,
+            };
         }
         if self.left == 0 {
             return Ok(());
         }
         let scene = self.editor.scene();
         let renderer = &mut self.renderer;
-        // Each scene has a new renderer, so it is told every time.
-        renderer.set_lighting(lighting);
         let result = canvas.target.draw_with(gpu, |target, size| {
             renderer.render(gpu, target, size, View::Scene(&scene))
         });

@@ -25,7 +25,8 @@ use crate::pipelines::{
     Pipelines, SAMPLES,
 };
 use crate::profiler::Profiler;
-use crate::rays::pipelines::RayPipelines;
+use crate::rays::pipelines::{RayPipelines, SUM_FORMAT};
+use crate::rays::reference::{self, PathPipelines, Paths, Reference};
 use crate::rays::{Frame, Rays, World};
 use crate::reflections;
 use crate::screen::Screen;
@@ -37,7 +38,7 @@ use crate::temporal::{STILL_SAMPLES, Step, Temporal, Viewpoint, WARM_UP};
 use crate::texture::{MipmapGenerator, Texture};
 use crate::uniforms::{Globals, GpuLight, Instance, is_mirrored};
 use crate::{
-    BakedLight, ColorSpace, FrameTimings, Gpu, Light, LightHandle, Lighting, MaterialData,
+    BakedLight, ColorSpace, Effects, FrameTimings, Gpu, Light, LightHandle, Lighting, MaterialData,
     MaterialHandle, MeshData, MeshHandle, MeshInstance, Pose, RenderError, Sampling, Scene, Shape,
     Sky, TextureData, TextureHandle, VertexJoints, View,
 };
@@ -115,6 +116,10 @@ pub struct Renderer {
     rays: Option<Rays>,
     /// Made the first time that the light is traced, and kept.
     ray_pipelines: Option<RayPipelines>,
+    /// The same, for references.
+    path_pipelines: Option<PathPipelines>,
+    /// Only while drawing one.
+    reference: Option<Reference>,
     /// The shaders that trace do not work in this GPU.
     rays_failed: bool,
     /// Whether the current frame traces rays.
@@ -127,6 +132,34 @@ pub struct Renderer {
 struct Order {
     is_first: bool,
     is_last: bool,
+    /// Only of a reference.
+    paths: Option<Paths>,
+}
+
+/// What to draw a picture for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// A window.
+    Frame,
+    /// [`Renderer::render_still`]
+    Still,
+    /// [`Renderer::render_reference`], with this many samples.
+    Reference(u32),
+}
+
+/// What the passes that light surfaces read and write.
+struct Surfaces<'f> {
+    size: (u32, u32),
+    effects: Effects,
+    /// Group 0 of the scene shaders.
+    lit: &'f wgpu::BindGroup,
+    depth: TextureId,
+    normals: TextureId,
+    motion: TextureId,
+    /// The last picture.
+    history: TextureId,
+    /// The picture to draw.
+    hdr: TextureId,
 }
 
 /// Uniforms read at an offset must start at a multiple of this.
@@ -146,6 +179,10 @@ pub(crate) struct Draw {
     /// frame and in the last.
     pub bent: Option<[usize; 3]>,
     in_view: bool,
+}
+
+fn is_in_view(draw: &Draw) -> bool {
+    draw.in_view
 }
 
 /// What to send about the things to draw, besides [`Renderer::draws`].
@@ -291,6 +328,8 @@ impl Renderer {
             no_rays_reported: false,
             rays: None,
             ray_pipelines: None,
+            path_pipelines: None,
+            reference: None,
             rays_failed: false,
             is_traced: false,
         };
@@ -413,6 +452,16 @@ impl Renderer {
         self.lighting
     }
 
+    /// What the next picture is drawn with: [`Lighting::Baked`] where `gpu` cannot
+    /// do what was asked for.
+    pub fn lighting_in_use(&self, gpu: &Gpu) -> Lighting {
+        if gpu.no_ray_tracing().is_some() || self.rays_failed {
+            Lighting::Baked
+        } else {
+            self.lighting
+        }
+    }
+
     /// Whether the next picture traces rays.
     fn traces(&mut self, gpu: &Gpu) -> bool {
         if self.lighting != Lighting::Traced || self.rays_failed {
@@ -426,20 +475,20 @@ impl Renderer {
     }
 
     /// Sends the scene to where rays look for it. Returns whether it worked.
-    fn prepare_rays(&mut self, gpu: &Gpu, scene: &Scene, is_still: bool) -> bool {
-        if self.ray_pipelines.is_none() {
-            match self.make_ray_pipelines(gpu) {
-                Ok(pipelines) => self.ray_pipelines = Some(pipelines),
-                Err(error) => {
-                    self.rays_failed = true;
-                    self.report_no_rays(&error);
-                    return false;
-                }
-            }
-        }
-        let Some(pipelines) = &self.ray_pipelines else {
-            return false;
+    fn prepare_rays(&mut self, gpu: &Gpu, scene: &Scene, purpose: Purpose) -> bool {
+        let sent = self.send_rays(gpu, scene, purpose);
+        sent.inspect_err(|error| self.report_no_rays(error)).is_ok()
+    }
+
+    /// Like [`Renderer::prepare_rays`], but the error tells what is wrong.
+    fn send_rays(&mut self, gpu: &Gpu, scene: &Scene, purpose: Purpose) -> Result<(), String> {
+        let pipelines = match self.ray_pipelines.take() {
+            Some(pipelines) => pipelines,
+            None => self
+                .make_ray_pipelines(gpu)
+                .inspect_err(|_| self.rays_failed = true)?,
         };
+        let pipelines = &*self.ray_pipelines.insert(pipelines);
         let world = World {
             meshes: &self.meshes,
             textures: &self.textures,
@@ -448,9 +497,14 @@ impl Renderer {
             influences: &self.influence_buffer,
             joints: &self.instances.joints,
             lights: &scene.lights,
-            volume: scene.volume,
+            // Paths need no probes.
+            volume: match purpose {
+                Purpose::Reference(_) => None,
+                _ => scene.volume,
+            },
         };
         let bind_scene = |baked: &Baked| {
+            // `self` is partly borrowed.
             let inputs = fixed_inputs(
                 &self.globals,
                 &self.environment,
@@ -463,19 +517,64 @@ impl Renderer {
         let frame = Frame {
             scene: &self.instances.bind_group,
             bind_scene: &bind_scene,
-            is_still,
+            is_still: purpose != Purpose::Frame,
             is_first: self.temporal.is_first(),
         };
         let rays = self.rays.get_or_insert_with(|| Rays::new(gpu));
-        let sent = rays.prepare(gpu, pipelines, world, &frame);
-        sent.inspect_err(|error| self.report_no_rays(error)).is_ok()
+        rays.prepare(gpu, pipelines, world, &frame)
+    }
+
+    /// Gets ready to draw a reference of this size, after [`Renderer::upload`].
+    fn prepare_reference(
+        &mut self,
+        gpu: &Gpu,
+        scene: &Scene,
+        size: (u32, u32),
+        samples: u32,
+    ) -> Result<(), RenderError> {
+        let purpose = Purpose::Reference(samples);
+        self.send_rays(gpu, scene, purpose)
+            .map_err(RenderError::NoRayTracing)?;
+        if self.path_pipelines.is_none()
+            && let Some(rays) = &self.ray_pipelines
+        {
+            let make = |sources: &ShaderSources| {
+                PathPipelines::new(&gpu.device, &self.layouts, &rays.world, sources)
+            };
+            let made = self.make_pipelines(gpu, make);
+            self.path_pipelines = Some(made.map_err(RenderError::NoRayTracing)?);
+        }
+        let bind_scene = |baked: &Baked| self.bind_scene(gpu, baked);
+        self.reference = Some(Reference::new(gpu, size, bind_scene));
+        Ok(())
+    }
+
+    fn make_ray_pipelines(&self, gpu: &Gpu) -> Result<RayPipelines, String> {
+        let make = |sources: &_| RayPipelines::new(&gpu.device, &self.layouts, sources);
+        self.make_pipelines(gpu, make)
+    }
+
+    /// Group 0 of the scene shaders, with other light.
+    fn bind_scene(&self, gpu: &Gpu, baked: &Baked) -> wgpu::BindGroup {
+        let inputs = fixed_inputs(
+            &self.globals,
+            &self.environment,
+            &self.lights,
+            &self.shadow_maps,
+            baked,
+        );
+        self.instances.bind(&gpu.device, &self.layouts, &inputs)
     }
 
     /// From the shaders in use or, if those of the folder have a mistake that only
     /// shows here, from the embedded ones.
-    fn make_ray_pipelines(&self, gpu: &Gpu) -> Result<RayPipelines, String> {
+    fn make_pipelines<T>(
+        &self,
+        gpu: &Gpu,
+        make: impl Fn(&ShaderSources) -> T,
+    ) -> Result<T, String> {
         let make = |sources: &ShaderSources| {
-            gpu.checked(|| RayPipelines::new(&gpu.device, &self.layouts, sources))
+            gpu.checked(|| make(sources))
                 .map_err(|error| format!("{error}\n{}", sources.line_guide()))
         };
         make(self.pipelines.sources()).or_else(|error| {
@@ -522,6 +621,7 @@ impl Renderer {
             Ok((pipelines, rays)) => {
                 self.pipelines = pipelines;
                 self.ray_pipelines = rays;
+                self.path_pipelines = None;
                 self.environment.forget();
                 tracing::info!("shaders loaded from {}", watch.folder().display());
             }
@@ -547,7 +647,7 @@ impl Renderer {
         size: (u32, u32),
         view: View<'_>,
     ) -> Result<(), RenderError> {
-        self.draw(gpu, target, size, view, false, None)
+        self.draw(gpu, target, size, view, Purpose::Frame, None)
     }
 
     /// Draws `view` as a picture of its own, which does not depend on what was
@@ -563,22 +663,28 @@ impl Renderer {
         size: (u32, u32),
         view: View<'_>,
     ) -> Result<(), RenderError> {
-        self.draw(gpu, target, size, view, true, None)
+        self.draw(gpu, target, size, view, Purpose::Still, None)
     }
 
     /// Draws `view` as the average of `samples` pictures whose light is followed as
     /// far as it goes, without smoothing. Slow: it is what the faster ways are
-    /// measured against.
+    /// measured against. Waits for the GPU along the way.
     pub fn render_reference(
         &mut self,
         gpu: &Gpu,
-        _target: &wgpu::TextureView,
-        _size: (u32, u32),
-        _view: View<'_>,
-        _samples: u32,
+        target: &wgpu::TextureView,
+        size: (u32, u32),
+        view: View<'_>,
+        samples: u32,
     ) -> Result<(), RenderError> {
-        let reason = gpu.no_ray_tracing().unwrap_or("not available yet");
-        Err(RenderError::NoRayTracing(reason.to_owned()))
+        if let Some(reason) = gpu.no_ray_tracing() {
+            return Err(RenderError::NoRayTracing(reason.to_owned()));
+        }
+        let purpose = Purpose::Reference(samples);
+        let drawn = self.draw(gpu, target, size, view, purpose, None);
+        // Large, and of no use to the next frame.
+        self.reference = None;
+        drawn
     }
 
     /// Like [`Renderer::render`], but takes the times of each pass. Returns the
@@ -592,7 +698,7 @@ impl Renderer {
     ) -> Result<Duration, RenderError> {
         let mut profiler = std::mem::take(&mut self.profiler);
         let start = Instant::now();
-        let drawn = self.draw(gpu, target, size, view, false, Some(&mut profiler));
+        let drawn = self.draw(gpu, target, size, view, Purpose::Frame, Some(&mut profiler));
         let cpu = start.elapsed();
         self.profiler = profiler;
         drawn.map(|()| cpu)
@@ -609,11 +715,15 @@ impl Renderer {
         target: &wgpu::TextureView,
         size: (u32, u32),
         view: View<'_>,
-        is_still: bool,
+        purpose: Purpose,
         mut profiler: Option<&mut Profiler>,
     ) -> Result<(), RenderError> {
         self.reload_shaders(gpu);
-        let traces = self.traces(gpu);
+        let is_still = purpose != Purpose::Frame;
+        let traces = match purpose {
+            Purpose::Reference(_) => true,
+            _ => self.traces(gpu),
+        };
         self.is_traced = false;
         let prepared = match view {
             View::Triangle => {
@@ -625,38 +735,30 @@ impl Renderer {
                 self.temporal.begin(&gpu.device, &viewpoint, is_still);
                 self.overlay.prepare(gpu, &scene.overlay, size);
                 let globals = self.upload(gpu, scene, &viewpoint);
-                self.is_traced = traces && self.prepare_rays(gpu, scene, is_still);
+                self.is_traced = match purpose {
+                    Purpose::Reference(samples) => {
+                        self.prepare_reference(gpu, scene, size, samples)?;
+                        true
+                    }
+                    _ => traces && self.prepare_rays(gpu, scene, purpose),
+                };
                 Some((globals, viewpoint))
             }
         };
         if !traces {
             self.rays = None;
         }
-        let (warm_up, samples) = match view {
-            View::Scene(scene) if is_still && scene.effects.reflections => (WARM_UP, STILL_SAMPLES),
-            View::Scene(_) if is_still => (0, STILL_SAMPLES),
-            _ => (0, 1),
-        };
-        let pictures = warm_up + samples;
-        for picture in 0..pictures {
-            let step = if is_still {
-                Step::Still {
-                    sample: picture.checked_sub(warm_up).unwrap_or(picture),
-                    has_last: picture > 0,
-                }
-            } else {
-                Step::Frame
-            };
+        let pictures = pictures_of(view, purpose, size);
+        for &(step, order) in &pictures {
             if let Some((globals, viewpoint)) = &prepared {
-                let globals = globals.at(&self.temporal.moment(step, viewpoint));
+                let mut globals = globals.at(&self.temporal.moment(step, viewpoint));
+                if let Some(paths) = order.paths {
+                    globals = globals.with(paths);
+                }
                 // Reaches the GPU along with the next submission.
                 gpu.queue
                     .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
             }
-            let order = Order {
-                is_first: picture == 0,
-                is_last: picture + 1 == pictures,
-            };
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             // Out of `self` while the passes borrow it.
             let mut pool = std::mem::take(&mut self.pool);
@@ -672,7 +774,14 @@ impl Renderer {
             if let View::Scene(scene) = view {
                 self.environment.set_drawn(&scene.sky);
             }
-            if let Some((_, viewpoint)) = &prepared {
+            if let Some(reference) = &mut self.reference {
+                reference.advance();
+                // Thousands of them at once would be too much for the driver.
+                gpu.wait()?;
+            }
+            if let Some((_, viewpoint)) = &prepared
+                && order.paths.is_none_or(|paths| paths.is_last)
+            {
                 self.temporal.advance(step, viewpoint);
             }
         }
@@ -735,7 +844,7 @@ impl Renderer {
             View::Scene(scene) => {
                 // Nothing moves between the pictures of a still one, so its
                 // later ones find the light ready.
-                let mut reads = if order.is_first {
+                let reads = if order.is_first {
                     self.light_passes(&mut graph, &scene.sky)
                 } else {
                     Vec::new()
@@ -748,8 +857,11 @@ impl Renderer {
                 }
                 // The rest of the scene, with the light of the rays or the baked one.
                 let lit = traced.and_then(|(rays, _)| rays.scene());
+                let lit = self
+                    .reference
+                    .as_ref()
+                    .map_or(lit, |made| Some(&made.scene));
                 let lit = lit.unwrap_or(&self.instances.bind_group);
-                let in_view = |draw: &Draw| draw.in_view;
                 let [depth, normals, motion, hdr] = [
                     ("depth", DEPTH_FORMAT),
                     ("normals", NORMAL_FORMAT),
@@ -775,7 +887,7 @@ impl Renderer {
                         let pipelines = &self.pipelines;
                         let mesh = |faces| pipelines.mesh_prepass(faces);
                         pass.set_bind_group(0, &self.instances.bind_group, &[]);
-                        self.draw_scene(pass, in_view, mesh, &pipelines.sky_prepass);
+                        self.draw_scene(pass, is_in_view, mesh, &pipelines.sky_prepass);
                     },
                 );
                 let screen = Screen {
@@ -784,55 +896,27 @@ impl Renderer {
                     sampler: self.environment.sampler(),
                 };
                 let pipelines = &self.pipelines;
-                let occlusion = scene.effects.ambient_occlusion.then(|| {
-                    occlusion::passes(&mut graph, screen, pipelines, size, [depth, normals])
-                });
-                reads.extend(occlusion);
                 let [history, joined] = self.temporal.textures();
                 let history = graph.import_filled("history", history);
                 let joined = graph.import("joined", joined);
-                let reflections = scene.effects.reflections.then(|| {
-                    let pyramid = self.temporal.whole_pyramid();
-                    let inputs = reflections::Inputs {
-                        depth,
-                        normals,
-                        motion,
-                        history,
-                        pyramid: graph.import_filled("last pyramid", pyramid),
-                    };
-                    reflections::passes(&mut graph, screen, pipelines, size, inputs)
-                });
-                reads.extend(reflections);
-                graph.pass(
-                    PassSpec {
-                        label: "scene",
-                        colors: vec![ColorOutput::new(hdr)],
-                        depth: Some(depth),
-                        reads,
-                    },
-                    move |pass, views| {
-                        let found = |id: Option<TextureId>, nothing: usize| {
-                            let view = id.map_or(&self.textures[nothing].view, |id| views.get(id));
-                            wgpu::BindingResource::TextureView(view)
-                        };
-                        let found = [found(occlusion, WHITE), found(reflections, CLEAR)];
-                        let found = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                            label: Some("found"),
-                            layout: &self.layouts.found,
-                            entries: &[0, 1].map(|index| wgpu::BindGroupEntry {
-                                binding: index as u32,
-                                resource: found[index].clone(),
-                            }),
-                        });
-                        pass.set_bind_group(0, lit, &[]);
-                        pass.set_bind_group(2, &found, &[]);
-                        let mesh = |faces| match traced {
-                            Some((_, pipelines)) => pipelines.meshes.get(faces),
-                            None => pipelines.mesh(faces),
-                        };
-                        self.draw_scene(pass, in_view, mesh, &pipelines.sky);
-                    },
-                );
+                let surfaces = Surfaces {
+                    size,
+                    effects: scene.effects,
+                    lit,
+                    depth,
+                    normals,
+                    motion,
+                    history,
+                    hdr,
+                };
+                if let Some(paths) = order.paths {
+                    self.path_passes(&mut graph, screen, reads, &surfaces, paths);
+                    if !paths.is_last {
+                        return graph;
+                    }
+                } else {
+                    self.surface_passes(&mut graph, screen, reads, &surfaces);
+                }
                 if scene.fog.is_some_and(|fog| fog.density > 0.0) {
                     fog::passes(&mut graph, screen, lit, pipelines, size, [depth, hdr]);
                 }
@@ -871,6 +955,119 @@ impl Renderer {
             }
         }
         graph
+    }
+
+    /// Lights the surfaces that the prepass left, and draws the sky.
+    fn surface_passes<'f>(
+        &'f self,
+        graph: &mut Graph<'f>,
+        screen: Screen<'f>,
+        mut reads: Vec<TextureId>,
+        surfaces: &Surfaces<'f>,
+    ) {
+        let &Surfaces {
+            size,
+            effects,
+            lit,
+            depth,
+            normals,
+            motion,
+            history,
+            hdr,
+        } = surfaces;
+        let traced = self.traced();
+        let pipelines = &self.pipelines;
+        let occlusion = effects
+            .ambient_occlusion
+            .then(|| occlusion::passes(graph, screen, pipelines, size, [depth, normals]));
+        reads.extend(occlusion);
+        let reflections = effects.reflections.then(|| {
+            let pyramid = self.temporal.whole_pyramid();
+            let inputs = reflections::Inputs {
+                depth,
+                normals,
+                motion,
+                history,
+                pyramid: graph.import_filled("last pyramid", pyramid),
+            };
+            reflections::passes(graph, screen, pipelines, size, inputs)
+        });
+        reads.extend(reflections);
+        graph.pass(
+            PassSpec {
+                label: "scene",
+                colors: vec![ColorOutput::new(hdr)],
+                depth: Some(depth),
+                reads,
+            },
+            move |pass, views| {
+                let found = |id: Option<TextureId>, nothing: usize| {
+                    let view = id.map_or(&self.textures[nothing].view, |id| views.get(id));
+                    wgpu::BindingResource::TextureView(view)
+                };
+                let found = [found(occlusion, WHITE), found(reflections, CLEAR)];
+                let device = &screen.gpu.device;
+                let found = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("found"),
+                    layout: &self.layouts.found,
+                    entries: &[0, 1].map(|index| wgpu::BindGroupEntry {
+                        binding: index as u32,
+                        resource: found[index].clone(),
+                    }),
+                });
+                pass.set_bind_group(0, lit, &[]);
+                pass.set_bind_group(2, &found, &[]);
+                let mesh = |faces| match traced {
+                    Some((_, pipelines)) => pipelines.meshes.get(faces),
+                    None => pipelines.mesh(faces),
+                };
+                self.draw_scene(pass, is_in_view, mesh, &pipelines.sky);
+            },
+        );
+    }
+
+    /// In place of [`Renderer::surface_passes`], some of the paths of a reference.
+    /// The last ones leave the picture.
+    fn path_passes<'f>(
+        &'f self,
+        graph: &mut Graph<'f>,
+        screen: Screen<'f>,
+        reads: Vec<TextureId>,
+        surfaces: &Surfaces<'f>,
+        paths: Paths,
+    ) {
+        let (Some(reference), Some(pipelines), Some(world)) = (
+            &self.reference,
+            &self.path_pipelines,
+            self.rays.as_ref().and_then(Rays::bind_group),
+        ) else {
+            return;
+        };
+        let &Surfaces {
+            size, depth, hdr, ..
+        } = surfaces;
+        let picture = graph.texture(TextureSpec {
+            label: "paths",
+            size,
+            format: SUM_FORMAT,
+            samples: 1,
+        });
+        graph.pass(
+            PassSpec {
+                label: "paths",
+                colors: vec![ColorOutput::new(picture)],
+                depth: Some(depth),
+                reads,
+            },
+            move |pass, _| {
+                pass.set_bind_group(0, &reference.scene, &[]);
+                pass.set_bind_group(2, world, &[]);
+                let mesh = |faces| pipelines.meshes.get(faces);
+                self.draw_scene(pass, is_in_view, mesh, &pipelines.sky);
+            },
+        );
+        let textures = [depth, picture, hdr];
+        reference.join(graph, screen.gpu, pipelines, world, textures, paths.is_last);
     }
 
     /// What traces the rays of the current frame, if it does.
@@ -1245,6 +1442,42 @@ impl Renderer {
     }
 }
 
+/// What is drawn, one after the other, for a single picture of `size`.
+fn pictures_of(view: View<'_>, purpose: Purpose, size: (u32, u32)) -> Vec<(Step, Order)> {
+    let still = |sample, has_last| Step::Still { sample, has_last };
+    let steps: Vec<_> = match (view, purpose) {
+        (View::Triangle, _) | (_, Purpose::Frame) => vec![(Step::Frame, None)],
+        (View::Scene(scene), Purpose::Still) => {
+            let warm_up = if scene.effects.reflections {
+                WARM_UP
+            } else {
+                0
+            };
+            let first = (0..warm_up).map(|picture| (picture, picture > 0));
+            let rest = (0..STILL_SAMPLES).map(|sample| (sample, warm_up + sample > 0));
+            let all = first.chain(rest);
+            all.map(|(sample, has_last)| (still(sample, has_last), None))
+                .collect()
+        }
+        (View::Scene(_), Purpose::Reference(samples)) => {
+            reference::split(samples, STILL_SAMPLES, size)
+                .into_iter()
+                .map(|(place, paths)| (still(place, place > 0), Some(paths)))
+                .collect()
+        }
+    };
+    let count = steps.len();
+    let ordered = steps.into_iter().enumerate().map(|(index, (step, paths))| {
+        let order = Order {
+            is_first: index == 0,
+            is_last: index + 1 == count,
+            paths,
+        };
+        (step, order)
+    });
+    ordered.collect()
+}
+
 /// How many `T` the shaders can read from one buffer.
 fn max_in_buffer<T>(limits: &wgpu::Limits) -> usize {
     let bytes = limits
@@ -1491,6 +1724,9 @@ mod tests {
                     include_str!("shaders/indirect_traced.wgsl"),
                 ),
                 ("ray_probes.wgsl", include_str!("shaders/ray_probes.wgsl")),
+                ("paths.wgsl", include_str!("shaders/paths.wgsl")),
+                ("path_scene.wgsl", include_str!("shaders/path_scene.wgsl")),
+                ("path_sum.wgsl", include_str!("shaders/path_sum.wgsl")),
             ] {
                 folder.write(name, contents);
             }
