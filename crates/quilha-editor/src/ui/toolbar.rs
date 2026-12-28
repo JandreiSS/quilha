@@ -156,7 +156,7 @@ fn submenu(
     mark: &str,
     item: Item<'_>,
     contents: impl FnOnce(&mut Ui, &mut Pass<'_>),
-) {
+) -> Response {
     let item = Item { more: true, ..item };
     let response = item.show(ui, pass, mark);
     SubMenu::new().show(ui, &response, |ui| {
@@ -164,6 +164,7 @@ fn submenu(
         ui.spacing_mut().item_spacing.y = 1.0;
         contents(ui, pass);
     });
+    response
 }
 
 /// A line of a menu for an act, off when the act would do nothing.
@@ -282,13 +283,19 @@ fn create(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets) {
     }
     ui.separator();
     let models = assets.of(AssetKind::Model);
+    let has_file = pass.editor.document().path().is_some();
+    let why = if has_file {
+        note::NOTHING_TO_CHOOSE
+    } else {
+        note::MODEL_NEEDS_FILE
+    };
     let (icon, color) = icons::MODEL;
     let item = Item {
         icon: Some((icon, color)),
-        enabled: !models.is_empty(),
+        enabled: !models.is_empty() && has_file,
         ..Item::new(icon, label::MODEL.get(language))
     };
-    submenu(ui, pass, "menubar/create/model", item, |ui, pass| {
+    let response = submenu(ui, pass, "menubar/create/model", item, |ui, pass| {
         ui.set_width(340.0);
         egui::ScrollArea::vertical()
             .max_height(420.0)
@@ -305,6 +312,7 @@ fn create(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets) {
                 }
             });
     });
+    response.on_disabled_hover_text(why.get(language));
     ui.separator();
     act_item(
         ui,

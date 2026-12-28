@@ -96,15 +96,23 @@ pub fn bar(ui: &mut Ui, pass: &mut Pass<'_>) {
 
 pub fn show(ui: &mut Ui, pass: &mut Pass<'_>) {
     let language = pass.language;
-    // The newest is the one to read.
-    let notices: Vec<Notice> = pass.editor.notices().iter().rev().cloned().collect();
-    let models = pass.editor.model_problems();
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = theme::S1;
-        if notices.is_empty() && models.is_empty() {
+        if worst(pass.editor).0 == 0 {
             let text = note::NO_NOTICES_HELP.get(language);
             hierarchy::nothing(ui, Icon::Good, note::NO_NOTICES.get(language), text);
         }
+        cards(ui, pass);
+    });
+}
+
+/// One below the other, also on the first screen.
+pub fn cards(ui: &mut Ui, pass: &mut Pass<'_>) {
+    let language = pass.language;
+    // The newest is the one to read.
+    let notices: Vec<Notice> = pass.editor.notices().iter().rev().cloned().collect();
+    let models = pass.editor.model_problems();
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = theme::S1;
         for (index, text) in models.iter().enumerate() {
             card(ui, Level::Error, |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {

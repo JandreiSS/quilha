@@ -165,6 +165,22 @@ fn beginning(language: Language) {
     save(&mut editor, "small-start");
     let mut editor = open(language, None, LARGE);
     save(&mut editor, "start");
+    editor.click("menubar/create").unwrap();
+    let model = *editor.bench().marks().get("menubar/create/model").unwrap();
+    let at = model.rect.center();
+    editor.frame(vec![Event::PointerMoved(at)]).unwrap();
+    // Until the tip comes.
+    for _ in 0..60 {
+        editor.frame(Vec::new()).unwrap();
+    }
+    save(&mut editor, "start-create");
+    editor.press(Key::Escape, Modifiers::NONE).unwrap();
+    editor.leave().unwrap();
+    editor.editor_mut().perform(Edit::Open {
+        path: "cenas/sala.ron".to_owned(),
+        discard: false,
+    });
+    save(&mut editor, "start-error");
     editor.click("toolbar/new").unwrap();
     editor.write("cenas/nova").unwrap();
     save(&mut editor, "new");

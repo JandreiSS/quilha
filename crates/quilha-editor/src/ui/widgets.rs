@@ -220,13 +220,20 @@ pub fn slider(
     pass.mark(ui, &format!("{mark}/slider"), &response);
     let track = rect.shrink2(vec2(KNOB, 0.0));
     let mut changes = Vec::new();
-    // Esc ends the drag, and the button is still down.
+    // After Esc the button is still down, and it may move on.
     let dropped = id.with("dropped");
-    if ui.input(|input| input.key_pressed(Key::Escape)) && response.is_pointer_button_down_on() {
+    if ui.input(|input| input.pointer.any_pressed()) {
+        ui.data_mut(|data| data.remove_temp::<bool>(dropped));
+    }
+    // Esc ends a drag in this same frame.
+    let held = response.is_pointer_button_down_on() || response.drag_stopped();
+    if held && ui.input(|input| input.key_pressed(Key::Escape)) {
         ui.data_mut(|data| data.insert_temp(dropped, true));
         changes.push(Change::Drop);
-    } else if (response.is_pointer_button_down_on() || response.clicked())
-        && ui.data(|data| data.get_temp::<bool>(dropped)).is_none()
+    }
+    let dropped = ui.data(|data| data.get_temp::<bool>(dropped)).is_some();
+    if (response.is_pointer_button_down_on() || response.clicked())
+        && !dropped
         && let Some(at) = response.interact_pointer_pos()
     {
         let part = ((at.x - track.left()) / track.width()).clamp(0.0, 1.0);
@@ -240,11 +247,8 @@ pub fn slider(
             changes.push(Change::Show(new));
         }
     }
-    if response.drag_stopped() || response.clicked() {
-        let dropped = ui.data_mut(|data| data.remove_temp::<bool>(dropped));
-        if dropped.is_none() {
-            changes.push(Change::Keep);
-        }
+    if (response.drag_stopped() || response.clicked()) && !dropped {
+        changes.push(Change::Keep);
     }
 
     let part = ((value - low) / (high - low)).clamp(0.0, 1.0);

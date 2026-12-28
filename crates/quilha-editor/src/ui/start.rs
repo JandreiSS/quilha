@@ -5,7 +5,7 @@ use quilha_engine::{Asset, AssetKind};
 
 use super::assets::{Assets, thumbnail};
 use super::icons::{self, Icon};
-use super::{Act, Pass, dialogs, salted, theme, toolbar, widgets};
+use super::{Act, Pass, dialogs, notices, salted, theme, toolbar, widgets};
 use crate::texts::{self, label, note};
 
 /// Of all of it: as much of the window as looks good, between these.
@@ -75,6 +75,11 @@ fn contents(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets) {
         }
     });
     ui.add_space(theme::S5);
+    if notices::worst(pass.editor).0 > 0 {
+        // There is no list of notices here to tell why a scene did not open.
+        notices::cards(ui, pass);
+        ui.add_space(theme::S4);
+    }
     let whole = ui.available_width();
     if whole < 3.0 * SIDE {
         if whole <= 3.0 * BUTTON + theme::S5 + 240.0 {

@@ -513,6 +513,17 @@ impl Interface {
         let menu = egui::Popup::is_any_open(ui.ctx());
         // What is being dragged is not to be deleted, copied or left behind.
         let dragging = ui.ctx().dragged_id().is_some() || panels.viewport.is_pulling();
+        // These work from anywhere, and the menu or the color is done with.
+        let mut close = false;
+        if menu && !(asking || dragging) {
+            let acts = pressed(ui.ctx()).into_iter();
+            pass.acts.extend(acts.filter(|act| act.while_typing()));
+            close = !pass.acts.is_empty();
+            if close && let Some(id) = ui.memory(|memory| memory.focused()) {
+                // What is typed there is settled while it is still shown.
+                ui.memory_mut(|memory| memory.surrender_focus(id));
+            }
+        }
         if !(asking || menu || panels.viewport.is_flying()) {
             let typing = self.typing;
             pass.keys = !typing && !dragging;
@@ -562,6 +573,9 @@ impl Interface {
                 });
         }
         pass.thumbnails.end();
+        if close {
+            egui::Popup::close_all(ui.ctx());
+        }
 
         // Enter, Tab, a click elsewhere or anything that takes the field away.
         if let Some(id) = pass.text_field

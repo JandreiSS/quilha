@@ -9,8 +9,9 @@ use std::fs;
 use std::time::Duration;
 
 use common::{Folder, harness};
-use egui::{Key, Modifiers, vec2};
-use quilha_editor::Harness;
+use egui::{Event, Key, Modifiers, PointerButton, vec2};
+use quilha_editor::{Harness, Level};
+use quilha_engine::render::RgbaImage;
 use quilha_engine::scene::{ComponentKind, Document, FieldValue};
 
 const NONE: Modifiers = Modifiers::NONE;
@@ -272,4 +273,194 @@ fn the_inspector_scrolls_to_its_end() {
     assert_eq!(mark.visible, mark.rect);
     let bottom = editor.bench().marks().get("viewport").unwrap().rect;
     assert!(button.bottom() + 16.0 <= bottom.bottom(), "{button:?}");
+}
+
+/// Whether there is a card about an error, with a button to close it.
+fn told(editor: &Harness) -> bool {
+    let notices = editor.editor().notices();
+    let error = notices.iter().find(|notice| notice.level == Level::Error);
+    let mark = error.map(|error| format!("notices/{}/close", error.id));
+    mark.is_some_and(|mark| {
+        let mark = editor.bench().marks().get(&mark);
+        mark.is_some_and(|mark| mark.visible == mark.rect)
+    })
+}
+
+#[test]
+fn the_first_screen_tells_why_a_scene_did_not_open() {
+    let folder = Folder::new("broken", "models");
+    fs::write(folder.0.join("broken.ron"), "(version: 1, entities: [").unwrap();
+    // From the command line.
+    let Some(mut editor) = open(&folder, Some("broken.ron"), (1600, 900)) else {
+        return;
+    };
+    assert!(sees(&editor, "start/new") && told(&editor), "command line");
+
+    let mut other = open(&folder, None, (1600, 900)).unwrap();
+    assert!(!told(&other));
+    other.click("start/scene/broken.ron").unwrap();
+    other.settle().unwrap();
+    assert!(sees(&other, "start/new") && told(&other), "card");
+
+    // A recent one that is not there anymore.
+    let gone = folder.0.join("gone.ron");
+    fs::copy(folder.0.join("a.ron"), &gone).unwrap();
+    let mut last = open(&folder, None, (1280, 720)).unwrap();
+    last.set_recent(&[gone.display().to_string()]);
+    last.frame(Vec::new()).unwrap();
+    fs::remove_file(&gone).unwrap();
+    last.click("start/recent/0").unwrap();
+    last.settle().unwrap();
+    assert!(sees(&last, "start/new") && told(&last), "recent");
+
+    // It goes away when it is closed.
+    let id = editor.editor().notices()[0].id;
+    editor.click(&format!("notices/{id}/close")).unwrap();
+    editor.frame(Vec::new()).unwrap();
+    assert!(!told(&editor) && sees(&editor, "start/new"));
+}
+
+#[test]
+fn a_model_waits_for_the_scene_to_have_a_file() {
+    let folder = Folder::new("early", "models");
+    let Some(mut editor) = open(&folder, None, (1600, 900)) else {
+        return;
+    };
+    let item = |editor: &mut Harness| {
+        editor.click("menubar/create").unwrap();
+        editor.frame(Vec::new()).unwrap();
+        let mark = *editor.bench().marks().get("menubar/create/model").unwrap();
+        editor.press(Key::Escape, NONE).unwrap();
+        mark.enabled
+    };
+    assert!(!item(&mut editor), "first screen");
+    editor.click("start/empty").unwrap();
+    editor.settle().unwrap();
+    assert!(!item(&mut editor), "no file");
+    let mut editor = open(&folder, Some("a.ron"), (1600, 900)).unwrap();
+    assert!(item(&mut editor));
+    editor
+        .click("menubar/create/model/models/boat.glb")
+        .unwrap();
+    editor.settle().unwrap();
+    assert_eq!(editor.editor().document().entities().len(), 2);
+}
+
+#[test]
+fn esc_in_the_middle_of_a_slider_takes_the_value_back() {
+    let folder = Folder::new("escape", "models");
+    let Some(mut editor) = open(&folder, Some("a.ron"), (1600, 900)) else {
+        return;
+    };
+    editor.click("hierarchy/ball").unwrap();
+    let before = material(&editor, "roughness");
+    let line = editor.find("inspector/Material/roughness/slider").unwrap();
+    let from = line.left_center() + vec2(line.width() * 0.2, 0.0);
+    // A press that did not move yet, one that did, and one that went on after Esc.
+    for (first, then) in [(0, 0), (4, 0), (4, 4)] {
+        let to = line.right_center();
+        editor.leave().unwrap();
+        editor.frame(vec![Event::PointerMoved(from)]).unwrap();
+        editor.button(from, PointerButton::Primary, true).unwrap();
+        editor.slide(from, to, first).unwrap();
+        editor.press(Key::Escape, NONE).unwrap();
+        editor.slide(to, line.center(), then).unwrap();
+        let at = if then > 0 { line.center() } else { to };
+        let at = if first > 0 { at } else { from };
+        editor.button(at, PointerButton::Primary, false).unwrap();
+        editor.frame(Vec::new()).unwrap();
+        let case = format!("{first} and {then}");
+        assert_eq!(material(&editor, "roughness"), before, "{case}");
+        assert!(editor.editor().draft().is_none(), "{case}");
+        assert!(!editor.editor().document().can_undo(), "{case}");
+        assert_eq!(editor.editor().selection(), Some("ball"), "{case}");
+    }
+    // The next one is a drag as any other.
+    editor.drag(from, line.right_center(), 6).unwrap();
+    assert_eq!(material(&editor, "roughness"), FieldValue::Number(1.0));
+}
+
+#[test]
+fn saving_works_with_a_menu_or_a_color_open() {
+    let folder = Folder::new("popup", "models");
+    let Some(mut editor) = open(&folder, Some("a.ron"), (1600, 900)) else {
+        return;
+    };
+    let on_disk = |name: &str| {
+        let document = Document::open(folder.0.join("a.ron")).unwrap();
+        let ball = document.entity("ball").unwrap();
+        let material = ball.component(ComponentKind::Material).unwrap();
+        material.field(name).unwrap()
+    };
+    editor.click("hierarchy/ball").unwrap();
+    // A number that is still being typed.
+    editor.click("inspector/Material/color/swatch").unwrap();
+    editor.click("inspector/Material/color/strength").unwrap();
+    editor.press(Key::A, CTRL).unwrap();
+    editor.write("0.25").unwrap();
+    editor.press(Key::S, CTRL).unwrap();
+    editor.settle().unwrap();
+    assert!(!editor.editor().has_unsaved());
+    let color = on_disk("color");
+    assert_eq!(color, material(&editor, "color"));
+    let FieldValue::Vec3([red, green, blue]) = color else {
+        panic!("{color:?}");
+    };
+    assert_eq!(red.max(green).max(blue), 0.25);
+    assert!(!sees(&editor, "inspector/Material/color/picker"), "closed");
+    editor.press(Key::Z, CTRL).unwrap();
+    assert!(!editor.editor().document().can_undo(), "one step");
+
+    // With only a menu there, which Esc still closes and nothing else.
+    editor.click("menubar/view").unwrap();
+    editor.press(Key::Escape, NONE).unwrap();
+    assert_eq!(editor.editor().selection(), Some("ball"));
+    editor.click("menubar/view").unwrap();
+    editor.press(Key::Delete, NONE).unwrap();
+    assert!(editor.editor().document().entity("ball").is_some());
+    editor.press(Key::S, CTRL).unwrap();
+    editor.settle().unwrap();
+    assert!(!editor.editor().has_unsaved());
+    assert_eq!(on_disk("color"), material(&editor, "color"));
+    assert!(!sees(&editor, "menubar/view/colliders"), "closed");
+}
+
+/// A scene in the list of files looks as its models do now, also with the editor
+/// open all the time.
+#[test]
+fn the_picture_of_a_scene_follows_its_models() {
+    let folder = Folder::new("follow", "models");
+    let boat = "(id: \"boat\", name: \"Boat\", components: [Transform(), \
+                Model(path: \"models/later.glb\")])";
+    let text = format!("(version: 1, entities: [{boat}])");
+    fs::write(folder.0.join("b.ron"), text).unwrap();
+    let Some(mut editor) = open(&folder, Some("a.ron"), (1600, 900)) else {
+        return;
+    };
+    editor.dress().unwrap();
+    editor.click("assets/scenes").unwrap();
+    editor.leave().unwrap();
+    let picture = |editor: &mut Harness| {
+        // Long enough to look at every file again.
+        editor.pace(30.0);
+        for _ in 0..30 {
+            editor.frame(Vec::new()).unwrap();
+        }
+        editor.pace(1.0);
+        editor.settle().unwrap();
+        let area = editor.find("assets/b.ron").unwrap();
+        let (at, size) = (area.min, area.size() * vec2(1.0, 0.7));
+        let image = editor.image().unwrap();
+        RgbaImage::from_fn(size.x as u32, size.y as u32, |x, y| {
+            *image.get_pixel(at.x as u32 + x, at.y as u32 + y)
+        })
+    };
+    let without = picture(&mut editor);
+    assert!(without == picture(&mut editor), "the same without changes");
+    let models = folder.0.join("models");
+    fs::copy(models.join("boat.glb"), models.join("later.glb")).unwrap();
+    let with = picture(&mut editor);
+    assert!(with != without, "the model came");
+    fs::remove_file(models.join("later.glb")).unwrap();
+    assert!(picture(&mut editor) == without, "the model went away");
 }

@@ -914,7 +914,8 @@ impl Section<'_> {
             Change::Keep => pass.edits.push(Edit::Commit),
             // Without a draft it would answer a question instead.
             Change::Drop if pass.editor.draft().is_some() => pass.edits.push(Edit::Cancel),
-            Change::Drop => {}
+            // Esc was for the control, which had not changed anything yet.
+            Change::Drop => pass.acts.retain(|act| *act != super::Act::Escape),
         }
     }
 
