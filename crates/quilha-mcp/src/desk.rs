@@ -10,11 +10,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use quilha_engine::glam::Vec3;
 use quilha_engine::render::RgbaImage;
 use quilha_engine::scene::{
-    Camera, Command, ComponentData, ComponentKind, DiskState, Document, EntityRecord, LightFile,
+    Camera, Command, ComponentData, ComponentKind, DiskState, Document, EntityRecord,
     LightFileError, LightStatus, Problem, SceneApp, SceneError, SceneErrors, Transform,
     check_boxes, check_light, check_models,
 };
-use quilha_engine::{AssetKind, CaptureOptions, Input, InputScript, ProfileOptions, Project};
+use quilha_engine::{
+    AssetKind, CaptureOptions, EngineError, Input, InputScript, ProfileOptions, Project,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,6 +26,8 @@ use crate::guide;
 pub const MAX_COMMANDS: usize = 1000;
 /// A list of `Duplicate` can double the scene again and again.
 const MAX_ENTITIES: usize = 10_000;
+/// How many ids the result of a list of commands tells.
+const MAX_CHANGED: usize = 10_000;
 const MAX_SIZE: (u32, u32) = (1920, 1080);
 const MIN_SIDE: u32 = 16;
 const MAX_FRAMES: u32 = 600;
@@ -312,6 +316,7 @@ impl Desk {
         let open = current(&mut self.open)?;
         let mut draft = open.document.clone();
         let mut done = Vec::with_capacity(commands.len());
+        let (mut room, mut cut) = (MAX_CHANGED, false);
         for (index, (name, command)) in commands.into_iter().enumerate() {
             let failed =
                 |why: &str| format!("commands[{index}] ({name}): {why}\nNothing was changed.");
@@ -327,12 +332,27 @@ impl Desk {
                      with many things in it"
                 )));
             }
+            // A list can change everything again and again, and all of it would
+            // be in memory at once.
+            let mut changed = outcome.changed;
+            if changed.len() > room {
+                changed.truncate(room);
+                changed.shrink_to_fit();
+                cut = true;
+            }
+            room -= changed.len();
             done.push(Done {
                 command: outcome.command,
-                changed: outcome.changed,
+                changed,
             });
         }
         open.document = draft;
+        if cut {
+            self.notes.push(format!(
+                "Every command was run, but `changed` lists only the first {MAX_CHANGED} ids. Call \
+                 inspect to see the scene as it is."
+            ));
+        }
         Reply::of(&Applied {
             done,
             entities: open.document.entities().len(),
@@ -487,17 +507,16 @@ impl Desk {
         }
         let light = Path::new(name).with_extension("light");
         let light = with_slashes(&light.to_string_lossy());
-        let file = self
-            .project
+        self.project
             .writable(&light, "light")
             .map_err(|error| error.to_string())?;
-        if file.exists() && !is_light(&file) {
-            return Err(format!(
-                "{light:?} is not a light file of Quilha, so it was not replaced. Move it away, or \
-                 save the scene under another name"
-            ));
-        }
-        quilha_engine::bake(document).map_err(say)?;
+        quilha_engine::bake(document).map_err(|error| match error {
+            // As the paths of the project are given, and not the whole one.
+            EngineError::NotOurLight { .. } => say(EngineError::NotOurLight {
+                path: light.clone().into(),
+            }),
+            other => say(other),
+        })?;
         Reply::of(&Baked { light })
     }
 
@@ -529,7 +548,7 @@ impl Desk {
         let script = self.script(&options)?;
         let steps = match (options.steps, &script) {
             (Some(steps), _) => usize::try_from(steps).unwrap_or(usize::MAX),
-            (None, Some(script)) => script.inputs().count(),
+            (None, Some(script)) => script.len(),
             (None, None) => 60,
         };
         if !(1..=MAX_STEPS).contains(&steps) {
@@ -812,17 +831,6 @@ fn components(document: &Document) -> impl Iterator<Item = &ComponentData> {
         .entities()
         .iter()
         .flat_map(|entity| &entity.components)
-}
-
-/// Whether a file starts as those of `bake` do. An old or broken one also counts.
-fn is_light(path: &Path) -> bool {
-    let mut head = Vec::new();
-    let read = fs::File::open(path).and_then(|file| file.take(8).read_to_end(&mut head));
-    read.is_ok()
-        && !matches!(
-            LightFile::from_bytes(&head),
-            Err(LightFileError::NotALightFile)
-        )
 }
 
 fn light_note(status: LightStatus) -> Option<String> {

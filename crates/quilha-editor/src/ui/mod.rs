@@ -246,6 +246,11 @@ impl Interface {
         &self.marks
     }
 
+    /// Whether the list of files is about to change.
+    pub fn is_busy(&self) -> bool {
+        self.panels.assets.is_looking()
+    }
+
     /// Scrolls to a control in the next frame.
     pub fn reveal(&mut self, name: &str) {
         self.marks.reveal = Some(name.to_owned());

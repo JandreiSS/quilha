@@ -67,6 +67,10 @@ impl Harness {
         &mut self.bench.editor
     }
 
+    pub fn gpu(&self) -> &Gpu {
+        &self.gpu
+    }
+
     pub fn bench(&self) -> &Workbench {
         &self.bench
     }
@@ -268,9 +272,14 @@ impl Harness {
     pub fn image(&mut self) -> Result<RgbaImage, EditorError> {
         self.bench.draw_still(&self.gpu)?;
         let target = OffscreenTarget::new(&self.gpu, self.size.0, self.size.1)?;
+        self.paint(&target)?;
+        Ok(target.read_image(&self.gpu)?)
+    }
+
+    /// Paints what the last frame left, as the window does after each one.
+    pub fn paint(&mut self, target: &OffscreenTarget) -> Result<(), EditorError> {
         let (gpu, bench) = (&self.gpu, &mut self.bench);
-        target.draw_with(gpu, |view, size| bench.paint(gpu, view, size))?;
-        Ok(target.read_image(gpu)?)
+        Ok(target.draw_with(gpu, |view, size| bench.paint(gpu, view, size))?)
     }
 
     /// The picture of the scene, without the interface.

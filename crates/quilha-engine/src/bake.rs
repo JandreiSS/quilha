@@ -7,13 +7,14 @@ use quilha_render::{Gpu, OffscreenTarget, Renderer};
 
 use crate::EngineError;
 use crate::scene::{
-    Document, LightFile, bake_settings, extract, light_path, read_models, scene_key, spawn,
-    static_entities, upload_models, write_atomic,
+    Document, LightFile, bake_settings, extract, is_replaceable_light, light_path, read_models,
+    scene_key, spawn, static_entities, upload_models, write_atomic,
 };
 
 /// Bakes the light of the `LightVolume` and of the `ReflectionProbe`s of the
-/// document, leaving out what moves, and saves it next to its file, whose path it returns. The scene is
-/// the one in the document, which should be saved: that is what gets played.
+/// document, leaving out what moves, and saves it next to its file, whose path
+/// it returns. A file there that is not of a bake is never replaced. The scene
+/// is the one in the document, which should be saved: that is what gets played.
 pub fn bake(document: &Document) -> Result<PathBuf, EngineError> {
     let scene_file = document.path().ok_or(EngineError::NoSceneFile)?;
     let mut world = World::new();
@@ -26,6 +27,8 @@ pub fn bake(document: &Document) -> Result<PathBuf, EngineError> {
     }
     // Before the slow part.
     settings.check()?;
+    let path = light_path(scene_file);
+    require_replaceable(&path)?;
 
     let gpu = Gpu::headless()?;
     let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
@@ -40,12 +43,21 @@ pub fn bake(document: &Document) -> Result<PathBuf, EngineError> {
     tracing::info!("baking the light of {}", scene_file.display());
     let light = renderer.bake(&gpu, &scene, &settings)?;
 
-    let path = light_path(scene_file);
+    // It took long enough for someone to have put a file there.
+    require_replaceable(&path)?;
     let bytes = LightFile { key, light }.to_bytes();
     match write_atomic(&path, &bytes) {
         Ok(()) => Ok(path),
         Err(source) => Err(EngineError::SaveLight { path, source }),
     }
+}
+
+fn require_replaceable(path: &Path) -> Result<(), EngineError> {
+    if is_replaceable_light(path)? {
+        return Ok(());
+    }
+    let path = path.to_owned();
+    Err(EngineError::NotOurLight { path })
 }
 
 #[cfg(test)]
@@ -114,6 +126,31 @@ mod tests {
             [camera, floor],
             [LightStatus::Current, LightStatus::Outdated]
         );
+    }
+
+    #[test]
+    fn only_a_light_file_is_replaced() {
+        let folder = Folder::new("foreign-light");
+        let document = folder.scene(
+            r#"(id: "volume", components: [Transform(scale: (2.0, 2.0, 2.0)), LightVolume()]),"#,
+        );
+        let light = light_path(document.path().unwrap());
+        // Refused before the GPU is asked for.
+        for content in ["my notes, which are long", "", "QLH"] {
+            std::fs::write(&light, content).unwrap();
+            let error = bake(&document).unwrap_err();
+            assert!(matches!(error, EngineError::NotOurLight { .. }), "{error}");
+            assert_eq!(std::fs::read_to_string(&light).unwrap(), content);
+        }
+        if gpu().is_none() {
+            return;
+        }
+        // Of another version, and broken after the header.
+        for content in ["QLHLIGHT\u{9}\0\0\0", "QLHLIGHT"] {
+            std::fs::write(&light, content).unwrap();
+            assert_eq!(bake(&document).unwrap(), light);
+            assert_eq!(check_light(&document).unwrap(), LightStatus::Current);
+        }
     }
 
     #[test]

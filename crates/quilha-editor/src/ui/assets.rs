@@ -1,7 +1,10 @@
 //! The scenes and models of the project, at the bottom.
 
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::thread;
+
 use egui::{Align, Align2, FontId, Layout, Rect, RichText, ScrollArea, Sense, Ui, pos2, vec2};
-use quilha_engine::{Asset, AssetKind};
+use quilha_engine::{Asset, AssetKind, Project};
 
 use super::{Pass, hierarchy, salted, theme, toolbar, widgets};
 use crate::pt;
@@ -14,9 +17,17 @@ const REST: f64 = 5.0;
 pub struct Assets {
     found: Vec<Asset>,
     looked: Option<f64>,
+    /// The next `found`. A large folder takes longer than a frame.
+    looking: Option<Receiver<Vec<Asset>>>,
     search: String,
     only: Option<AssetKind>,
     selected: Option<String>,
+}
+
+fn list(project: &Project) -> Vec<Asset> {
+    let mut found = project.assets();
+    found.retain(|asset| asset.kind != AssetKind::Script);
+    found
 }
 
 /// A model on its way to the picture. The path starts at the project.
@@ -28,6 +39,40 @@ impl Assets {
         self.looked = None;
     }
 
+    /// Whether the folder is being looked at.
+    pub fn is_looking(&self) -> bool {
+        self.looking.is_some()
+    }
+
+    fn look(&mut self, project: &Project, now: f64) {
+        match self.looking.as_ref().map(Receiver::try_recv) {
+            Some(Ok(found)) => {
+                self.found = found;
+                self.looking = None;
+            }
+            Some(Err(TryRecvError::Disconnected)) => self.looking = None,
+            Some(Err(TryRecvError::Empty)) | None => {}
+        }
+        match self.looked {
+            Some(looked) if now - looked <= REST || self.is_looking() => return,
+            // There is a list to show meanwhile.
+            Some(_) => {
+                let (sender, found) = channel();
+                let project = project.clone();
+                thread::spawn(move || {
+                    // Nobody waits for it if the editor was closed.
+                    let _ = sender.send(list(&project));
+                });
+                self.looking = Some(found);
+            }
+            None => {
+                self.found = list(project);
+                self.looking = None;
+            }
+        }
+        self.looked = Some(now);
+    }
+
     pub fn of(&self, kind: AssetKind) -> Vec<&Asset> {
         let found = self.found.iter();
         found.filter(|asset| asset.kind == kind).collect()
@@ -35,11 +80,7 @@ impl Assets {
 
     pub fn show(&mut self, ui: &mut Ui, pass: &mut Pass<'_>) {
         let now = ui.input(|input| input.time);
-        if self.looked.is_none_or(|looked| now - looked > REST) {
-            self.found = pass.editor.project().assets();
-            self.found.retain(|asset| asset.kind != AssetKind::Script);
-            self.looked = Some(now);
-        }
+        self.look(pass.editor.project(), now);
         ui.horizontal(|ui| {
             ui.label(theme::title(pt::label::ASSETS));
             ui.add_space(8.0);

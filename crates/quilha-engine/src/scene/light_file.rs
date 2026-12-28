@@ -238,6 +238,22 @@ pub fn light_path(scene: &Path) -> PathBuf {
     scene.with_extension("light")
 }
 
+/// Whether a bake may write to `path`: there is nothing, or a file that starts
+/// as the ones of a bake do. An old or broken one also counts.
+pub(crate) fn is_replaceable_light(path: &Path) -> Result<bool, LightFileError> {
+    let mut head = Vec::new();
+    let read =
+        File::open(path).and_then(|file| file.take(MAGIC.len() as u64).read_to_end(&mut head));
+    match read {
+        Ok(_) => Ok(head == MAGIC),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(cause) => Err(LightFileError::Read {
+            path: path.to_owned(),
+            cause,
+        }),
+    }
+}
+
 /// The file at `path`, or `None` if there is none.
 pub(crate) fn read_light(path: &Path) -> Result<Option<LightFile>, LightFileError> {
     let failed = |cause| LightFileError::Read {

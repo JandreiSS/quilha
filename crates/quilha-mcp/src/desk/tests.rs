@@ -283,6 +283,33 @@ fn lists_and_scenes_have_a_limit() {
 }
 
 #[test]
+fn long_texts_are_refused_and_the_answer_has_a_limit() {
+    let folder = Folder::new();
+    let mut desk = folder.desk();
+    desk.new_scene("a.ron", false).unwrap();
+    let error = desk.apply(vec![cube(&"x".repeat(200_000))]).unwrap_err();
+    assert!(error.contains("the name has 200000 characters"), "{error}");
+    assert!(error.len() < 500, "{}", error.len());
+
+    let mut commands = vec![cube("Top")];
+    commands.extend(
+        (0..500).map(|i| json!({"Create": {"id": format!("e{i}"), "name": "E", "parent": "top"}})),
+    );
+    desk.apply(commands).unwrap();
+    assert_eq!(desk.take_notes(), Vec::<String>::new());
+    let mut commands = vec![json!({"Duplicate": {"entity": "top"}})];
+    commands.extend((0..40).map(|i| json!(if i % 2 == 0 { "Undo" } else { "Redo" })));
+    let applied = value(desk.apply(commands));
+    let done = applied["done"].as_array().unwrap();
+    let listed = |done: &Value| done["changed"].as_array().unwrap().len();
+    assert_eq!(done.len(), 41);
+    assert_eq!(listed(&done[0]), 501);
+    assert_eq!(done.iter().map(listed).sum::<usize>(), MAX_CHANGED);
+    assert_eq!(applied["entities"], 1002);
+    assert!(desk.take_notes()[0].contains("the first 10000 ids"));
+}
+
+#[test]
 fn pictures_measures_and_games_have_limits() {
     let folder = Folder::new();
     folder.write("walk.ron", "(version: 1, steps: [(count: 9)])");
@@ -316,6 +343,13 @@ fn pictures_measures_and_games_have_limits() {
     refused(steps(18_001), "1 to 18000");
     refused(text("(version: 1, steps: [(count: 18001)])"), "18001 steps");
     refused(text("(version: 1, steps: [(hold: [Fly])])"), "script:1");
+    // Just below the size limit, and as long as a script can be: going through
+    // its steps would take hours.
+    let endless = format!(
+        "(version: 1, steps: [(count: 1048576, hold: [{}Fast])])",
+        "Fast,".repeat(200_000)
+    );
+    refused(text(&endless), "1048576 steps");
     refused(text(&" ".repeat(MAX_SCRIPT + 1)), "1024 KiB");
     let file = |name: &str| PlayOptions {
         script_file: Some(name.to_owned()),
