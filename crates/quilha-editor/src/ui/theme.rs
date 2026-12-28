@@ -60,18 +60,18 @@ pub const S4: f32 = 16.0;
 pub const S5: f32 = 24.0;
 
 /// Of buttons and fields.
-pub const ROW: f32 = 26.0;
+pub const ROW: f32 = 28.0;
 pub const RADIUS: CornerRadius = CornerRadius::same(5);
 /// Of panels, cards and dialogs.
 pub const LARGE_RADIUS: CornerRadius = CornerRadius::same(8);
 /// Between the panels.
 pub const GAP: i8 = 3;
 
-pub const SMALL: f32 = 12.0;
-pub const BODY: f32 = 13.0;
-pub const TITLE: f32 = 13.0;
-pub const LARGE: f32 = 17.0;
-pub const HUGE: f32 = 26.0;
+pub const SMALL: f32 = 12.5;
+pub const BODY: f32 = 14.0;
+pub const TITLE: f32 = 14.0;
+pub const LARGE: f32 = 18.0;
+pub const HUGE: f32 = 32.0;
 
 /// The one of titles and of the main button.
 const STRONG: &str = "strong";

@@ -11,7 +11,7 @@ use egui::{
 use quilha_engine::AssetKind;
 use quilha_engine::scene::{
     Command, ComponentData, ComponentKind, ComponentSchema, EntityRecord, FieldSchema, FieldValue,
-    LightStatus, Model, schema,
+    LightStatus, Model, SceneErrors, schema,
 };
 
 use super::assets::Assets;
@@ -22,7 +22,7 @@ use crate::state::{Edit, Editor, Level, TextPlace};
 use crate::texts::{self, Language, label, note};
 
 /// Of the names of fields. The values take the rest.
-const LABELS: f32 = 112.0;
+const LABELS: f32 = 122.0;
 /// Of the number next to a slider.
 const NUMBER: f32 = 66.0;
 
@@ -97,7 +97,7 @@ impl Inspector {
                     hierarchy::nothing(ui, Icon::Search, text, "");
                 }
                 self.add(ui, pass, assets, &record);
-                ui.add_space(24.0);
+                ui.add_space(theme::S5);
             });
     }
 
@@ -135,16 +135,24 @@ impl Inspector {
                 self.search_component(ui, pass);
                 ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    let mut found = false;
-                    for &kind in ComponentKind::ALL {
-                        if record.component(kind).is_none()
+                    let kinds = ComponentKind::ALL.iter().copied().filter(|&kind| {
+                        record.component(kind).is_none()
                             && texts::finds_component(language, &self.search_new, kind.name())
-                        {
-                            found = true;
-                            self.offer(ui, pass, record, kind);
-                        }
+                    });
+                    // What can be chosen comes before what cannot.
+                    let (can, cannot): (Vec<_>, Vec<_>) =
+                        kinds.partition(|&kind| why_not(pass.editor, record, kind).is_none());
+                    for &kind in &can {
+                        self.offer(ui, pass, record, kind);
                     }
-                    if !found {
+                    if !cannot.is_empty() {
+                        ui.add_space(theme::S2);
+                        ui.label(theme::small(label::NOT_FOR_THIS.get(language)));
+                    }
+                    for &kind in &cannot {
+                        self.offer(ui, pass, record, kind);
+                    }
+                    if can.is_empty() && cannot.is_empty() {
                         ui.weak(note::NOTHING_FOUND.get(language));
                     }
                 });
@@ -174,11 +182,7 @@ impl Inspector {
         let language = pass.language;
         let data = kind.default_data();
         let is_model = kind == ComponentKind::Model;
-        let refused = match pass.editor.document().check_component(&record.id, &data) {
-            // It has no default: there is a list to choose from.
-            Err(errors) if !is_model => Some(errors),
-            _ => None,
-        };
+        let refused = why_not(pass.editor, record, kind);
         let schema = schema(kind);
         let name = texts::component(language, kind.name());
         let about = texts::about_component(language, &schema);
@@ -209,6 +213,14 @@ impl Inspector {
 }
 
 /// A component to add, with what it is for below its name.
+/// Why an entity cannot have a component of this kind.
+fn why_not(editor: &Editor, record: &EntityRecord, kind: ComponentKind) -> Option<SceneErrors> {
+    let data = kind.default_data();
+    let checked = editor.document().check_component(&record.id, &data);
+    // A model has no default: there is a list to choose from.
+    checked.err().filter(|_| kind != ComponentKind::Model)
+}
+
 fn offer_line(ui: &mut Ui, (icon, color): (Icon, Color32), name: &str, about: &str) -> Response {
     let width = ui.available_width();
     let about = ui.painter().layout(
@@ -292,7 +304,11 @@ fn summary(ui: &mut Ui, pass: &mut Pass<'_>) {
                 let (icon, color) = icons::of_component(kind);
                 let name = texts::component(language, kind.name());
                 let Some((id, value)) = found else {
-                    fact(ui, icon, theme::FAINT, name, label::ABSENT.get(language));
+                    let none = match kind {
+                        Kind::Fog | Kind::Walker => label::NOT_THERE,
+                        _ => label::ABSENT,
+                    };
+                    fact(ui, icon, theme::FAINT, name, none.get(language));
                     continue;
                 };
                 let item = Item {
@@ -308,15 +324,13 @@ fn summary(ui: &mut Ui, pass: &mut Pass<'_>) {
         });
         theme::card().show(ui, |ui| {
             ui.label(theme::title(label::LIGHT_AND_NOTICES.get(language)));
-            ui.horizontal_wrapped(|ui| {
-                let (icon, color) = match pass.light {
-                    LightStatus::Outdated | LightStatus::Missing => (Icon::Warning, theme::WARNING),
-                    LightStatus::Current => (Icon::Good, theme::GOOD),
-                    _ => (Icon::Info, theme::WEAK),
-                };
-                icons::show(ui, icon, 16.0, color);
-                ui.label(texts::light(pass.light).get(language));
-            });
+            let (icon, color) = match pass.light {
+                LightStatus::Outdated | LightStatus::Missing => (Icon::Warning, theme::WARNING),
+                LightStatus::Current => (Icon::Good, theme::GOOD),
+                _ => (Icon::Info, theme::WEAK),
+            };
+            let (text, _) = toolbar::light_text(pass);
+            fact(ui, icon, color, text.get(language), "");
             if matches!(pass.light, LightStatus::Outdated | LightStatus::Missing) {
                 let label = toolbar::bake_label(pass);
                 let free = !pass.editor.is_baking();
@@ -348,7 +362,7 @@ fn summary(ui: &mut Ui, pass: &mut Pass<'_>) {
 
 /// Something that is so, in the same columns as the lines to click.
 fn fact(ui: &mut Ui, icon: Icon, color: Color32, name: &str, value: &str) {
-    let size = vec2(ui.available_width(), 22.0);
+    let size = vec2(ui.available_width(), theme::ROW);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let middle = rect.center().y;
     icons::paint(
@@ -384,6 +398,7 @@ fn head(ui: &mut Ui, pass: &mut Pass<'_>, record: &EntityRecord) {
     row(
         ui,
         label::ID.get(language),
+        "",
         note::ID_FIXED.get(language),
         |ui| {
             let text = theme::small(id);
@@ -392,7 +407,7 @@ fn head(ui: &mut Ui, pass: &mut Pass<'_>, record: &EntityRecord) {
             pass.mark(ui, "inspector/id", &response);
         },
     );
-    row(ui, label::PARENT.get(language), "", |ui| {
+    row(ui, label::PARENT.get(language), "", "", |ui| {
         let parent = record.parent.as_deref();
         let width = ui.available_width();
         if let Some(parent) = choose_parent(ui, pass, "inspector/parent", parent, Some(id), width) {
@@ -466,7 +481,7 @@ fn chevron(ui: &Ui, rect: Rect, visuals: &egui::style::WidgetVisuals, _open: boo
 
 /// A name at the left and its control at the right, in the same columns
 /// everywhere.
-fn row(ui: &mut Ui, label: &str, tip: &str, control: impl FnOnce(&mut Ui)) {
+fn row(ui: &mut Ui, label: &str, unit: &str, tip: &str, control: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let size = vec2(LABELS, theme::ROW);
@@ -475,6 +490,14 @@ fn row(ui: &mut Ui, label: &str, tip: &str, control: impl FnOnce(&mut Ui)) {
             ui.set_min_size(size);
             let text = RichText::new(label).color(theme::WEAK);
             let name = ui.add(egui::Label::new(text).truncate());
+            if !unit.is_empty() {
+                ui.add_space(-2.0);
+                ui.label(
+                    RichText::new(format!("({unit})"))
+                        .size(theme::SMALL)
+                        .color(theme::WEAK),
+                );
+            }
             if !tip.is_empty() {
                 name.on_hover_text(tip);
             }
@@ -630,6 +653,7 @@ impl Section<'_> {
         row(
             ui,
             label::KIND.get(language),
+            "",
             &about(language, schema),
             |ui| {
                 let mark = format!("{}/variant", self.mark);
@@ -676,7 +700,13 @@ impl Section<'_> {
         let problems = problems(language, pass.editor, self.entity, kind, Some(field.name));
         let bad = !problems.is_empty();
         let name = texts::field(language, kind.name(), field.name);
-        row(ui, name, &tip(language, kind, field), |ui| match value {
+        // Three numbers have no room for it.
+        let unit = match value {
+            FieldValue::Vec3(_) => lone_unit(kind, field),
+            _ => "",
+        };
+        let tip = tip(language, kind, field);
+        row(ui, name, unit, &tip, |ui| match value {
             FieldValue::Number(value) => {
                 let mut width = ui.available_width();
                 let mut changes = Vec::new();
@@ -728,7 +758,10 @@ impl Section<'_> {
             value,
             limits: [field.min, field.max],
             letter,
-            unit: texts::unit(self.data.kind().name(), field.name),
+            unit: match letter {
+                Some(_) if !lone_unit(self.data.kind(), field).is_empty() => "",
+                _ => texts::unit(self.data.kind().name(), field.name),
+            },
             wrong,
         };
         let (response, changes) = number.show(ui, width);
@@ -970,6 +1003,14 @@ fn about(language: Language, schema: &ComponentSchema) -> String {
 
 /// The limits of a number that is easier to find by sliding than by typing: the
 /// ones that are close, and not by how many times.
+/// The unit that is told once, next to the name. Degrees fit after each number.
+fn lone_unit(kind: ComponentKind, field: &FieldSchema) -> &'static str {
+    match texts::unit(kind.name(), field.name) {
+        "°" => "",
+        unit => unit,
+    }
+}
+
 fn slides(kind: ComponentKind, field: &FieldSchema) -> Option<[f32; 2]> {
     let (low, high) = (field.min?, field.max?);
     let angle = texts::unit(kind.name(), field.name) == "°";
@@ -990,8 +1031,6 @@ fn tip(language: Language, kind: ComponentKind, field: &FieldSchema) -> String {
 
 #[cfg(test)]
 mod tests {
-    use quilha_engine::scene::schemas;
-
     use super::*;
 
     /// A name that is cut would have to be guessed.
@@ -1003,9 +1042,18 @@ mod tests {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             for language in Language::ALL {
                 let mut names = Vec::new();
-                for schema in schemas() {
-                    for field in &schema.fields {
-                        names.push(texts::field(language, schema.name, field.name).to_owned());
+                for &kind in ComponentKind::ALL {
+                    for field in &schema(kind).fields {
+                        let name = texts::field(language, kind.name(), field.name);
+                        let vector = matches!(
+                            kind.default_data().field(field.name),
+                            Some(FieldValue::Vec3(_))
+                        );
+                        // As `row` writes it.
+                        names.push(match lone_unit(kind, field) {
+                            unit if vector && !unit.is_empty() => format!("{name}  ({unit})"),
+                            _ => name.to_owned(),
+                        });
                     }
                 }
                 let labels = [label::NAME, label::ID, label::PARENT, label::KIND];

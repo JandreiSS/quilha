@@ -38,6 +38,9 @@ pub struct Preferences {
     pub recent: Vec<String>,
 }
 
+/// How large the interface may be, in percents.
+pub const SCALES: [u32; 5] = [90, 100, 110, 125, 150];
+
 /// The sizes are in points, and `None` until a person changes them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -49,6 +52,8 @@ pub struct PanelSizes {
     pub hide_inspector: bool,
     pub hide_bottom: bool,
     pub files_in_lines: bool,
+    /// One of [`SCALES`].
+    pub scale: Option<u32>,
 }
 
 impl Default for Preferences {
@@ -93,6 +98,7 @@ impl Preferences {
         ] {
             size.take_if(|size| !sane(f64::from(*size)));
         }
+        panels.scale.take_if(|scale| !SCALES.contains(scale));
         self.recent.truncate(MAX_RECENT);
         self
     }
@@ -326,6 +332,7 @@ mod tests {
         });
         let panels = PanelSizes {
             hierarchy: Some(250.0),
+            scale: Some(125),
             ..PanelSizes::default()
         };
         store.follow(&editor, panels);
@@ -393,7 +400,7 @@ mod tests {
         let folder = Folder::new("odd");
         folder.write(
             "(version: 1, grid: true, more: [1], snap: (0.0, inf), \
-             panels: (hierarchy: Some(NaN), bottom: Some(-3.0), inspector: Some(400.0)))",
+             panels: (hierarchy: Some(NaN), bottom: Some(-3.0), inspector: Some(400.0), scale: Some(700)))",
         );
         let store = folder.store();
         let expected = Preferences {

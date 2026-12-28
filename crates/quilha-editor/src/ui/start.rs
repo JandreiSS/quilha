@@ -8,8 +8,11 @@ use super::icons::{self, Icon};
 use super::{Act, Pass, dialogs, salted, theme, toolbar, widgets};
 use crate::texts::{self, label, note};
 
-/// Of all of it.
-const WIDTH: f32 = 920.0;
+/// Of all of it, at most.
+const WIDTH: f32 = 1360.0;
+/// Of the column at the right, with the recent scenes and the tips.
+const SIDE: f32 = 340.0;
+const BUTTON: f32 = 156.0;
 
 pub fn show(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets) {
     let frame = egui::Frame::new()
@@ -21,68 +24,128 @@ pub fn show(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets) {
     let page = egui::CentralPanel::no_frame().frame(frame);
     page.show(ui, |ui| {
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            let whole = ui.available_width();
-            let width = WIDTH.min(whole - 2.0 * theme::S5);
-            let side = ((whole - width) / 2.0).floor();
-            let top = ((ui.available_height() - 640.0) / 3.0).clamp(theme::S5, 120.0);
-            let left = ui.min_rect().left() + side;
+            let whole = ui.available_size();
+            let width = WIDTH.min(whole.x - 2.0 * theme::S5);
+            let side = ((whole.x - width) / 2.0).floor();
+            // Known from the last frame, to be a little above the middle.
+            let known = salted(&["start", "height"]);
+            let height = ui
+                .data(|data| data.get_temp::<f32>(known))
+                .unwrap_or(whole.y);
+            let top = ((whole.y - height) * 0.42).max(theme::S5).floor();
             let area = Rect::from_min_size(
-                pos2(left, ui.min_rect().top() + top),
+                ui.min_rect().min + vec2(side, top),
                 vec2(width, f32::INFINITY),
             );
             let builder = egui::UiBuilder::new()
                 .max_rect(area)
                 .layout(Layout::top_down(Align::Min));
             let used = ui.scope_builder(builder, |ui| contents(ui, pass, assets));
-            let below = used.response.rect.bottom() + theme::S5 - ui.min_rect().bottom();
+            let used = used.response.rect;
+            if used.height() != height {
+                ui.data_mut(|data| data.insert_temp(known, used.height()));
+                ui.ctx().request_repaint();
+            }
+            let below = used.bottom() + theme::S5 - ui.min_rect().bottom();
             ui.add_space(below.max(0.0));
         });
     });
 }
 
 fn contents(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets) {
-    let language = pass.language;
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
-        icons::logo(ui.painter(), rect.center(), 52.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
+        icons::logo(ui.painter(), rect.center(), 60.0);
         ui.add_space(theme::S2);
         ui.vertical(|ui| {
-            ui.add_space(4.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
             let title = egui::RichText::new("Quilha").font(theme::strong(theme::HUGE));
             ui.label(title.color(theme::BRIGHT));
-            ui.label(theme::small(note::WELCOME.get(language)));
+            let welcome = egui::RichText::new(note::WELCOME.get(pass.language));
+            ui.label(welcome.color(theme::WEAK));
         });
-    });
-    ui.add_space(theme::S4);
-    ui.horizontal(|ui| {
-        for (name, icon, label, act, main) in [
-            ("new", Icon::New, label::NEW_ITEM, Act::New, true),
-            ("open", Icon::Open, label::OPEN_ITEM, Act::Open, false),
-        ] {
-            let label = label.get(language);
-            let button = widgets::wide_button(ui, Some(icon), label, true, main, Some(150.0));
-            pass.mark(ui, &format!("start/{name}"), &button);
-            if button.on_hover_text(act.tip(language)).clicked() {
-                pass.acts.push(act);
-            }
-        }
-        let label = label::EMPTY_START.get(language);
-        let empty = widgets::wide_button(ui, Some(Icon::Scene), label, true, false, Some(150.0));
-        pass.mark(ui, "start/empty", &empty);
-        let help = note::EMPTY_START_HELP.get(language);
-        if empty.on_hover_text(help).clicked() {
-            pass.shown.start = false;
+        if ui.available_width() > 3.0 * BUTTON + theme::S5 {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                buttons(ui, pass, true);
+            });
         }
     });
     ui.add_space(theme::S5);
+    let whole = ui.available_width();
+    if whole < 3.0 * SIDE {
+        if whole <= 3.0 * BUTTON + theme::S5 + 240.0 {
+            ui.horizontal(|ui| buttons(ui, pass, false));
+            ui.add_space(theme::S4);
+        }
+        scenes(ui, pass, assets);
+        ui.add_space(theme::S4);
+        aside(ui, pass);
+        return;
+    }
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::S5;
+        ui.vertical(|ui| {
+            ui.set_width(whole - SIDE - theme::S5);
+            scenes(ui, pass, assets);
+        });
+        ui.vertical(|ui| {
+            ui.set_width(SIDE);
+            aside(ui, pass);
+        });
+    });
+}
 
+/// `last_first` is for a layout from the right.
+fn buttons(ui: &mut Ui, pass: &mut Pass<'_>, last_first: bool) {
+    let language = pass.language;
+    let mut order = ["new", "open", "empty"];
+    if last_first {
+        order.reverse();
+    }
+    for name in order {
+        let (icon, label, tip) = match name {
+            "new" => (Icon::New, label::NEW_ITEM, Act::New.tip(language)),
+            "open" => (Icon::Open, label::OPEN_ITEM, Act::Open.tip(language)),
+            _ => {
+                let help = note::EMPTY_START_HELP.get(language);
+                (Icon::Scene, label::EMPTY_START, help.to_owned())
+            }
+        };
+        let label = label.get(language);
+        let main = name == "new";
+        let button = widgets::wide_button(ui, Some(icon), label, true, main, Some(BUTTON));
+        pass.mark(ui, &format!("start/{name}"), &button);
+        if button.on_hover_text(tip).clicked() {
+            match name {
+                "new" => pass.acts.push(Act::New),
+                "open" => pass.acts.push(Act::Open),
+                _ => pass.shown.start = false,
+            }
+        }
+    }
+}
+
+fn scenes(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets) {
+    let language = pass.language;
+    ui.label(theme::title(label::PROJECT_SCENES.get(language)));
+    ui.add_space(theme::S1);
+    let scenes = assets.of(AssetKind::Scene);
+    if scenes.is_empty() {
+        ui.label(theme::small(note::NO_SCENES.get(language)));
+    }
+    tiles(ui, pass, &scenes);
+}
+
+/// The recent scenes and what to know first.
+fn aside(ui: &mut Ui, pass: &mut Pass<'_>) {
+    let language = pass.language;
     let recent = pass.recent;
     if !recent.is_empty() {
         ui.label(theme::title(label::RECENT.get(language)));
         ui.add_space(theme::S1);
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
-            for (index, path) in recent.iter().take(4).enumerate() {
+            for (index, path) in recent.iter().take(5).enumerate() {
                 let line = dialogs::scene_line(ui, path, "", false);
                 pass.mark(ui, &format!("start/recent/{index}"), &line);
                 if line.clicked() {
@@ -92,31 +155,29 @@ fn contents(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets) {
         });
         ui.add_space(theme::S4);
     }
-
-    ui.label(theme::title(label::PROJECT_SCENES.get(language)));
-    ui.add_space(theme::S1);
-    let scenes = assets.of(AssetKind::Scene);
-    if scenes.is_empty() {
-        ui.label(theme::small(note::NO_SCENES.get(language)));
-    }
-    tiles(ui, pass, &scenes);
-    ui.add_space(theme::S4);
     ui.label(theme::title(label::TIPS.get(language)));
     ui.add_space(theme::S1);
-    for (icon, tip) in texts::TIPS {
-        ui.horizontal(|ui| {
-            icons::show(ui, icon, 16.0, theme::ACCENT);
-            ui.add(egui::Label::new(theme::small(tip.get(language))).wrap());
-        });
-    }
+    theme::card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = theme::S2;
+        for (icon, tip) in texts::TIPS {
+            ui.horizontal_top(|ui| {
+                icons::show(ui, icon, 20.0, theme::ACCENT);
+                ui.add_space(theme::S1);
+                let text = egui::RichText::new(tip.get(language)).color(theme::TEXT);
+                ui.add(egui::Label::new(text).wrap());
+            });
+        }
+    });
 }
 
 fn tiles(ui: &mut Ui, pass: &mut Pass<'_>, scenes: &[&Asset]) {
     const GAP: f32 = 10.0;
     let whole = ui.available_width();
-    let columns = ((whole + GAP) / (200.0 + GAP)).floor().max(1.0);
+    let least = if whole > 800.0 { 290.0 } else { 200.0 };
+    let columns = ((whole + GAP) / (least + GAP)).floor().max(1.0);
     let width = ((whole + GAP) / columns - GAP).floor();
-    let height = (width * 0.56).round() + 46.0;
+    let height = (width * 0.56).round() + 50.0;
     for line in scenes.chunks(columns as usize) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = GAP;
@@ -136,17 +197,17 @@ fn tiles(ui: &mut Ui, pass: &mut Pass<'_>, scenes: &[&Asset]) {
                 ui.painter().rect_filled(rect, theme::LARGE_RADIUS, fill);
                 let picture = Rect::from_min_max(
                     rect.min + vec2(5.0, 5.0),
-                    pos2(rect.right() - 5.0, rect.bottom() - 43.0),
+                    pos2(rect.right() - 5.0, rect.bottom() - 47.0),
                 );
                 thumbnail(ui, pass, scene, picture, icons::SCENE);
                 let (folder, name) = scene.path.rsplit_once('/').unwrap_or(("", &scene.path));
                 let line = |top: f32| {
                     let from = pos2(rect.left() + 10.0, rect.bottom() - top);
-                    Rect::from_min_size(from, vec2(width - 20.0, 17.0))
+                    Rect::from_min_size(from, vec2(width - 20.0, 18.0))
                 };
                 let (body, small) = (theme::font(theme::BODY), theme::font(theme::SMALL));
-                widgets::line(ui, line(39.0), name, body, theme::BRIGHT);
-                widgets::line(ui, line(22.0), folder, small, theme::WEAK);
+                widgets::line(ui, line(43.0), name, body, theme::BRIGHT);
+                widgets::folder(ui, line(24.0), folder, small, theme::WEAK);
             }
         });
         ui.add_space(4.0);

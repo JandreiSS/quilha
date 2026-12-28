@@ -103,7 +103,9 @@ impl Harness {
 
     /// One frame with what happened since the last.
     pub fn frame(&mut self, events: Vec<Event>) -> Result<(), EditorError> {
-        let (width, height) = (self.size.0 as f32, self.size.1 as f32);
+        // In points, as the window tells it.
+        let zoom = self.bench.context().zoom_factor();
+        let (width, height) = (self.size.0 as f32 / zoom, self.size.1 as f32 / zoom);
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, height))),
             time: Some(self.time),

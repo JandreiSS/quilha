@@ -339,7 +339,8 @@ impl Viewport {
             }
             painter.circle(at, 12.0, VEIL, Stroke::new(1.0, color.gamma_multiply(0.7)));
             icons::paint(painter, icon, at, 16.0, color);
-            if selected || hovered {
+            // The selected one is told by the inspector, and its handles are here.
+            if hovered {
                 let font = theme::font(theme::BODY);
                 let galley = painter.layout_no_wrap(record.name.clone(), font, theme::BRIGHT);
                 let size = galley.size() + vec2(12.0, 4.0);

@@ -2,8 +2,8 @@
 
 use egui::containers::menu::{MenuBar, MenuButton, SubMenu};
 use egui::{
-    Align, Align2, Button, CornerRadius, Layout, Margin, Popup, Rect, Response, RichText, Sense,
-    Ui, pos2, vec2,
+    Align, Align2, Button, Color32, CornerRadius, Layout, Margin, Popup, Rect, Response, RichText,
+    Sense, Ui, pos2, vec2,
 };
 use quilha_engine::AssetKind;
 use quilha_engine::scene::{ComponentKind, LightStatus};
@@ -12,6 +12,7 @@ use super::assets::Assets;
 use super::icons::{self, Icon};
 use super::widgets::{self, Item};
 use super::{Act, Pass, Tab, theme};
+use crate::prefs::SCALES;
 use crate::state::{Colliders, Edit, Editor, Template};
 use crate::texts::{self, Language, Text, label, note};
 
@@ -29,7 +30,8 @@ pub fn way_to(mark: &str) -> Option<&'static str> {
         "toolbar/language" => "menubar/view",
         _ if start("toolbar/language/") => "toolbar/language",
         _ if start("toolbar/recent/") => "toolbar/recent",
-        "menubar/view/colliders" => "menubar/view",
+        "menubar/view/colliders" | "menubar/view/scale" => "menubar/view",
+        _ if start("menubar/view/scale/") => "menubar/view/scale",
         _ if start("menubar/view/colliders/") => "menubar/view/colliders",
         _ if start("menubar/create/model/") => "menubar/create/model",
         _ if start("menubar/file/") => "menubar/file",
@@ -375,6 +377,24 @@ fn view(ui: &mut Ui, pass: &mut Pass<'_>) {
         }
     }
     ui.separator();
+    let label = label::INTERFACE_SIZE.get(language);
+    let item = Item::new(Icon::InterfaceSize, label);
+    submenu(ui, pass, "menubar/view/scale", item, |ui, pass| {
+        let now = pass.shown.scale().min(pass.shown.most);
+        for scale in SCALES {
+            let label = format!("{scale}%");
+            let item = Item {
+                enabled: scale <= pass.shown.most,
+                ..Item::choice(&label, scale == now)
+            };
+            let response = item.show(ui, pass, &format!("menubar/view/scale/{scale}"));
+            let help = note::SCALE_HELP.get(language);
+            let response = response.on_hover_text(help).on_disabled_hover_text(help);
+            if response.clicked() {
+                pass.shown.scale = (scale != 100).then_some(scale);
+            }
+        }
+    });
     // In both, for who chose the wrong one.
     let item = Item::new(Icon::Language, note::LANGUAGE_HELP.get(language));
     submenu(ui, pass, "toolbar/language", item, |ui, pass| {
@@ -496,7 +516,7 @@ fn panels(ui: &mut Ui, pass: &mut Pass<'_>) {
         ),
     ] {
         let tip = texts::show_panel(language, label.get(language), on);
-        let response = widgets::icon_button(ui, icon, &tip, true, on);
+        let response = widgets::quiet_button(ui, icon, &tip, on);
         pass.mark(ui, &format!("toolbar/panel/{name}"), &response);
         if response.clicked() {
             match name {
@@ -540,9 +560,18 @@ fn bake(ui: &mut Ui, pass: &mut Pass<'_>) {
     } else {
         note::NOTHING_TO_BAKE.get(language).to_owned()
     };
-    let response = widgets::icon_button(ui, Icon::Bake, &tip, enabled, false);
-    pass.mark(ui, "toolbar/bake", &response);
     let old = matches!(pass.light, LightStatus::Outdated | LightStatus::Missing);
+    // Words, when there is something to do.
+    let told = (old || pass.editor.is_baking()) && ui.ctx().content_rect().width() >= 1100.0;
+    let response = if told {
+        let label = bake_label(pass);
+        widgets::wide_button(ui, Some(Icon::Bake), label, enabled, false, None)
+            .on_hover_text(&tip)
+            .on_disabled_hover_text(&tip)
+    } else {
+        widgets::icon_button(ui, Icon::Bake, &tip, enabled, false)
+    };
+    pass.mark(ui, "toolbar/bake", &response);
     if old && enabled {
         let at = response.rect.right_top() + vec2(-6.0, 6.0);
         ui.painter().circle_filled(at, 3.5, theme::WARNING);
@@ -605,7 +634,7 @@ pub fn status(ui: &mut Ui, pass: &mut Pass<'_>, hint: &[(Icon, Text)]) {
         .fill(theme::BACK)
         .inner_margin(Margin::symmetric(10, 2));
     let bar = egui::Panel::bottom("status")
-        .exact_size(24.0)
+        .exact_size(26.0)
         .frame(frame)
         .show_separator_line(false);
     bar.show(ui, |ui| {
@@ -672,15 +701,20 @@ fn snap(pass: &Pass<'_>) -> String {
     }
 }
 
-fn light(ui: &mut Ui, pass: &mut Pass<'_>) {
-    let language = pass.language;
-    let (text, color) = match pass.light {
+/// How the baked light is, in a few words.
+pub fn light_text(pass: &Pass<'_>) -> (Text, Color32) {
+    match pass.light {
         _ if pass.editor.is_baking() => (label::BAKING, theme::ACCENT),
         LightStatus::Outdated => (note::LIGHT_OLD, theme::WARNING),
         LightStatus::Missing => (note::LIGHT_MISSING, theme::WARNING),
         LightStatus::Current => (note::LIGHT_CURRENT, theme::WEAK),
-        _ => return,
-    };
+        LightStatus::NotUsed | LightStatus::Unknown => (texts::light(pass.light), theme::WEAK),
+    }
+}
+
+fn light(ui: &mut Ui, pass: &mut Pass<'_>) {
+    let language = pass.language;
+    let (text, color) = light_text(pass);
     let text = RichText::new(text.get(language))
         .size(theme::SMALL)
         .color(color);

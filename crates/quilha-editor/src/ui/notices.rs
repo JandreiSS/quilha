@@ -46,21 +46,31 @@ pub fn conflict(ui: &mut Ui, pass: &mut Pass<'_>) {
         .frame(frame)
         .show_separator_line(false);
     strip.show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            icons::show(ui, Icon::Warning, 20.0, theme::WARNING);
+        ui.horizontal(|ui| {
             let text = if pass.editor.has_unsaved() {
                 note::CONFLICT.get(language)
             } else {
                 note::CONFLICT_REDO.get(language)
             };
-            ui.label(egui::RichText::new(text).color(theme::BRIGHT));
-            ui.add_space(theme::S2);
+            icons::show(ui, Icon::Warning, 20.0, theme::WARNING);
             let mut choice = |ui: &mut Ui, name: &str, label: &str| {
                 toolbar::button(ui, pass, &format!("conflict/{name}"), label, true, label)
             };
-            let reload = choice(ui, "reload", label::RELOAD_AND_LOSE.get(language));
-            let keep = choice(ui, "keep-mine", label::KEEP_MINE.get(language));
-            let save_as = choice(ui, "save-as", label::SAVE_AS.get(language));
+            // The buttons take their place first, from the right, and the text the rest.
+            let layout = Layout::right_to_left(Align::Center);
+            let [reload, keep, save_as] = ui
+                .with_layout(layout, |ui| {
+                    let save_as = choice(ui, "save-as", label::SAVE_AS.get(language));
+                    let keep = choice(ui, "keep-mine", label::KEEP_MINE.get(language));
+                    let reload = choice(ui, "reload", label::RELOAD_AND_LOSE.get(language));
+                    ui.add_space(theme::S2);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        let text = egui::RichText::new(text).color(theme::BRIGHT);
+                        ui.add(egui::Label::new(text).wrap());
+                    });
+                    [reload, keep, save_as]
+                })
+                .inner;
             if reload {
                 pass.edits.push(Edit::Reload { discard: true });
             }

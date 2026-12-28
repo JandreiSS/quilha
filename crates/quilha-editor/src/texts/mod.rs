@@ -259,8 +259,11 @@ pub mod label {
     pub const SHAPES: Text = text("Shapes", "Formas");
     pub const LIGHTS: Text = text("Lights", "Luzes");
     pub const BODIES: Text = text("Physics bodies", "Corpos físicos");
-    pub const AMBIENCE: Text = text("Single in the scene", "Únicos na cena");
+    pub const AMBIENCE: Text = text("Ambience and character", "Ambiente e personagem");
     pub const ABSENT: Text = text("default", "padrão");
+    pub const NOT_THERE: Text = text("none", "não há");
+    pub const NOT_FOR_THIS: Text = text("Not possible here", "Não é possível aqui");
+    pub const INTERFACE_SIZE: Text = text("Size of the interface", "Tamanho da interface");
     pub const LIGHT_AND_NOTICES: Text = text("Light and messages", "Luz e avisos");
     pub const OBJECT: Text = text("Object", "Objeto");
     pub const WORLD: Text = text("World", "Mundo");
@@ -302,14 +305,18 @@ pub mod note {
     use super::{Text, text};
 
     pub const CONFLICT: Text = text(
-        "The file changed on disk and you have changes that were not saved. Choose between \
-         reloading, keeping yours or saving under another name",
-        "O arquivo mudou no disco e você tem mudanças que não foram salvas. Escolha entre \
-         recarregar, manter as suas ou salvar com outro nome",
+        "The file changed on disk, and you have changes that were not saved",
+        "O arquivo mudou no disco, e você tem mudanças que não foram salvas",
     );
     pub const CONFLICT_REDO: Text = text(
         "The file changed on disk. Reloading drops what you can still redo",
         "O arquivo mudou no disco. Recarregar apaga o que você ainda pode refazer",
+    );
+    pub const SCALE_HELP: Text = text(
+        "Ctrl+= makes it larger, Ctrl+- smaller and Ctrl+0 goes back to 100%. Sizes for which \
+         the window is too small are off",
+        "Ctrl+= aumenta, Ctrl+- diminui e Ctrl+0 volta a 100%. Os tamanhos para os quais a \
+         janela é pequena demais ficam desligados",
     );
     pub const MISSING: Text = text(
         "The file of the scene is not on the disk anymore. Save to write it again",
@@ -714,6 +721,12 @@ pub(crate) fn act(act: Act) -> Text {
             "Use the axes of the object or of the world to move and turn",
             "Usar os eixos do objeto ou do mundo para mover e girar",
         ),
+        Act::Larger => text("Make the interface larger", "Aumentar a interface"),
+        Act::Smaller => text("Make the interface smaller", "Diminuir a interface"),
+        Act::NormalSize => text(
+            "Give the interface its normal size",
+            "Voltar a interface ao tamanho normal",
+        ),
         Act::Play => text(
             "Play the game with the scene as it is now",
             "Testar o jogo com a cena como está agora",
@@ -730,6 +743,9 @@ pub(crate) fn act(act: Act) -> Text {
 pub(crate) fn act_name(act: Act) -> Text {
     match act {
         Act::New => label::NEW_SCENE,
+        Act::Larger => text("Larger interface", "Interface maior"),
+        Act::Smaller => text("Smaller interface", "Interface menor"),
+        Act::NormalSize => text("Interface at 100%", "Interface em 100%"),
         Act::Open => label::OPEN_SCENE,
         Act::Save => label::SAVE,
         Act::SaveAs => label::SAVE_AS,

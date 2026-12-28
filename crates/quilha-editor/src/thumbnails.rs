@@ -35,7 +35,7 @@ const MOST_DRAWN: u32 = 12;
 /// Files in the folder of the cache, about 0.2 MB each.
 const MOST_KEPT: usize = 400;
 /// Changes with how the pictures are drawn, or older ones would be used.
-const LOOKS: u32 = 1;
+const LOOKS: u32 = 2;
 const MAGIC: &[u8; 8] = b"QUILHAT1";
 
 /// What tells one version of a file from another.
@@ -286,7 +286,7 @@ impl Studio {
         let meshes = upload_model(&model, &self.gpu, &mut self.renderer).ok()?;
         let radius = (low.distance(high) * 0.5).max(1e-3);
         let center = (low + high) * 0.5;
-        let color = Vec3::new(0.055, 0.062, 0.072);
+        let color = Vec3::new(0.026, 0.03, 0.036);
         let floor = Object {
             shape: Shape::Plane,
             transform: Mat4::from_translation(center.with_y(low.y - radius * 0.002))

@@ -194,6 +194,7 @@ fn caption_field(
     }
     let field = widgets::field(text, id).desired_width(ui.available_width());
     let response = ui.add(field.cursor_at_end(true));
+    widgets::focus_ring(ui, response.rect, &response);
     pass.mark(ui, mark, &response);
     response.changed()
 }
@@ -337,7 +338,7 @@ pub fn scene_line(ui: &mut Ui, path: &str, right: &str, chosen: bool) -> Respons
     let font = theme::font(theme::BODY);
     let after = widgets::line(ui, place(left), name, font, theme::BRIGHT);
     if place(after + 10.0).width() > 40.0 {
-        widgets::line(ui, place(after + 10.0), folder, small(), theme::WEAK);
+        widgets::folder(ui, place(after + 10.0), folder, small(), theme::WEAK);
     }
     response
 }

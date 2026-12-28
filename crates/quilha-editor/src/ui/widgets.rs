@@ -38,6 +38,10 @@ pub struct Number {
     pub wrong: bool,
 }
 
+/// With less than this, the letter of a number gives its place to the digits, and
+/// only its color stays.
+const NARROW: f32 = 64.0;
+
 impl Number {
     pub fn show(self, ui: &mut Ui, width: f32) -> (Response, Vec<Change<f32>>) {
         let id = self.id;
@@ -61,13 +65,14 @@ impl Number {
             }
             ui.data_mut(|data| data.insert_temp(last, self.value));
             let margin = egui::Margin {
-                left: self.start() as i8,
+                left: self.start(width) as i8,
                 right: 4,
                 top: 4,
                 bottom: 4,
             };
             let edit = field(text, id).margin(margin).desired_width(width);
             let response = ui.put(rect, edit);
+            outline(ui, rect, theme::ACCENT);
             let number = parse(text);
             if response.changed() {
                 changes.extend(number.map(Change::Show));
@@ -100,7 +105,17 @@ impl Number {
             }
             response.on_hover_cursor(CursorIcon::ResizeHorizontal)
         };
-        if let Some((letter, color)) = self.letter {
+        if let Some((_, color)) = self.letter
+            && width < NARROW
+        {
+            let line = Rect::from_min_size(rect.min, vec2(3.0, rect.height()));
+            let corner = egui::CornerRadius {
+                nw: 5,
+                sw: 5,
+                ..Default::default()
+            };
+            ui.painter().rect_filled(line, corner, color);
+        } else if let Some((letter, color)) = self.letter {
             let at = pos2(rect.left() + 11.0, rect.center().y);
             let font = theme::strong(theme::SMALL);
             let painter = ui.painter();
@@ -160,8 +175,12 @@ impl Number {
     }
 
     /// Where the value starts.
-    fn start(&self) -> f32 {
-        if self.letter.is_some() { 21.0 } else { 8.0 }
+    fn start(&self, width: f32) -> f32 {
+        if self.letter.is_some() && width >= NARROW {
+            21.0
+        } else {
+            8.0
+        }
     }
 
     fn paint(&self, ui: &Ui, rect: Rect, response: &Response) {
@@ -171,7 +190,7 @@ impl Number {
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         let font = theme::font(theme::BODY);
         let color = ui.visuals().text_color();
-        let left = rect.left() + self.start();
+        let left = rect.left() + self.start(rect.width());
         let value = painter.layout_no_wrap(shown(self.value), font.clone(), color);
         let at = pos2(left, rect.center().y - value.size().y / 2.0);
         let unit = painter.layout_no_wrap(self.unit.to_owned(), font, theme::WEAK);
@@ -275,7 +294,7 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
     response
 }
 
-fn focus_ring(ui: &Ui, rect: Rect, response: &Response) {
+pub fn focus_ring(ui: &Ui, rect: Rect, response: &Response) {
     if response.has_focus() {
         outline(ui, rect, theme::ACCENT);
     }
@@ -305,6 +324,21 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, tip: &str, enabled: bool, on: bool) 
     ui.add_enabled(enabled, button)
         .on_hover_text(tip)
         .on_disabled_hover_text(tip)
+}
+
+/// Like [`icon_button`], for what is on most of the time and is not the thing to
+/// look at.
+pub fn quiet_button(ui: &mut Ui, icon: Icon, tip: &str, on: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(28.0, theme::ROW), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, on, tip));
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, theme::RADIUS, theme::HOVERED);
+    }
+    let color = if on { theme::TEXT } else { theme::FAINT };
+    icons::paint(ui.painter(), icon, rect.center(), 16.0, color);
+    focus_ring(ui, rect, &response);
+    response.on_hover_text(tip)
 }
 
 /// The one thing to do next, or a quiet one with a sign.
@@ -553,6 +587,7 @@ pub fn search(
     let edit = field(text, id).margin(margin).hint_text(hint);
     let response = ui.put(rect, edit.desired_width(width));
     pass.mark(ui, mark, &response);
+    focus_ring(ui, rect, &response);
     let at = pos2(rect.left() + 15.0, rect.center().y);
     icons::paint(ui.painter(), Icon::Search, at, 16.0, theme::WEAK);
     if !text.is_empty() {
@@ -572,6 +607,24 @@ pub fn search(
         }
     }
     response
+}
+
+/// Like [`line`], for a folder: what is cut is its start, which says the least.
+pub fn folder(ui: &Ui, rect: Rect, path: &str, font: FontId, color: Color32) {
+    let fits = |text: &str| {
+        let text = text.to_owned();
+        let galley = ui.painter().layout_no_wrap(text, font.clone(), color);
+        galley.size().x <= rect.width()
+    };
+    let mut shown = path.to_owned();
+    let mut rest = path;
+    while !fits(&shown)
+        && let Some((_, end)) = rest.split_once('/')
+    {
+        rest = end;
+        shown = format!("…/{end}");
+    }
+    line(ui, rect, &shown, font, color);
 }
 
 /// How many there are, in a pill.
@@ -645,6 +698,7 @@ pub fn text(
         rect,
         field(&mut text, id).desired_width(width).hint_text(hint),
     );
+    focus_ring(ui, rect, &response);
     if wrong {
         outline(ui, rect, theme::ERROR);
     }

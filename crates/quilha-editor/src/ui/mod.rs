@@ -25,7 +25,7 @@ use egui::{Align, Context, Id, Key, Rect, Response, TextureId, Ui};
 use quilha_engine::scene::{Command, LightStatus};
 
 use crate::gizmo::Axes;
-use crate::prefs::PanelSizes;
+use crate::prefs::{PanelSizes, SCALES};
 use crate::state::{Edit, Editor};
 use crate::texts::{self, Language};
 use crate::thumbnails::Thumbnails;
@@ -103,8 +103,39 @@ pub(crate) struct Shown {
     pub tab: Tab,
     /// The files in lines, instead of in tiles.
     pub lines: bool,
+    /// How large all of it is wanted, in percents, and the most there is room for.
+    pub scale: Option<u32>,
+    pub most: u32,
     /// The first screen, for as long as there is no scene.
     pub start: bool,
+}
+
+impl Shown {
+    pub fn scale(&self) -> u32 {
+        self.scale.unwrap_or(100)
+    }
+
+    /// The next size there is, up or down.
+    fn step(&self, up: bool) -> Option<u32> {
+        let now = self.scale().min(self.most);
+        if up {
+            let mut sizes = SCALES.into_iter();
+            sizes.find(|&size| size > now && size <= self.most)
+        } else {
+            SCALES.into_iter().rev().find(|&size| size < now)
+        }
+    }
+}
+
+/// The largest size with which the panels still fit in the window.
+fn most_scale(ctx: &Context) -> u32 {
+    let window = ctx.content_rect().size() * ctx.zoom_factor();
+    let (width, height) = crate::SMALLEST;
+    let fits = |size: &u32| {
+        let window = window * 100.0 / *size as f32;
+        *size <= 100 || (window.x >= width as f32 - 0.5 && window.y >= height as f32 - 0.5)
+    };
+    SCALES.into_iter().rev().find(fits).unwrap_or(100)
 }
 
 /// Of the panel at the bottom.
@@ -197,6 +228,10 @@ pub(crate) enum Act {
     Frame,
     /// The other axes for the handles.
     Axes,
+    /// The interface.
+    Larger,
+    Smaller,
+    NormalSize,
     Play,
     Escape,
     Shortcuts,
@@ -222,7 +257,7 @@ const fn shortcut(act: Act, key: Key, ctrl: bool, shift: bool, text: &'static st
 }
 
 /// The first of each act is the one to teach.
-const SHORTCUTS: [Shortcut; 16] = [
+const SHORTCUTS: [Shortcut; 21] = [
     shortcut(Act::New, Key::N, true, false, "Ctrl+N"),
     shortcut(Act::Open, Key::O, true, false, "Ctrl+O"),
     shortcut(Act::Save, Key::S, true, false, "Ctrl+S"),
@@ -235,6 +270,11 @@ const SHORTCUTS: [Shortcut; 16] = [
     shortcut(Act::Rename, Key::F2, false, false, "F2"),
     shortcut(Act::Frame, Key::F, false, false, "F"),
     shortcut(Act::Axes, Key::X, false, false, "X"),
+    shortcut(Act::Larger, Key::Equals, true, false, "Ctrl+="),
+    shortcut(Act::Larger, Key::Plus, true, false, "Ctrl++"),
+    shortcut(Act::Larger, Key::Plus, true, true, "Ctrl++"),
+    shortcut(Act::Smaller, Key::Minus, true, false, "Ctrl+-"),
+    shortcut(Act::NormalSize, Key::Num0, true, false, "Ctrl+0"),
     shortcut(Act::Escape, Key::Escape, false, false, "Esc"),
     shortcut(Act::Play, Key::F5, false, false, "F5"),
     shortcut(Act::Shortcuts, Key::F1, false, false, "F1"),
@@ -273,6 +313,8 @@ impl Act {
             Self::Redo => editor.document().can_redo(),
             Self::Duplicate | Self::Delete | Self::Rename => editor.selection().is_some(),
             Self::Frame => !editor.document().entities().is_empty(),
+            Self::Larger | Self::Smaller => pass.shown.step(self == Self::Larger).is_some(),
+            Self::NormalSize => pass.shown.scale() != 100,
             Self::Play => !editor.is_playing(),
             _ => true,
         }
@@ -337,7 +379,11 @@ impl Interface {
     pub fn new(ctx: &Context) -> Self {
         theme::apply(ctx);
         // The camera moves once per frame, whatever the panels need to settle.
-        ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+        ctx.options_mut(|options| {
+            options.max_passes = std::num::NonZeroUsize::MIN;
+            // There are only some sizes, and they are remembered.
+            options.zoom_with_keyboard = false;
+        });
         Self {
             marks: Marks::default(),
             panels: Panels::default(),
@@ -348,6 +394,8 @@ impl Interface {
                 bottom: true,
                 tab: Tab::Files,
                 lines: false,
+                scale: None,
+                most: 100,
                 start: true,
             },
             recent: Vec::new(),
@@ -369,6 +417,7 @@ impl Interface {
             hide_inspector: !self.shown.inspector,
             hide_bottom: !self.shown.bottom,
             files_in_lines: self.shown.lines,
+            scale: self.shown.scale,
         }
     }
 
@@ -381,6 +430,7 @@ impl Interface {
         self.shown.inspector = !sizes.hide_inspector;
         self.shown.bottom = !sizes.hide_bottom;
         self.shown.lines = sizes.files_in_lines;
+        self.shown.scale = sizes.scale;
     }
 
     /// The scenes to offer, by their whole paths. Others than the ones of the
@@ -432,6 +482,7 @@ impl Interface {
     pub fn show(&mut self, ui: &mut Ui, editor: &mut Editor, picture: Option<Picture>) -> UiOutput {
         self.look_again(editor);
         self.marks.known.clear();
+        self.shown.most = most_scale(ui.ctx());
         let language = editor.language;
         self.tell(editor);
         let starting = self.shown.start && is_blank(editor);
@@ -520,6 +571,9 @@ impl Interface {
         self.text_field = pass.text_field;
         output.edits = pass.edits;
         self.typing = ui.ctx().text_edit_focused();
+        let zoom = self.shown.scale().min(self.shown.most) as f32 / 100.0;
+        // From the next frame on.
+        ui.ctx().set_zoom_factor(zoom);
         output
     }
 
@@ -564,7 +618,7 @@ fn around(ui: &mut Ui, pass: &mut Pass<'_>, panels: &mut Panels, sizes: &mut Siz
     let area = ui.available_rect_before_wrap();
     ui.painter().rect_filled(area, 0.0, theme::BACK);
     if pass.shown.bottom {
-        let (size, range) = sizes.bottom.range(window.y, 250.0, 130.0, 0.27, 0.45);
+        let (size, range) = sizes.bottom.range(window.y, 264.0, 130.0, 0.27, 0.45);
         let bottom = egui::Panel::bottom("bottom")
             .default_size(size)
             .size_range(range)
@@ -590,7 +644,7 @@ fn around(ui: &mut Ui, pass: &mut Pass<'_>, panels: &mut Panels, sizes: &mut Siz
             .follow(ui, "hierarchy", hierarchy.response.rect.width());
     }
     if pass.shown.inspector {
-        let (size, range) = sizes.inspector.range(window.x, 390.0, 320.0, 0.34, 0.38);
+        let (size, range) = sizes.inspector.range(window.x, 410.0, 320.0, 0.34, 0.38);
         let inspector = egui::Panel::right("inspector")
             .default_size(size)
             .size_range(range)
@@ -745,6 +799,10 @@ impl Panels {
                     Axes::World => Axes::Object,
                 };
             }
+            Act::Larger | Act::Smaller => {
+                pass.shown.scale = pass.shown.step(act == Act::Larger).or(pass.shown.scale);
+            }
+            Act::NormalSize => pass.shown.scale = None,
             Act::Play => pass.edits.push(Edit::Play),
             Act::Escape => {
                 if self.viewport.take_escape() {

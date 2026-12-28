@@ -149,13 +149,13 @@ impl Assets {
     }
 
     fn tiles(&mut self, ui: &mut Ui, pass: &mut Pass<'_>, shown: &[Asset]) {
-        const LEAST: f32 = 124.0;
+        const LEAST: f32 = 136.0;
         const GAP: f32 = 6.0;
         let whole = ui.available_width();
         let columns = ((whole + GAP) / (LEAST + GAP)).floor().max(1.0);
         // They take all the width, but few files do not become huge.
         let width = ((whole + GAP) / columns - GAP).min(LEAST * 1.25).floor();
-        let height = (width * 0.62).round() + 42.0;
+        let height = (width * 0.62).round() + 46.0;
         let lines = shown.len().div_ceil(columns as usize) as f32;
         let size = vec2(whole, lines * (height + GAP) - GAP);
         let (_, area) = ui.allocate_space(size);
@@ -253,7 +253,7 @@ impl Assets {
             icons::paint(ui.painter(), look.0, at, 18.0, look.1);
             let left = rect.left() + 36.0;
             let end = rect.right() - 44.0;
-            let middle = left + (end - left) * 0.42;
+            let middle = left + ((end - left) * 0.42).min(420.0);
             let column = |from: f32, to: f32| {
                 Rect::from_min_max(pos2(from, rect.top()), pos2(to, rect.bottom()))
             };
@@ -262,19 +262,19 @@ impl Assets {
             let align = egui::Align2::RIGHT_CENTER;
             ui.painter().text(at, align, size, small.clone(), weak);
             widgets::line(ui, column(left, middle - 12.0), name, body, bright);
-            widgets::line(ui, column(middle, end - 76.0), parent, small, weak);
+            widgets::folder(ui, column(middle, end - 76.0), parent, small, weak);
         } else {
             let picture = Rect::from_min_max(
                 rect.min + vec2(4.0, 4.0),
-                pos2(rect.right() - 4.0, rect.bottom() - 40.0),
+                pos2(rect.right() - 4.0, rect.bottom() - 44.0),
             );
             thumbnail(ui, pass, asset, picture, look);
             let left = rect.left() + 8.0;
             let line = |top: f32| {
-                Rect::from_min_max(pos2(left, top), pos2(rect.right() - 6.0, top + 17.0))
+                Rect::from_min_max(pos2(left, top), pos2(rect.right() - 6.0, top + 18.0))
             };
-            widgets::line(ui, line(rect.bottom() - 37.0), name, body, bright);
-            widgets::line(ui, line(rect.bottom() - 20.0), parent, small, weak);
+            widgets::line(ui, line(rect.bottom() - 41.0), name, body, bright);
+            widgets::folder(ui, line(rect.bottom() - 22.0), parent, small, weak);
         }
         if hot || act.has_focus() {
             let fill = if act.hovered() || act.has_focus() {

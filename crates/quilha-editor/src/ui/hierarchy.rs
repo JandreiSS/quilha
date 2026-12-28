@@ -16,7 +16,7 @@ use crate::state::{Edit, Editor, TextPlace};
 use crate::texts::{self, Language, fold, label, note};
 
 const INDENT: f32 = 14.0;
-const ROW: f32 = 24.0;
+const ROW: f32 = 26.0;
 
 pub struct Hierarchy {
     search: String,

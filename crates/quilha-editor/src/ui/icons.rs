@@ -44,7 +44,7 @@ icons! {
     New, Open, Save, SaveAs, Recent, Undo, Redo, Duplicate, Delete, Rename, Plus, Search, Close,
     Check, Down, Right, More, Reset, Play, Stop, Bake, Frame, ToRoot, OpenAll, CloseAll,
     // How it is shown.
-    Snap, Axes, Grid, Colliders, Tiles, Lines, PanelLeft, PanelRight, PanelBottom, Language,
+    Snap, Axes, Grid, Colliders, Tiles, Lines, PanelLeft, PanelRight, PanelBottom, Language, InterfaceSize,
     Keyboard,
     // What is told.
     Info, Warning, Error, Good, MouseLeft, MouseRight, MouseWheel,
@@ -221,10 +221,24 @@ impl Pen<'_> {
                 self.solid(&[[5.0, 5.0], [15.0, 5.0], [11.0, 11.0], [1.0, 11.0]]);
             }
             Icon::Model => {
-                self.tone(&[[8.0, 2.0], [9.0, 10.0], [2.0, 13.0]]);
-                self.outline(&[[8.0, 2.0], [14.0, 11.0], [2.0, 13.0]]);
-                self.line(&[[8.0, 2.0], [9.0, 10.0], [2.0, 13.0]]);
-                self.line(&[[9.0, 10.0], [14.0, 11.0]]);
+                // Few sides, as of something modeled.
+                self.tone(&[[8.0, 1.0], [12.0, 9.0], [4.0, 9.0]]);
+                self.outline(&[
+                    [8.0, 1.0],
+                    [14.0, 5.0],
+                    [14.0, 11.0],
+                    [8.0, 15.0],
+                    [2.0, 11.0],
+                    [2.0, 5.0],
+                ]);
+                self.outline(&[[8.0, 1.0], [12.0, 9.0], [4.0, 9.0]]);
+                self.line(&[
+                    [2.0, 11.0],
+                    [4.0, 9.0],
+                    [8.0, 15.0],
+                    [12.0, 9.0],
+                    [14.0, 11.0],
+                ]);
             }
             Icon::PointLight => {
                 self.tone(&[[6.0, 9.0], [10.0, 9.0], [10.0, 11.0], [6.0, 11.0]]);
@@ -571,6 +585,12 @@ impl Pen<'_> {
                 self.circle([8.0, 8.0], 6.0);
                 self.arc([8.0, 8.0], [3.0, 6.0], 0.0, TAU);
                 self.line(&[[2.0, 8.0], [14.0, 8.0]]);
+            }
+            Icon::InterfaceSize => {
+                self.line(&[[1.0, 13.0], [5.0, 3.0], [9.0, 13.0]]);
+                self.line(&[[3.0, 9.0], [7.0, 9.0]]);
+                self.line(&[[10.0, 13.0], [12.5, 7.0], [15.0, 13.0]]);
+                self.line(&[[11.0, 11.0], [14.0, 11.0]]);
             }
             Icon::Keyboard => {
                 self.frame([1.0, 4.0], [15.0, 12.0], 1.0);
