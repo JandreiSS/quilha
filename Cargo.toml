@@ -18,6 +18,7 @@ quilha-engine = { path = "crates/quilha-engine" }
 demo-basic = { path = "demos/basic" }
 demo-model = { path = "demos/model" }
 demo-workshop = { path = "demos/workshop" }
+demo-grove = { path = "demos/grove" }
 demo-catalog = { path = "demos/catalog" }
 
 ab_glyph = "0.2.33"

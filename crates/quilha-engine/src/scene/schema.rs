@@ -6,7 +6,7 @@ use bevy_reflect::enums::{DynamicEnum, DynamicVariant};
 use bevy_reflect::{NamedField, PartialReflect, ReflectMut, ReflectRef, TypeInfo};
 use serde::Serialize;
 
-use super::component::Rgb;
+use super::component::{Rgb, Whole};
 use super::{ComponentData, ComponentKind, Problem};
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -33,6 +33,9 @@ pub struct FieldSchema {
     /// Whether a `vec3` is a color in linear RGB.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub color: bool,
+    /// Whether a `number` takes no fraction.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
     pub default: FieldValue,
 }
 
@@ -167,6 +170,11 @@ pub(crate) fn field_limits(field: &NamedField) -> Option<&RangeInclusive<f32>> {
     field.get_attribute::<RangeInclusive<f32>>()
 }
 
+/// Whether a field takes no fraction.
+pub(crate) fn is_whole(field: &NamedField) -> bool {
+    field.get_attribute::<Whole>().is_some()
+}
+
 /// The limits of a field by its name.
 pub(crate) fn component_limits(
     kind: ComponentKind,
@@ -231,6 +239,7 @@ pub fn schema(kind: ComponentKind) -> ComponentSchema {
                 min: limits.map(|range| *range.start()),
                 max: limits.map(|range| *range.end()),
                 color: field.get_attribute::<Rgb>().is_some(),
+                whole: is_whole(field),
                 default,
             }
         })
@@ -378,6 +387,21 @@ mod tests {
     }
 
     #[test]
+    fn whole_numbers_are_marked() {
+        let whole = |name: &str, field: &str| {
+            let component = component(name);
+            component
+                .fields
+                .iter()
+                .find(|f| f.name == field)
+                .unwrap()
+                .whole
+        };
+        assert!(whole("Sprite", "columns") && whole("SpriteAnimation", "first"));
+        assert!(!whole("Sprite", "layer") && !whole("Material", "roughness"));
+    }
+
+    #[test]
     fn colors_are_marked() {
         let colors: Vec<String> = schemas()
             .iter()
@@ -398,6 +422,8 @@ mod tests {
                 "SpotLight.color",
                 "Material.color",
                 "Material.emissive",
+                "Camera2d.background",
+                "Sprite.color",
             ]
         );
         let json = serde_json::to_string(&component("Transform")).unwrap();

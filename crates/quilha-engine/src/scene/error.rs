@@ -154,27 +154,79 @@ pub enum Problem {
     )]
     MovingMeshCollider { body: String },
     #[error(
-        "Body(Dynamic) is below \"{mover}\", which moves by itself, so two would place it. Take it out of \"{mover}\", or remove one of the two"
+        "{body}(Dynamic) is below \"{mover}\", which moves by itself, so two would place it. Take it out of \"{mover}\", or remove one of the two"
     )]
-    TwoMovers { mover: String },
+    TwoMovers { body: ComponentKind, mover: String },
     #[error(
-        "a moving Body has no collider, here or below. Add a BoxCollider, a BallCollider or a CylinderCollider before the Body"
+        "a moving {body} has no collider, here or below. Add a {} before the {body}",
+        colliders(*body)
     )]
-    BodyWithoutCollider,
+    BodyWithoutCollider { body: ComponentKind },
     #[error(
-        "a Body(Dynamic) has only sensors, so it would fall through everything. Set sensor to false in one of its colliders, or add another"
+        "a {body}(Dynamic) has only sensors, so it would fall through everything. Set sensor to false in one of its colliders, or add another"
     )]
-    OnlySensors,
-    #[error("a Walker already moves the entity. Remove the Body or the Walker")]
-    WalkerWithBody,
+    OnlySensors { body: ComponentKind },
+    #[error("a {walker} already moves the entity. Remove the {body} or the {walker}")]
+    WalkerWithBody {
+        walker: ComponentKind,
+        body: ComponentKind,
+    },
     #[error("a Walker stands upright. Set the first and third values of Transform.rotation to 0")]
     TiltedWalker,
     #[error(
-        "Walker.height is {height}, less than twice its radius of {radius}. Use a height of at \
+        "{walker}.height is {height}, less than twice its radius of {radius}. Use a height of at \
          least {}, or a smaller radius",
         2.0 * radius
     )]
-    ShortWalker { height: f32, radius: f32 },
+    ShortWalker {
+        walker: ComponentKind,
+        height: f32,
+        radius: f32,
+    },
+    #[error("{kind}.{field} is {value}. Use a whole number")]
+    NotWhole {
+        kind: ComponentKind,
+        field: &'static str,
+        value: f32,
+    },
+    /// `last` is counted from 0, and `frames` is how many there are.
+    #[error(
+        "the sprite reaches frame {last}, but its image has {frames}, counted from 0. Lower the frame, or raise columns or rows"
+    )]
+    NoSuchFrame { last: u32, frames: u32 },
+    #[error(
+        "Sprite.image is {path:?}. Use a .png file relative to the scene file and written with /, such as \"images/ball.png\""
+    )]
+    BadImagePath { path: String },
+    /// The image of a `Sprite` is missing, broken or does not fit its grid. The
+    /// text names it.
+    #[error("{0}")]
+    BadImage(String),
+    #[error(
+        "{kind} does nothing in a 2D scene. Remove it, or replace the Camera2d of \"{camera}\" with a Camera"
+    )]
+    FlatScene { kind: ComponentKind, camera: String },
+    #[error(
+        "the entity mixes 2D and 3D physics, by itself or with those above it. Use only components that end in 2d, or none of them"
+    )]
+    Mixed2d3d,
+    #[error(
+        "{kind} only turns around Z. Set the first two values of Transform.rotation to 0{}",
+        in_parent(above)
+    )]
+    TurnedOutOf2d {
+        kind: ComponentKind,
+        /// Whose rotation it is, if not of the entity itself.
+        above: Option<String>,
+    },
+    #[error("a Camera2d looks straight ahead. Set Transform.rotation to 0")]
+    TurnedCamera2d,
+    #[error("a Walker2d stands upright. Set Transform.rotation to 0")]
+    TiltedWalker2d,
+    #[error("Hinge2d holds a body that turns. Add Body2d(Dynamic) to the same entity")]
+    HingeWithoutBody,
+    #[error("SpriteAnimation needs a Sprite in the same entity. Add one")]
+    AnimationWithoutSprite,
     #[error("a camera cannot have roll. Set the third value of Transform.rotation to 0")]
     CameraRoll,
     #[error(
@@ -254,6 +306,21 @@ pub enum Problem {
         action: &'static str,
         message: String,
     },
+}
+
+/// Those that a moving body of this kind can have.
+fn colliders(body: ComponentKind) -> &'static str {
+    match body {
+        ComponentKind::Body2d => "BoxCollider2d or a BallCollider2d",
+        _ => "BoxCollider, a BallCollider or a CylinderCollider",
+    }
+}
+
+fn in_parent(above: &Option<String>) -> String {
+    above
+        .as_ref()
+        .map(|id| format!(" in \"{id}\", which is above it"))
+        .unwrap_or_default()
 }
 
 /// The known name that `name` most likely meant. Short names allow fewer

@@ -13,6 +13,7 @@ mod pick;
 mod player;
 mod preview;
 mod schema;
+mod sprites;
 mod validate;
 mod world;
 
@@ -31,6 +32,7 @@ pub use {command::*, document::*, format::*, models::*, player::*, validate::*, 
 pub(crate) use format::write_atomic;
 pub(crate) use light_file::{is_replaceable_light, scene_key, static_entities};
 pub(crate) use models::{ModelFiles, read_models, upload_models};
+pub(crate) use sprites::advance_sprites;
 pub(crate) use world::{Motion, bake_settings, descend, remember_places};
 
 /// The one RON dialect of scenes and command lists: `Material(color: ...)`

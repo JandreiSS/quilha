@@ -8,9 +8,10 @@ use glam::Vec3;
 use quilha_render::BakedLight;
 
 use super::error::did_you_mean;
-use super::schema::{field_limits, field_values, texts};
+use super::schema::{field_limits, field_values, is_whole, texts};
 use super::{
-    Body, ComponentData, ComponentKind, EntityRecord, FieldValue, MAX_NAME, Problem, is_valid_id,
+    Body, Body2d, ComponentData, ComponentKind, EntityRecord, FieldValue, MAX_NAME, Problem,
+    Sprite, is_valid_id,
 };
 
 /// The most characters of a text field of a component.
@@ -100,6 +101,8 @@ pub(crate) fn validate_edit(entities: &[EntityRecord], edited: &[usize]) -> Vec<
                     | ComponentKind::Fog
                     | ComponentKind::LightVolume
                     | ComponentKind::Walker
+                    | ComponentKind::Camera2d
+                    | ComponentKind::Walker2d
             ) {
                 if let Some(&first) = singletons.get(&kind) {
                     let first = first.to_owned();
@@ -154,6 +157,9 @@ pub(crate) fn validate_edit(entities: &[EntityRecord], edited: &[usize]) -> Vec<
             }
         }
 
+        if is_new {
+            flat_entity(entity, &mut issue);
+        }
         if is_new
             && entity.component(ComponentKind::Camera).is_some()
             && let Some(ComponentData::Transform(transform)) =
@@ -199,6 +205,9 @@ pub(crate) fn validate_edit(entities: &[EntityRecord], edited: &[usize]) -> Vec<
     }
     cycles(entities, &parents, &mut issues);
     physics(entities, &parents, &mut issues);
+    if let Some(camera) = singletons.get(&ComponentKind::Camera2d) {
+        flat_scene(entities, camera, &mut issues);
+    }
 
     issues.sort_by_key(|issue| issue.entity);
     issues
@@ -245,23 +254,82 @@ fn lengths(index: usize, entity: &EntityRecord, issues: &mut Vec<Issue>) {
     }
 }
 
+/// The components of one of the two physics, which follow the same rules.
+#[derive(Clone, Copy)]
+struct Side {
+    body: ComponentKind,
+    walker: ComponentKind,
+}
+
+const SOLID: Side = Side {
+    body: ComponentKind::Body,
+    walker: ComponentKind::Walker,
+};
+const FLAT: Side = Side {
+    body: ComponentKind::Body2d,
+    walker: ComponentKind::Walker2d,
+};
+
+impl Side {
+    /// `Body` and `Body2d` are the same choice.
+    fn body(self, entity: &EntityRecord) -> Option<Body> {
+        match entity.component(self.body)? {
+            ComponentData::Body(body) => Some(*body),
+            ComponentData::Body2d(body) => Some(match body {
+                Body2d::Fixed => Body::Fixed,
+                Body2d::Dynamic => Body::Dynamic,
+                Body2d::Kinematic => Body::Kinematic,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Whether it is a sensor, for its colliders.
+    fn sensor(self, data: &ComponentData) -> Option<bool> {
+        let (body, sensor) = match data {
+            ComponentData::BoxCollider(collider) => (ComponentKind::Body, collider.sensor),
+            ComponentData::BallCollider(collider) => (ComponentKind::Body, collider.sensor),
+            ComponentData::CylinderCollider(collider) => (ComponentKind::Body, collider.sensor),
+            ComponentData::MeshCollider(_) => (ComponentKind::Body, false),
+            ComponentData::BoxCollider2d(collider) => (ComponentKind::Body2d, collider.sensor),
+            ComponentData::BallCollider2d(collider) => (ComponentKind::Body2d, collider.sensor),
+            _ => return None,
+        };
+        (body == self.body).then_some(sensor)
+    }
+
+    /// Whether the component is part of it.
+    fn has(self, data: &ComponentData) -> bool {
+        let kind = data.kind();
+        kind == self.body
+            || kind == self.walker
+            || self.sensor(data).is_some()
+            || (kind == ComponentKind::Hinge2d && self.body == ComponentKind::Body2d)
+    }
+}
+
 /// What an entity and those above it are to physics, as indices.
 #[derive(Clone, Copy, Default)]
 struct Chain {
-    /// The nearest with a `Body`: the one its colliders belong to.
+    /// The nearest with a body: the one its colliders belong to.
     body: Option<usize>,
-    /// The nearest `Body(Dynamic)`.
+    /// The nearest dynamic body.
     dynamic: Option<usize>,
-    /// The nearest that moves by itself: a moving `Body` or a `Walker`.
+    /// The nearest that moves by itself: a moving body or a walker.
     mover: Option<usize>,
+    /// The nearest that takes part in it.
+    member: Option<usize>,
 }
 
-/// Visits every entity once. What a cycle gives does not matter: it is already
-/// refused.
-fn chains(entities: &[EntityRecord], parents: &[Option<usize>]) -> Vec<Chain> {
-    let mut chains = vec![Chain::default(); entities.len()];
-    let mut reached = vec![false; entities.len()];
-    for start in 0..entities.len() {
+/// Visits every entity once, from the top down. What a cycle gives does not
+/// matter: it is already refused.
+fn descend<T: Copy + Default>(
+    parents: &[Option<usize>],
+    mut below: impl FnMut(T, usize) -> T,
+) -> Vec<T> {
+    let mut found = vec![T::default(); parents.len()];
+    let mut reached = vec![false; parents.len()];
+    for start in 0..parents.len() {
         let mut path = Vec::new();
         let mut next = Some(start);
         while let Some(index) = next.filter(|&index| !reached[index]) {
@@ -269,45 +337,114 @@ fn chains(entities: &[EntityRecord], parents: &[Option<usize>]) -> Vec<Chain> {
             path.push(index);
             next = parents[index];
         }
-        let mut chain = next.map(|index| chains[index]).unwrap_or_default();
+        let mut value = next.map(|index| found[index]).unwrap_or_default();
         for index in path.into_iter().rev() {
-            let entity = &entities[index];
-            if let Some(ComponentData::Body(body)) = entity.component(ComponentKind::Body) {
-                chain.body = Some(index);
-                if *body == Body::Dynamic {
-                    chain.dynamic = Some(index);
-                }
-                if *body != Body::Fixed {
-                    chain.mover = Some(index);
-                }
-            }
-            if entity.component(ComponentKind::Walker).is_some() {
-                chain.mover = Some(index);
-            }
-            chains[index] = chain;
+            value = below(value, index);
+            found[index] = value;
         }
     }
-    chains
+    found
+}
+
+fn chains(entities: &[EntityRecord], parents: &[Option<usize>], side: Side) -> Vec<Chain> {
+    descend(parents, |mut chain: Chain, index| {
+        let entity = &entities[index];
+        if let Some(body) = side.body(entity) {
+            chain.body = Some(index);
+            if body == Body::Dynamic {
+                chain.dynamic = Some(index);
+            }
+            if body != Body::Fixed {
+                chain.mover = Some(index);
+            }
+        }
+        if entity.component(side.walker).is_some() {
+            chain.mover = Some(index);
+        }
+        if entity.components.iter().any(|data| side.has(data)) {
+            chain.member = Some(index);
+        }
+        chain
+    })
 }
 
 /// The rules of bodies, colliders and walkers, which depend on the hierarchy.
 fn physics(entities: &[EntityRecord], parents: &[Option<usize>], issues: &mut Vec<Issue>) {
-    let chains = chains(entities, parents);
+    let [solid, flat] = [SOLID, FLAT].map(|side| chains(entities, parents, side));
+    one_physics(entities, parents, SOLID, &solid, issues);
+    one_physics(entities, parents, FLAT, &flat, issues);
+    // The nearest that is turned out of the plane.
+    let turned = descend(parents, |above: Option<usize>, index| {
+        let turned = rotation(&entities[index]).is_some_and(|[x, y, _]| turns(x) || turns(y));
+        if turned { Some(index) } else { above }
+    });
+    for (index, entity) in entities.iter().enumerate() {
+        let member = |side: Side| entity.components.iter().position(|data| side.has(data));
+        let (in_solid, in_flat) = (member(SOLID), member(FLAT));
+        let mixed = in_solid.filter(|_| flat[index].member.is_some());
+        let mixed = mixed.or(in_flat.filter(|_| solid[index].member.is_some()));
+        if let Some(position) = mixed {
+            issues.push(Issue {
+                entity: index,
+                place: Place::Component(position),
+                problem: Problem::Mixed2d3d,
+            });
+        }
+        // A walker of its own has a stricter rule.
+        let walks = entity.component(FLAT.walker).is_some();
+        if let Some(position) = in_flat
+            && let Some(by) = turned[index]
+            && !(walks && by == index)
+        {
+            let own = by == index;
+            issues.push(Issue {
+                entity: index,
+                place: if own {
+                    Place::Field(ComponentKind::Transform, "rotation")
+                } else {
+                    Place::Component(position)
+                },
+                problem: Problem::TurnedOutOf2d {
+                    kind: entity.components[position].kind(),
+                    above: (!own).then(|| entities[by].id.clone()),
+                },
+            });
+        }
+    }
+}
+
+fn rotation(entity: &EntityRecord) -> Option<[f32; 3]> {
+    match entity.component(ComponentKind::Transform)? {
+        ComponentData::Transform(transform) => Some(transform.rotation),
+        _ => None,
+    }
+}
+
+/// Values that are not finite are reported by themselves.
+fn turns(angle: f32) -> bool {
+    angle.is_finite() && angle != 0.0
+}
+
+fn one_physics(
+    entities: &[EntityRecord],
+    parents: &[Option<usize>],
+    side: Side,
+    chains: &[Chain],
+    issues: &mut Vec<Issue>,
+) {
+    let kind = side.body;
     let mut has_collider = vec![false; entities.len()];
     // With a collider that is not a sensor.
     let mut is_solid = vec![false; entities.len()];
-    for (entity, chain) in entities.iter().zip(&chains) {
+    for (entity, chain) in entities.iter().zip(chains) {
         let Some(body) = chain.body else {
             continue;
         };
-        for data in &entity.components {
-            let sensor = match data {
-                ComponentData::BoxCollider(collider) => collider.sensor,
-                ComponentData::BallCollider(collider) => collider.sensor,
-                ComponentData::CylinderCollider(collider) => collider.sensor,
-                ComponentData::MeshCollider(_) => false,
-                _ => continue,
-            };
+        for sensor in entity
+            .components
+            .iter()
+            .filter_map(|data| side.sensor(data))
+        {
             has_collider[body] = true;
             is_solid[body] |= !sensor;
         }
@@ -323,66 +460,198 @@ fn physics(entities: &[EntityRecord], parents: &[Option<usize>], issues: &mut Ve
         };
         for (position, data) in entity.components.iter().enumerate() {
             let place = Place::Component(position);
-            match data {
-                ComponentData::Body(body) => {
-                    let above = parents[index].and_then(|parent| chains[parent].mover);
-                    if *body == Body::Dynamic
-                        && let Some(mover) = above
+            if data.kind() == side.body
+                && let Some(body) = side.body(entity)
+            {
+                let above = parents[index].and_then(|parent| chains[parent].mover);
+                if body == Body::Dynamic
+                    && let Some(mover) = above
+                {
+                    let mover = entities[mover].id.clone();
+                    issue(place, Problem::TwoMovers { body: kind, mover });
+                }
+                if body != Body::Fixed && !has_collider[index] {
+                    issue(place, Problem::BodyWithoutCollider { body: kind });
+                } else if body == Body::Dynamic && !is_solid[index] {
+                    issue(place, Problem::OnlySensors { body: kind });
+                }
+            }
+            if data.kind() == side.walker {
+                let walker = side.walker;
+                let (height, radius) = match data {
+                    ComponentData::Walker(walker) => (walker.height, walker.radius),
+                    ComponentData::Walker2d(walker) => (walker.height, walker.radius),
+                    _ => continue,
+                };
+                // It is a capsule: a ball at each end.
+                if height < 2.0 * radius {
+                    let problem = Problem::ShortWalker {
+                        walker,
+                        height,
+                        radius,
+                    };
+                    issue(Place::Field(walker, "height"), problem);
+                }
+                if entity.component(side.body).is_some() {
+                    issue(place, Problem::WalkerWithBody { walker, body: kind });
+                }
+                let place = Place::Field(ComponentKind::Transform, "rotation");
+                match (walker, rotation(entity)) {
+                    (ComponentKind::Walker, Some([pitch, _, roll]))
+                        if turns(pitch) || turns(roll) =>
                     {
-                        let mover = entities[mover].id.clone();
-                        issue(place, Problem::TwoMovers { mover });
+                        issue(place, Problem::TiltedWalker);
                     }
-                    if *body != Body::Fixed && !has_collider[index] {
-                        issue(place, Problem::BodyWithoutCollider);
-                    } else if *body == Body::Dynamic && !is_solid[index] {
-                        issue(place, Problem::OnlySensors);
-                    }
-                }
-                ComponentData::MeshCollider(_) => {
-                    if entity.component(ComponentKind::Model).is_none() {
-                        issue(place, Problem::MeshColliderWithoutModel);
-                    }
-                    if let Some(body) = chains[index].dynamic {
-                        let body = entities[body].id.clone();
-                        issue(place, Problem::MovingMeshCollider { body });
-                    }
-                }
-                ComponentData::Walker(walker) => {
-                    // It is a capsule: a ball at each end.
-                    if walker.height < 2.0 * walker.radius {
-                        let place = Place::Field(ComponentKind::Walker, "height");
-                        let (height, radius) = (walker.height, walker.radius);
-                        issue(place, Problem::ShortWalker { height, radius });
-                    }
-                    if entity.component(ComponentKind::Body).is_some() {
-                        issue(place, Problem::WalkerWithBody);
-                    }
-                    if let Some(ComponentData::Transform(transform)) =
-                        entity.component(ComponentKind::Transform)
+                    (ComponentKind::Walker2d, Some(rotation))
+                        if rotation.into_iter().any(turns) =>
                     {
-                        let [pitch, _, roll] = transform.rotation;
-                        // Non-finite values are already reported.
-                        if [pitch, roll].iter().any(|a| a.is_finite() && *a != 0.0) {
-                            let place = Place::Field(ComponentKind::Transform, "rotation");
-                            issue(place, Problem::TiltedWalker);
-                        }
+                        issue(place, Problem::TiltedWalker2d);
                     }
+                    _ => {}
                 }
-                _ => {}
+            }
+            if matches!(data, ComponentData::MeshCollider(_)) && side.body == ComponentKind::Body {
+                if entity.component(ComponentKind::Model).is_none() {
+                    issue(place, Problem::MeshColliderWithoutModel);
+                }
+                if let Some(body) = chains[index].dynamic {
+                    let body = entities[body].id.clone();
+                    issue(place, Problem::MovingMeshCollider { body });
+                }
+            }
+            if matches!(data, ComponentData::Hinge2d(_))
+                && side.body == ComponentKind::Body2d
+                && side.body(entity) != Some(Body::Dynamic)
+            {
+                issue(place, Problem::HingeWithoutBody);
             }
         }
     }
 }
 
+/// What a scene with a `Camera2d` has and would never be seen or felt.
+fn flat_scene(entities: &[EntityRecord], camera: &str, issues: &mut Vec<Issue>) {
+    for (index, entity) in entities.iter().enumerate() {
+        for (position, data) in entity.components.iter().enumerate() {
+            let kind = data.kind();
+            let works = match kind {
+                ComponentKind::Transform
+                | ComponentKind::Camera2d
+                | ComponentKind::Sprite
+                | ComponentKind::SpriteAnimation
+                | ComponentKind::Body2d
+                | ComponentKind::BoxCollider2d
+                | ComponentKind::BallCollider2d
+                | ComponentKind::Hinge2d
+                | ComponentKind::Walker2d => true,
+                ComponentKind::Camera
+                | ComponentKind::Sun
+                | ComponentKind::Sky
+                | ComponentKind::Fog
+                | ComponentKind::PointLight
+                | ComponentKind::SpotLight
+                | ComponentKind::LightVolume
+                | ComponentKind::ReflectionProbe
+                | ComponentKind::Shape
+                | ComponentKind::Material
+                | ComponentKind::Model
+                | ComponentKind::Body
+                | ComponentKind::BoxCollider
+                | ComponentKind::BallCollider
+                | ComponentKind::MeshCollider
+                | ComponentKind::Walker
+                | ComponentKind::Animation
+                | ComponentKind::CylinderCollider => false,
+            };
+            if !works {
+                issues.push(Issue {
+                    entity: index,
+                    place: Place::Component(position),
+                    problem: Problem::FlatScene {
+                        kind,
+                        camera: camera.to_owned(),
+                    },
+                });
+            }
+        }
+    }
+}
+
+/// The rules of the components that only make sense with another or with a
+/// certain place, in one entity.
+fn flat_entity(entity: &EntityRecord, mut issue: impl FnMut(Place, Problem)) {
+    if entity.component(ComponentKind::Camera2d).is_some()
+        && rotation(entity).is_some_and(|rotation| rotation.into_iter().any(turns))
+    {
+        let place = Place::Field(ComponentKind::Transform, "rotation");
+        issue(place, Problem::TurnedCamera2d);
+    }
+    let sprite = entity.component(ComponentKind::Sprite);
+    // Not finite, or with a fraction, they are already reported.
+    let frames = |sprite: &Sprite| {
+        let counted = is_count(sprite.columns) && is_count(sprite.rows);
+        counted.then(|| sprite.columns as u32 * sprite.rows as u32)
+    };
+    if let Some(ComponentData::Sprite(sprite)) = sprite {
+        if !is_image_path(&sprite.image) {
+            let path = sprite.image.clone();
+            let place = Place::Field(ComponentKind::Sprite, "image");
+            issue(place, Problem::BadImagePath { path });
+        }
+        if let Some(frames) = frames(sprite)
+            && is_count(sprite.frame)
+            && sprite.frame as u32 >= frames
+        {
+            let last = sprite.frame as u32;
+            let place = Place::Field(ComponentKind::Sprite, "frame");
+            issue(place, Problem::NoSuchFrame { last, frames });
+        }
+    }
+    for (position, data) in entity.components.iter().enumerate() {
+        if let ComponentData::SpriteAnimation(animation) = data {
+            match sprite {
+                Some(ComponentData::Sprite(sprite)) => {
+                    let Some(frames) = frames(sprite) else {
+                        continue;
+                    };
+                    if !is_count(animation.first) || !is_count(animation.count) {
+                        continue;
+                    }
+                    let last = (animation.first as u32 + animation.count as u32).max(1) - 1;
+                    if last >= frames {
+                        let place = Place::Field(ComponentKind::SpriteAnimation, "count");
+                        issue(place, Problem::NoSuchFrame { last, frames });
+                    }
+                }
+                _ => issue(Place::Component(position), Problem::AnimationWithoutSprite),
+            }
+        }
+    }
+}
+
+/// Small, whole and not negative.
+fn is_count(value: f32) -> bool {
+    (0.0..=65536.0).contains(&value) && value.fract() == 0.0
+}
+
 /// Whether the path has a form that works on every system. The case of the name
 /// is compared to the disk by [`check_models`](super::check_models).
 fn is_model_path(path: &str) -> bool {
+    is_portable(path, &["gltf", "glb"])
+}
+
+/// As a path of a model.
+fn is_image_path(path: &str) -> bool {
+    is_portable(path, &["png"])
+}
+
+fn is_portable(path: &str, extensions: &[&str]) -> bool {
     let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
-    let is_model = ["gltf", "glb"]
+    let is_known = extensions
         .iter()
         .any(|known| extension.eq_ignore_ascii_case(known));
     let foreign = |c: char| c == '\\' || c == ':' || c.is_control();
-    is_model && !path.starts_with('/') && !path.contains(foreign)
+    is_known && !path.starts_with('/') && !path.contains(foreign)
 }
 
 /// The highest ancestor of each entity, `usize::MAX` for those in or below a
@@ -420,6 +689,13 @@ fn number_problem(kind: ComponentKind, field: &NamedField, value: FieldValue) ->
     numbers.into_iter().find_map(|value| {
         if !value.is_finite() {
             return Some(Problem::NotFinite {
+                kind,
+                field: name,
+                value,
+            });
+        }
+        if is_whole(field) && value.fract() != 0.0 {
+            return Some(Problem::NotWhole {
                 kind,
                 field: name,
                 value,
@@ -581,6 +857,10 @@ mod tests {
                             Problem::SpotAngles { .. }
                                 | Problem::ShortWalker { .. }
                                 | Problem::MeshColliderWithoutModel
+                                | Problem::NoSuchFrame { .. }
+                                | Problem::BadImagePath { .. }
+                                | Problem::AnimationWithoutSprite
+                                | Problem::HingeWithoutBody
                         )
                     });
                     assert_eq!(found.is_empty(), valid, "{text}");
@@ -589,6 +869,196 @@ mod tests {
             }
         }
         assert!(checked > 20);
+    }
+
+    fn data(text: &str) -> ComponentData {
+        crate::scene::ron_options().from_str(text).unwrap()
+    }
+
+    /// The problems of entities given as id, parent and components.
+    fn told(list: &[(&str, &str, &[&str])]) -> Vec<(String, Problem)> {
+        let records: Vec<_> = list
+            .iter()
+            .map(|(id, parent, components)| EntityRecord {
+                parent: (!parent.is_empty()).then(|| (*parent).to_owned()),
+                ..entity(id, components.iter().map(|text| data(text)).collect())
+            })
+            .collect();
+        validate(&records)
+            .into_iter()
+            .map(|issue| (records[issue.entity].id.clone(), issue.problem))
+            .collect()
+    }
+
+    #[test]
+    fn counts_are_whole() {
+        let sprite =
+            |fields: &str| problems(vec![data(&format!("Sprite(image: \"a.png\"{fields})"))]);
+        assert_eq!(sprite(", columns: 4, rows: 2, frame: 7"), []);
+        let kind = ComponentKind::Sprite;
+        let (field, value) = ("columns", 2.5);
+        let expected = Problem::NotWhole { kind, field, value };
+        assert_eq!(sprite(", columns: 2.5"), [expected]);
+        // What may have a fraction still does.
+        assert_eq!(sprite(", width: 2.5, layer: 0.5"), []);
+    }
+
+    #[test]
+    fn a_sprite_stays_within_its_frames() {
+        let frames = 8;
+        let sprite = "Sprite(image: \"a.png\", columns: 4, rows: 2, frame: 8)";
+        let last = 8;
+        assert_eq!(
+            problems(vec![data(sprite)]),
+            [Problem::NoSuchFrame { last, frames }]
+        );
+        let animated = |animation: &str| {
+            let sprite = data("Sprite(image: \"a.png\", columns: 4, rows: 2)");
+            problems(vec![sprite, data(animation)])
+        };
+        assert_eq!(animated("SpriteAnimation(first: 4, count: 4)"), []);
+        let found = animated("SpriteAnimation(first: 4, count: 5)");
+        assert_eq!(found, [Problem::NoSuchFrame { last, frames }]);
+        let alone = problems(vec![data("SpriteAnimation()")]);
+        assert_eq!(alone, [Problem::AnimationWithoutSprite]);
+    }
+
+    #[test]
+    fn image_paths_are_portable() {
+        for (path, valid) in [
+            ("../images/a b.PNG", true),
+            ("a.jpg", false),
+            ("/a.png", false),
+            ("", false),
+        ] {
+            let image = path.to_owned();
+            let found = problems(vec![ComponentData::Sprite(Sprite {
+                image,
+                ..Sprite::default()
+            })]);
+            assert_eq!(found.is_empty(), valid, "{path}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn a_2d_scene_has_nothing_3d_and_a_3d_one_may_have_sprites() {
+        let sprite: (&str, &str, &[&str]) = ("ball", "", &["Sprite(image: \"a.png\")"]);
+        let lamp: (&str, &str, &[&str]) = ("lamp", "", &["Shape(Sphere)", "Material()"]);
+        assert_eq!(told(&[sprite, lamp, ("eye", "", &["Camera()"])]), []);
+        let found = told(&[
+            sprite,
+            lamp,
+            ("eye", "", &["Camera2d()"]),
+            ("old", "", &["Camera()"]),
+        ]);
+        let flat = |id: &str, kind| {
+            let camera = "eye".to_owned();
+            (id.to_owned(), Problem::FlatScene { kind, camera })
+        };
+        let expected = [
+            flat("lamp", ComponentKind::Shape),
+            flat("lamp", ComponentKind::Material),
+            flat("old", ComponentKind::Camera),
+        ];
+        assert_eq!(found, expected);
+        for (kind, text) in [
+            (ComponentKind::Camera2d, "Camera2d()"),
+            (ComponentKind::Walker2d, "Walker2d()"),
+        ] {
+            let first = "a".to_owned();
+            let second = ("b".to_owned(), Problem::SecondOfKind { kind, first });
+            assert_eq!(told(&[("a", "", &[text]), ("b", "", &[text])]), [second]);
+        }
+        let turned = told(&[("a", "", &["Transform(rotation: (0, 0, 9))", "Camera2d()"])]);
+        assert_eq!(turned, [("a".to_owned(), Problem::TurnedCamera2d)]);
+    }
+
+    #[test]
+    fn bodies_in_2d_follow_the_rules_of_3d_in_their_own_names() {
+        let body = ComponentKind::Body2d;
+        let only = |list: &[(&str, &str, &[&str])]| {
+            let found = told(list);
+            assert_eq!(found.len(), 1, "{found:?}");
+            found[0].1.clone()
+        };
+        let ball = "BallCollider2d()";
+        assert_eq!(
+            told(&[("a", "", &["Body2d(Dynamic)", ball, "Hinge2d()"])]),
+            []
+        );
+        let empty = only(&[("a", "", &["Body2d(Kinematic)"])]);
+        assert_eq!(empty, Problem::BodyWithoutCollider { body });
+        assert!(empty.to_string().contains("BoxCollider2d"), "{empty}");
+        let sensor = only(&[("a", "", &["Body2d(Dynamic)", "BoxCollider2d(sensor: true)"])]);
+        assert_eq!(sensor, Problem::OnlySensors { body });
+        let below = only(&[
+            ("a", "", &["Walker2d()"]),
+            ("b", "a", &["Body2d(Dynamic)", ball]),
+        ]);
+        let mover = "a".to_owned();
+        assert_eq!(below, Problem::TwoMovers { body, mover });
+        assert_eq!(
+            only(&[("a", "", &["Hinge2d()"])]),
+            Problem::HingeWithoutBody
+        );
+        let hinge = &["Body2d(Kinematic)", ball, "Hinge2d()"];
+        assert_eq!(only(&[("a", "", hinge)]), Problem::HingeWithoutBody);
+        let tilted = &["Transform(rotation: (0, 0, 9))", "Walker2d()"];
+        assert_eq!(only(&[("a", "", tilted)]), Problem::TiltedWalker2d);
+        let short = only(&[("a", "", &["Walker2d(height: 0.5)"])]);
+        assert!(short.to_string().starts_with("Walker2d.height"), "{short}");
+    }
+
+    #[test]
+    fn the_two_physics_do_not_mix_nor_leave_the_plane() {
+        let mixed = |list: &[(&str, &str, &[&str])]| {
+            let found = told(list).into_iter();
+            let found = found.filter(|(_, problem)| *problem == Problem::Mixed2d3d);
+            found.map(|(id, _)| id).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            mixed(&[("a", "", &["BoxCollider()", "BoxCollider2d()"])]),
+            ["a"]
+        );
+        // Through one that has neither.
+        let chain = |top: &'static [&'static str], low: &'static [&'static str]| {
+            mixed(&[
+                ("a", "", top),
+                ("b", "a", &["Transform()"]),
+                ("c", "b", low),
+            ])
+        };
+        assert_eq!(chain(&["BoxCollider()"], &["BoxCollider2d()"]), ["c"]);
+        assert_eq!(chain(&["Walker2d()"], &["BallCollider()"]), ["c"]);
+        assert_eq!(
+            chain(&["BoxCollider2d()"], &["BoxCollider2d()"]),
+            Vec::<String>::new()
+        );
+
+        let kind = ComponentKind::BoxCollider2d;
+        let own = told(&[(
+            "a",
+            "",
+            &["Transform(rotation: (0, 9, 45))", "BoxCollider2d()"],
+        )]);
+        let above = None;
+        assert_eq!(
+            own,
+            [("a".to_owned(), Problem::TurnedOutOf2d { kind, above })]
+        );
+        let below = told(&[
+            ("a", "", &["Transform(rotation: (9, 0, 0))"]),
+            (
+                "b",
+                "a",
+                &["Transform(rotation: (0, 0, 45))", "BoxCollider2d()"],
+            ),
+        ]);
+        let above = Some("a".to_owned());
+        assert_eq!(
+            below,
+            [("b".to_owned(), Problem::TurnedOutOf2d { kind, above })]
+        );
     }
 
     #[test]
@@ -867,6 +1337,7 @@ mod tests {
             ]
         };
         let mover = || Problem::TwoMovers {
+            body: ComponentKind::Body,
             mover: "a".to_owned(),
         };
         for above in [body(Body::Dynamic), body(Body::Kinematic), walker()] {
@@ -885,7 +1356,13 @@ mod tests {
     fn a_moving_body_needs_a_collider_of_its_own() {
         for kind in [Body::Dynamic, Body::Kinematic] {
             let alone = problems(vec![body(kind)]);
-            assert_eq!(alone, [Problem::BodyWithoutCollider], "{kind:?}");
+            assert_eq!(
+                alone,
+                [Problem::BodyWithoutCollider {
+                    body: ComponentKind::Body
+                }],
+                "{kind:?}"
+            );
             let ball = ComponentData::BallCollider(BallCollider::default());
             assert_eq!(problems(vec![body(kind), ball]), []);
             let can = ComponentData::CylinderCollider(CylinderCollider::default());
@@ -903,7 +1380,15 @@ mod tests {
             entity("a", vec![body(Body::Kinematic)]),
             child("b", "a", vec![body(Body::Fixed), cube()]),
         ];
-        assert_eq!(found(&taken), [("a", Problem::BodyWithoutCollider)]);
+        assert_eq!(
+            found(&taken),
+            [(
+                "a",
+                Problem::BodyWithoutCollider {
+                    body: ComponentKind::Body
+                }
+            )]
+        );
     }
 
     #[test]
@@ -915,7 +1400,12 @@ mod tests {
             })
         };
         let dynamic = || body(Body::Dynamic);
-        assert_eq!(problems(vec![dynamic(), sensor()]), [Problem::OnlySensors]);
+        assert_eq!(
+            problems(vec![dynamic(), sensor()]),
+            [Problem::OnlySensors {
+                body: ComponentKind::Body
+            }]
+        );
         assert_eq!(problems(vec![dynamic(), sensor(), cube()]), []);
         // It does not fall, so it can only notice.
         assert_eq!(problems(vec![body(Body::Kinematic), sensor()]), []);
@@ -930,7 +1420,11 @@ mod tests {
     fn a_walker_stands_alone_and_upright() {
         for kind in [Body::Fixed, Body::Dynamic, Body::Kinematic] {
             let found = problems(vec![body(kind), cube(), walker()]);
-            assert_eq!(found, [Problem::WalkerWithBody], "{kind:?}");
+            let expected = Problem::WalkerWithBody {
+                walker: ComponentKind::Walker,
+                body: ComponentKind::Body,
+            };
+            assert_eq!(found, [expected], "{kind:?}");
         }
         let turned = |rotation| {
             problems(vec![
@@ -964,7 +1458,12 @@ mod tests {
         };
         assert_eq!(sized(0.6, 0.3), []);
         let (height, radius) = (0.5, 0.3);
-        let short = Problem::ShortWalker { height, radius };
+        let walker = ComponentKind::Walker;
+        let short = Problem::ShortWalker {
+            walker,
+            height,
+            radius,
+        };
         assert!(short.to_string().contains("at least 0.6"), "{short}");
         assert_eq!(sized(height, radius), [short]);
     }

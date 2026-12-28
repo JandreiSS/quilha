@@ -255,6 +255,50 @@ fn known_component(name: &str) -> Option<Words> {
             "Animação",
             "Toca um clipe do Modelo da mesma entidade.",
         ),
+        "Camera2d" => words(
+            "2D camera",
+            "Câmera 2D",
+            "O ponto de vista de uma cena 2D: olha de frente para o plano XY, e nada fica menor \
+             por estar longe. Só os Sprites aparecem, sobre uma cor.",
+        ),
+        "Sprite" => words(
+            "Sprite",
+            "Sprite",
+            "Uma imagem plana no plano XY da entidade, nas cores exatas do arquivo. Nenhuma luz \
+             a altera, e ela fica na frente de tudo o que é 3D.",
+        ),
+        "SpriteAnimation" => words(
+            "Sprite animation",
+            "Animação de sprite",
+            "Mostra um quadro depois do outro do Sprite da mesma entidade.",
+        ),
+        "Body2d" => words(
+            "2D physics body",
+            "Corpo físico 2D",
+            "Como a física 2D trata a entidade e os colisores 2D dela e abaixo dela.",
+        ),
+        "BoxCollider2d" => words(
+            "2D box collider",
+            "Colisor de caixa 2D",
+            "Um retângulo sólido para a física 2D, com o centro na entidade.",
+        ),
+        "BallCollider2d" => words(
+            "2D ball collider",
+            "Colisor de bola 2D",
+            "Um disco sólido para a física 2D, com o centro na entidade.",
+        ),
+        "Hinge2d" => words(
+            "2D hinge",
+            "Eixo 2D",
+            "Prende o centro de um Corpo físico 2D dinâmico onde ele começa, para que só gire, \
+             como uma gangorra ou uma roda.",
+        ),
+        "Walker2d" => words(
+            "2D character",
+            "Personagem 2D",
+            "Um personagem que anda e pula, visto de lado. A entidade fica nos pés dele, e o \
+             desenho é uma entidade filha.",
+        ),
         _ => return None,
     })
 }
@@ -555,6 +599,145 @@ fn known_field(component: &str, field: &str) -> Option<Words> {
             "Repetir",
             "Recomeça ao chegar ao fim, em vez de ficar na última pose.",
         ),
+
+        ("Camera2d", "height") => measure(
+            "Visible height",
+            "Altura visível",
+            " m",
+            "Quantos metros cabem na imagem, na vertical.",
+        ),
+        ("Camera2d", "background") => words(
+            "Background",
+            "Fundo",
+            "O que se vê onde não há Sprite, em RGB linear. Aparece exatamente assim.",
+        ),
+
+        ("Sprite", "image") => words(
+            "Image",
+            "Imagem",
+            "Obrigatória. Um arquivo .png, a partir da pasta do arquivo da cena e escrito com /, \
+             como images/ball.png.",
+        ),
+        ("Sprite", "width") => measure(
+            "Width",
+            "Largura",
+            " m",
+            "Metros, multiplicados pelo X da Escala da Transformação.",
+        ),
+        ("Sprite", "height") => measure(
+            "Height",
+            "Altura",
+            " m",
+            "Metros, multiplicados pelo Y da Escala da Transformação.",
+        ),
+        ("Sprite", "columns") => words(
+            "Columns",
+            "Colunas",
+            "Quantos quadros do mesmo tamanho a imagem tem lado a lado. São no máximo 256 quadros \
+             ao todo.",
+        ),
+        ("Sprite", "rows") => words("Rows", "Linhas", "Quantas linhas de quadros a imagem tem."),
+        ("Sprite", "frame") => words(
+            "Frame",
+            "Quadro",
+            "Qual quadro mostrar, contando de 0 no alto à esquerda, linha por linha.",
+        ),
+        ("Sprite", "color") => words(
+            "Tint",
+            "Cor",
+            "Multiplica a imagem, em RGB linear. O branco a deixa como é.",
+        ),
+        ("Sprite", "opacity") => words(
+            "Opacity",
+            "Opacidade",
+            "0 é invisível e 1 é tão sólido quanto a imagem.",
+        ),
+        ("Sprite", "layer") => words(
+            "Layer",
+            "Camada",
+            "A maior fica na frente, não importa o Z da Posição.",
+        ),
+        ("Sprite", "order") => words(
+            "Order in layer",
+            "Ordem na camada",
+            "Dentro da camada, a maior fica na frente. Se for igual, vale a que vem depois na cena.",
+        ),
+        ("Sprite", "flip_x") => words(
+            "Mirrored",
+            "Espelhado",
+            "Inverte a imagem da esquerda para a direita.",
+        ),
+        ("Sprite", "glow") => words(
+            "Glows",
+            "Brilha",
+            "Soma a luz da imagem ao que está atrás, em vez de cobrir.",
+        ),
+        ("Sprite", "pixel") => words(
+            "Pixel art",
+            "Pixel art",
+            "Mantém os pixels bem marcados quando a imagem é ampliada.",
+        ),
+
+        ("SpriteAnimation", "first") => words(
+            "First frame",
+            "Primeiro quadro",
+            "O primeiro quadro, contando de 0.",
+        ),
+        ("SpriteAnimation", "count") => words(
+            "Frame count",
+            "Quadros",
+            "Quantos quadros, um depois do outro na imagem.",
+        ),
+        ("SpriteAnimation", "fps") => measure(
+            "Speed",
+            "Velocidade",
+            " /s",
+            "Quadros por segundo; 0 a deixa parada.",
+        ),
+        ("SpriteAnimation", "repeat") => words(
+            "Repeat",
+            "Repetir",
+            "Recomeça ao chegar ao fim, em vez de ficar no último quadro.",
+        ),
+
+        ("BoxCollider2d", "width") => measure(
+            "Width",
+            "Largura",
+            " m",
+            "Metros, multiplicados pelo X da Escala da Transformação.",
+        ),
+        ("BoxCollider2d", "height") => measure(
+            "Height",
+            "Altura",
+            " m",
+            "Metros, multiplicados pelo Y da Escala da Transformação.",
+        ),
+        ("BallCollider2d", "radius") => measure(
+            "Radius",
+            "Raio",
+            " m",
+            "Metros, multiplicados pelo maior entre o X e o Y da Escala da Transformação.",
+        ),
+        // The same as in 3D.
+        ("BoxCollider2d", same @ ("friction" | "bounce" | "mass" | "sensor")) => {
+            return known_field("BoxCollider", same);
+        }
+        ("BallCollider2d", same @ ("friction" | "bounce" | "rolling" | "mass" | "sensor")) => {
+            return known_field("BallCollider", same);
+        }
+        ("Hinge2d", "limit") => measure(
+            "Limit",
+            "Limite",
+            "°",
+            "Quantos graus pode girar para cada lado; com 180, gira livre.",
+        ),
+        ("Walker2d", "jump") => measure(
+            "Jump height",
+            "Altura do pulo",
+            " m",
+            "Quanto ele sobe ao pular com a tecla presa; com 0, não pula.",
+        ),
+        ("Walker2d", same) => return known_field("Walker", same),
         _ => return None,
     })
 }
@@ -575,6 +758,17 @@ fn known_variant(component: &str, variant: &str) -> Option<Words> {
             "Cinemático",
             "Movido pelo jogo, como uma porta: empurra os outros e nada o empurra.",
         ),
+        ("Body2d", "Fixed") => words(
+            "Fixed",
+            "Fixo",
+            "Fica onde está: chão e paredes. É o mesmo que não ter Corpo físico 2D.",
+        ),
+        ("Body2d", "Dynamic") => words(
+            "Dynamic",
+            "Dinâmico",
+            "Cai, é empurrado e bate nas coisas. Só gira em torno de Z.",
+        ),
+        ("Body2d", "Kinematic") => return known_variant("Body", "Kinematic"),
         _ => return None,
     })
 }

@@ -27,6 +27,7 @@ mod scene;
 mod screen;
 mod shaders;
 mod shadows;
+mod sprites;
 mod surface;
 mod temporal;
 mod texture;
@@ -34,7 +35,7 @@ mod uniforms;
 
 pub use error::RenderError;
 pub use gpu::{Gpu, GpuInfo};
-pub use handle::{LightHandle, MaterialHandle, MeshHandle, TextureHandle};
+pub use handle::{LightHandle, MaterialHandle, MeshHandle, SpriteImageId, TextureHandle};
 pub use image::RgbaImage;
 pub use light::{BakeSettings, BakedLight, BakedProbe, BakedVolume, LightVolume, ReflectionProbe};
 pub use lighting::Lighting;
@@ -48,5 +49,6 @@ pub use scene::{
     Camera, Effects, Fog, Light, LightKind, Material, MeshInstance, Object, Pose, Projection,
     Scene, Shape, Sky, Sun, View,
 };
+pub use sprites::{Sprite, SpriteSheet};
 pub use surface::WindowSurface;
 pub use texture::{ColorSpace, Filter, Sampling, TextureData, Wrap};

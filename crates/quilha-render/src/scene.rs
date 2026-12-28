@@ -2,7 +2,7 @@ use glam::camera::rh::proj::directx::{orthographic, perspective_infinite_reverse
 use glam::camera::rh::view::look_to_mat4;
 use glam::{Mat4, Vec3, Vec4};
 
-use crate::{LightHandle, LightVolume, MaterialHandle, MeshHandle, Overlay};
+use crate::{LightHandle, LightVolume, MaterialHandle, MeshHandle, Overlay, Sprite};
 
 /// What to draw in a frame.
 #[derive(Debug, Clone, Copy)]
@@ -40,6 +40,12 @@ pub struct Scene {
     /// for the light that bounces many times. Without one, it bounces less. Other
     /// lightings do not use it.
     pub volume: Option<LightVolume>,
+    /// Flat images in front of all of the above, in the exact colors of their
+    /// files.
+    pub sprites: Vec<Sprite>,
+    /// Linear RGB, from 0 to 1. When set, only this color, `sprites` and
+    /// `overlay` are drawn: for a scene that is only 2D.
+    pub backdrop: Option<Vec3>,
     /// Text and boxes in front of everything.
     pub overlay: Overlay,
 }
@@ -59,6 +65,8 @@ impl Default for Scene {
             fog: None,
             light: None,
             volume: None,
+            sprites: Vec::new(),
+            backdrop: None,
             overlay: Overlay::default(),
         }
     }

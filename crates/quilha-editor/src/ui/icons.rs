@@ -39,7 +39,7 @@ icons! {
     // Of the scene.
     Empty, Cube, Sphere, Plane, Model, PointLight, SpotLight, Camera, Sun, Sky, Fog, LightVolume,
     Probe, Walker, BoxCollider, BallCollider, CylinderCollider, MeshCollider, Body, Animation,
-    Material, Transform, Component, Scene, Folder,
+    Material, Transform, Component, Scene, Folder, Sprite, SpriteAnimation, Hinge,
     // What can be done.
     New, Open, Save, SaveAs, Recent, Undo, Redo, Duplicate, Delete, Rename, Plus, Search, Close,
     Check, Down, Right, More, Reset, Play, Stop, Bake, Frame, ToRoot, OpenAll, CloseAll,
@@ -300,6 +300,26 @@ impl Pen<'_> {
                 self.line(&[[8.0, 5.0], [8.0, 10.0]]);
                 self.line(&[[4.0, 7.0], [12.0, 7.0]]);
                 self.line(&[[5.0, 15.0], [8.0, 10.0], [11.0, 15.0]]);
+            }
+            Icon::Sprite => {
+                self.frame([2.0, 3.0], [14.0, 13.0], 1.0);
+                self.dot([5.0, 6.0], 1.4);
+                self.line(&[
+                    [3.0, 12.0],
+                    [7.0, 8.0],
+                    [9.0, 10.0],
+                    [11.0, 8.0],
+                    [13.0, 11.0],
+                ]);
+            }
+            Icon::SpriteAnimation => {
+                self.frame([2.0, 5.0], [10.0, 13.0], 1.0);
+                self.line(&[[5.0, 3.0], [12.0, 3.0], [12.0, 10.0]]);
+                self.line(&[[8.0, 1.0], [14.0, 1.0], [14.0, 7.0]]);
+            }
+            Icon::Hinge => {
+                self.line(&[[2.0, 5.0], [14.0, 9.0]]);
+                self.solid(&[[8.0, 7.0], [11.0, 14.0], [5.0, 14.0]]);
             }
             Icon::BoxCollider => {
                 self.frame([3.0, 3.0], [13.0, 13.0], 0.0);
@@ -726,6 +746,14 @@ pub fn of_component(kind: ComponentKind) -> (Icon, Color32) {
         ComponentKind::MeshCollider => (Icon::MeshCollider, PHYSICS),
         ComponentKind::Walker => (Icon::Walker, LIVING),
         ComponentKind::Animation => (Icon::Animation, LIVING),
+        ComponentKind::Camera2d => (Icon::Camera, VIEW),
+        ComponentKind::Sprite => (Icon::Sprite, SOLID),
+        ComponentKind::SpriteAnimation => (Icon::SpriteAnimation, LIVING),
+        ComponentKind::Body2d => (Icon::Body, PHYSICS),
+        ComponentKind::BoxCollider2d => (Icon::BoxCollider, PHYSICS),
+        ComponentKind::BallCollider2d => (Icon::BallCollider, PHYSICS),
+        ComponentKind::Hinge2d => (Icon::Hinge, PHYSICS),
+        ComponentKind::Walker2d => (Icon::Walker, LIVING),
         #[expect(unreachable_patterns, reason = "for a component made after this")]
         _ => (Icon::Component, NEUTRAL),
     }
@@ -741,9 +769,12 @@ pub fn of_data(data: &ComponentData) -> (Icon, Color32) {
 
 /// The components from the one that says the most about an entity to the one that
 /// says the least.
-const TELLING: [ComponentKind; 18] = [
+const TELLING: [ComponentKind; 26] = [
     ComponentKind::Walker,
+    ComponentKind::Walker2d,
     ComponentKind::Camera,
+    ComponentKind::Camera2d,
+    ComponentKind::Sprite,
     ComponentKind::Sun,
     ComponentKind::Sky,
     ComponentKind::Fog,
@@ -758,7 +789,12 @@ const TELLING: [ComponentKind; 18] = [
     ComponentKind::CylinderCollider,
     ComponentKind::MeshCollider,
     ComponentKind::Body,
+    ComponentKind::BoxCollider2d,
+    ComponentKind::BallCollider2d,
+    ComponentKind::Hinge2d,
+    ComponentKind::Body2d,
     ComponentKind::Animation,
+    ComponentKind::SpriteAnimation,
     ComponentKind::Material,
 ];
 

@@ -9,5 +9,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+demo-grove.workspace = true
 demo-workshop.workspace = true
 quilha-engine.workspace = true

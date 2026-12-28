@@ -185,14 +185,23 @@ pub fn field_of(problem: &Problem) -> Option<(ComponentKind, Option<&'static str
         Problem::MeshColliderWithoutModel | Problem::MovingMeshCollider { .. } => {
             (Kind::MeshCollider, None)
         }
-        Problem::TwoMovers { .. } | Problem::BodyWithoutCollider | Problem::OnlySensors => {
-            (Kind::Body, None)
-        }
-        Problem::WalkerWithBody => (Kind::Walker, None),
-        Problem::ShortWalker { .. } => (Kind::Walker, Some("height")),
-        Problem::TiltedWalker | Problem::CameraRoll | Problem::CameraPitch { .. } => {
-            (Kind::Transform, Some("rotation"))
-        }
+        Problem::TwoMovers { body, .. }
+        | Problem::BodyWithoutCollider { body }
+        | Problem::OnlySensors { body } => (*body, None),
+        Problem::WalkerWithBody { walker, .. } => (*walker, None),
+        Problem::ShortWalker { walker, .. } => (*walker, Some("height")),
+        Problem::TiltedWalker
+        | Problem::TiltedWalker2d
+        | Problem::TurnedCamera2d
+        | Problem::TurnedOutOf2d { above: None, .. }
+        | Problem::CameraRoll
+        | Problem::CameraPitch { .. } => (Kind::Transform, Some("rotation")),
+        Problem::TurnedOutOf2d { kind, .. } | Problem::FlatScene { kind, .. } => (*kind, None),
+        Problem::NotWhole { kind, field, .. } => (*kind, Some(*field)),
+        Problem::BadImagePath { .. } | Problem::BadImage(_) => (Kind::Sprite, Some("image")),
+        Problem::NoSuchFrame { .. } => (Kind::Sprite, Some("frame")),
+        Problem::HingeWithoutBody => (Kind::Hinge2d, None),
+        Problem::AnimationWithoutSprite => (Kind::SpriteAnimation, None),
         _ => return None,
     })
 }
@@ -460,26 +469,112 @@ pub fn problem(language: Language, problem: &Problem) -> String {
             "um Colisor de malha é para o que não se move, e \"{body}\" tem um Corpo físico \
              Dinâmico. Use um Colisor de caixa, de esfera ou de cilindro, ou mude esse corpo",
         ),
-        Problem::TwoMovers { mover } => say!(
+        // In 3D there are more colliders to choose from.
+        Problem::BodyWithoutCollider {
+            body: ComponentKind::Body2d,
+        } => fixed(text(
+            "a 2D physics body that moves needs a collider, in it or below it. Add a 2D box or \
+             2D ball collider before the 2D physics body",
+            "um Corpo físico 2D que se move precisa de um colisor, nele ou abaixo dele. \
+             Acrescente um Colisor de caixa 2D ou de bola 2D antes do Corpo físico 2D",
+        )),
+        Problem::NotWhole { kind, field, value } => {
+            let at = at(*kind, field);
+            say!(
+                language,
+                "{at} is {value}. Use a whole number",
+                "{at} é {value}. Use um número inteiro",
+            )
+        }
+        Problem::NoSuchFrame { last, frames } => say!(
+            language,
+            "the Sprite reaches frame {last}, but its image has {frames}, counted from 0. Lower \
+             the Frame, or raise the Columns or the Rows",
+            "o Sprite chega ao quadro {last}, mas a imagem tem {frames}, contando de 0. Diminua o \
+             Quadro, ou aumente as Colunas ou as Linhas",
+        ),
+        Problem::BadImagePath { path } => say!(
+            language,
+            "the Image of the Sprite is {path:?}. Use a .png file, from the folder of the scene \
+             and written with /, such as \"images/ball.png\"",
+            "a Imagem do Sprite é {path:?}. Use um arquivo .png, a partir da pasta da cena e \
+             escrito com /, como \"images/ball.png\"",
+        ),
+        Problem::BadImage(detail) => say!(
+            language,
+            "could not use the image. Correct the file or choose another. Detail: {detail}",
+            "não foi possível usar a imagem. Corrija o arquivo ou escolha outro. Detalhe: \
+             {detail}",
+        ),
+        Problem::FlatScene { kind, camera } => {
+            let kind = component(language, kind.name());
+            say!(
+                language,
+                "{kind} does nothing in a 2D scene. Remove it, or replace the 2D camera of \
+                 \"{camera}\" with a Camera",
+                "{kind} não faz nada em uma cena 2D. Remova, ou troque a Câmera 2D de \
+                 \"{camera}\" por uma Câmera",
+            )
+        }
+        Problem::Mixed2d3d => fixed(text(
+            "this mixes 2D and 3D physics, in the entity or with those above it. Use only one of \
+             them",
+            "isto mistura física 2D e 3D, na entidade ou com as que estão acima. Use só uma delas",
+        )),
+        Problem::TurnedOutOf2d { kind, above } => {
+            let kind = component(language, kind.name());
+            match above {
+                None => say!(
+                    language,
+                    "{kind} only turns around Z. Set the X and Y of the Rotation to 0",
+                    "{kind} só gira em torno de Z. Deixe em 0 o X e o Y da Rotação",
+                ),
+                Some(id) => say!(
+                    language,
+                    "{kind} only turns around Z. Set the X and Y of the Rotation of \"{id}\", \
+                     which is above it, to 0",
+                    "{kind} só gira em torno de Z. Deixe em 0 o X e o Y da Rotação de \"{id}\", \
+                     que está acima",
+                ),
+            }
+        }
+        Problem::TurnedCamera2d => fixed(text(
+            "a 2D camera looks straight ahead. Set the Rotation to 0",
+            "uma Câmera 2D olha de frente. Deixe a Rotação em 0",
+        )),
+        Problem::TiltedWalker2d => fixed(text(
+            "a 2D character stands upright. Set the Rotation to 0",
+            "um Personagem 2D fica em pé. Deixe a Rotação em 0",
+        )),
+        Problem::HingeWithoutBody => fixed(text(
+            "a 2D hinge holds a body that turns. Add a Dynamic 2D physics body to the entity",
+            "um Eixo 2D prende um corpo que gira. Acrescente à entidade um Corpo físico 2D \
+             Dinâmico",
+        )),
+        Problem::AnimationWithoutSprite => fixed(text(
+            "a Sprite animation needs a Sprite in the same entity. Add one",
+            "uma Animação de sprite precisa de um Sprite na mesma entidade. Acrescente um",
+        )),
+        Problem::TwoMovers { body: _, mover } => say!(
             language,
             "this Dynamic Physics body is below \"{mover}\", which moves by itself, and both \
              would decide where it is. Take it out of \"{mover}\", or remove one of the two",
             "este Corpo físico Dinâmico está abaixo de \"{mover}\", que se move sozinho, e os \
              dois disputariam a posição. Tire-o de \"{mover}\", ou remova um dos dois",
         ),
-        Problem::BodyWithoutCollider => fixed(text(
+        Problem::BodyWithoutCollider { .. } => fixed(text(
             "a Physics body that moves needs a collider, in it or below it. Add a Box, Ball or \
              Cylinder collider before the Physics body",
             "um Corpo físico que se move precisa de um colisor, nele ou abaixo dele. Acrescente \
              um Colisor de caixa, de esfera ou de cilindro antes do Corpo físico",
         )),
-        Problem::OnlySensors => fixed(text(
+        Problem::OnlySensors { .. } => fixed(text(
             "this Dynamic Physics body only has sensors, and would fall through everything. Turn \
              Sensor off in one of its colliders, or add another",
             "este Corpo físico Dinâmico só tem sensores, e cairia através de tudo. Desligue \
              Sensor em um dos colisores, ou acrescente outro",
         )),
-        Problem::WalkerWithBody => fixed(text(
+        Problem::WalkerWithBody { .. } => fixed(text(
             "the Character already moves the entity. Remove the Physics body or the Character",
             "o Personagem já move a entidade. Remova o Corpo físico ou o Personagem",
         )),
@@ -487,7 +582,7 @@ pub fn problem(language: Language, problem: &Problem) -> String {
             "a Character stands upright. Set the X and Z of the Rotation to 0",
             "um Personagem fica em pé. Deixe em 0 o X e o Z da Rotação",
         )),
-        Problem::ShortWalker { height, radius } => {
+        Problem::ShortWalker { height, radius, .. } => {
             let least = 2.0 * radius;
             say!(
                 language,
@@ -1016,12 +1111,51 @@ mod tests {
             Problem::BadBox("cannot bake the light: something".to_owned()),
             Problem::MeshColliderWithoutModel,
             Problem::MovingMeshCollider { body: text() },
-            Problem::TwoMovers { mover: text() },
-            Problem::BodyWithoutCollider,
-            Problem::OnlySensors,
-            Problem::WalkerWithBody,
+            Problem::TwoMovers {
+                body: ComponentKind::Body,
+                mover: text(),
+            },
+            Problem::BodyWithoutCollider {
+                body: ComponentKind::Body,
+            },
+            Problem::BodyWithoutCollider {
+                body: ComponentKind::Body2d,
+            },
+            Problem::OnlySensors {
+                body: ComponentKind::Body,
+            },
+            Problem::WalkerWithBody {
+                walker: kind,
+                body: ComponentKind::Body,
+            },
             Problem::TiltedWalker,
+            Problem::NotWhole {
+                kind: ComponentKind::Sprite,
+                field: "columns",
+                value: 1.5,
+            },
+            Problem::NoSuchFrame { last: 8, frames: 8 },
+            Problem::BadImagePath { path: text() },
+            Problem::BadImage("ball.png: not a PNG".to_owned()),
+            Problem::FlatScene {
+                kind,
+                camera: text(),
+            },
+            Problem::Mixed2d3d,
+            Problem::TurnedOutOf2d {
+                kind: ComponentKind::Body2d,
+                above: None,
+            },
+            Problem::TurnedOutOf2d {
+                kind: ComponentKind::Body2d,
+                above: some(),
+            },
+            Problem::TurnedCamera2d,
+            Problem::TiltedWalker2d,
+            Problem::HingeWithoutBody,
+            Problem::AnimationWithoutSprite,
             Problem::ShortWalker {
+                walker: kind,
                 height: 0.3,
                 radius: 0.2,
             },

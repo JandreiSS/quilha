@@ -46,3 +46,8 @@ pub struct MaterialHandle(pub(crate) Handle);
 /// Baked light stored by [`Renderer::add_light`](crate::Renderer::add_light).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LightHandle(pub(crate) Handle);
+
+/// An image stored by
+/// [`Renderer::add_sprite_image`](crate::Renderer::add_sprite_image).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpriteImageId(pub(crate) Handle);

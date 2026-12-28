@@ -60,6 +60,9 @@ pub enum RenderError {
         found: ColorSpace,
     },
 
+    #[error("the image does not fit its grid: {0}")]
+    BadSheet(String),
+
     #[error("{0} was made by another renderer. Add the texture to the renderer that will use it")]
     ForeignTexture(&'static str),
 

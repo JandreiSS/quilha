@@ -9,10 +9,13 @@ use serde::Serialize;
 
 use crate::animation::advance;
 use crate::physics::{matrix_above, orientation};
-use crate::scene::{Animation, Document, Motion, SceneApp, Transform, Walker, remember_places};
+use crate::scene::{
+    Animation, Document, Motion, SceneApp, Transform, Walker, Walker2d, advance_sprites,
+    remember_places,
+};
 use crate::{
-    App, Audio, CursorMode, EngineError, Eye, Input, InputScript, Physics, WalkerState, WindowMode,
-    character,
+    App, Audio, CursorMode, EngineError, Eye, Input, InputScript, Physics, Physics2d,
+    Walker2dState, WalkerState, WindowMode, character,
 };
 
 /// The rules of a game. [`GameApp`] runs them.
@@ -50,6 +53,8 @@ pub struct Stage<'a> {
     pub world: &'a mut World,
     /// As the last step left it: it follows the `world` after the rules.
     pub physics: &'a mut Physics,
+    /// The same for what is 2D.
+    pub physics2d: &'a mut Physics2d,
     pub audio: &'a mut Audio,
     /// Stops physics, animation and sounds, and frees the cursor.
     pub paused: &'a mut bool,
@@ -92,6 +97,7 @@ pub struct GameApp<G> {
     scene: SceneApp,
     game: G,
     physics: Physics,
+    physics2d: Physics2d,
     audio: Audio,
     /// In the order of the scene.
     ids: Vec<(String, Entity)>,
@@ -123,6 +129,7 @@ impl<G: Game> GameApp<G> {
             scene,
             game,
             physics: Physics::new(),
+            physics2d: Physics2d::new(),
             audio: Audio::silent(),
             paused: false,
             quit: false,
@@ -136,9 +143,11 @@ impl<G: Game> GameApp<G> {
         };
         let (world, files) = app.scene.world_and_files()?;
         app.physics.sync(world, files);
+        app.physics2d.sync(world);
         app.game.start(&mut Stage {
             world,
             physics: &mut app.physics,
+            physics2d: &mut app.physics2d,
             audio: &mut app.audio,
             paused: &mut app.paused,
             quit: &mut app.quit,
@@ -149,6 +158,7 @@ impl<G: Game> GameApp<G> {
         })?;
         // The first step already finds what the game changed.
         app.physics.sync(world, files);
+        app.physics2d.sync(world);
         app.audio.set_paused(app.paused);
         app.refresh();
         Ok(app)
@@ -185,6 +195,7 @@ impl<G: Game> GameApp<G> {
             &mut Stage {
                 world,
                 physics: &mut self.physics,
+                physics2d: &mut self.physics2d,
                 audio: &mut self.audio,
                 paused: &mut self.paused,
                 quit: &mut self.quit,
@@ -200,10 +211,13 @@ impl<G: Game> GameApp<G> {
         self.audio.set_paused(self.paused);
         if self.paused {
             self.physics.forget_impacts();
+            self.physics2d.forget_impacts();
             return;
         }
         self.physics.step(world, files);
+        self.physics2d.step(world);
         advance(world, FIXED_DT);
+        advance_sprites(world);
     }
 
     /// Prepares what to draw and to hear now.
@@ -220,8 +234,13 @@ impl<G: Game> GameApp<G> {
         character::restore(self.scene.world_mut(), kept);
         self.scene.set_overlay(self.game.overlay());
         if let View::Scene(scene) = self.scene.view() {
+            // A 2D camera is only away from the plane to see it.
+            let position = match scene.backdrop {
+                Some(_) => scene.camera.position.with_z(0.0),
+                None => scene.camera.position,
+            };
             self.audio.listen(Eye {
-                position: scene.camera.position,
+                position,
                 direction: scene.camera.forward(),
             });
         }
@@ -303,6 +322,8 @@ pub struct Report {
     pub step: u64,
     pub paused: bool,
     pub walker: Option<WalkerReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub walker2d: Option<Walker2dReport>,
     /// What physics or the game moves, in the order of the scene. What was not
     /// in it from the start is left out.
     pub entities: Vec<EntityReport>,
@@ -323,6 +344,15 @@ pub struct WalkerReport {
     pub yaw: f32,
     /// Positive looks up.
     pub pitch: f32,
+    pub grounded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Walker2dReport {
+    pub id: String,
+    /// Of its feet.
+    pub position: [f32; 2],
+    pub facing_left: bool,
     pub grounded: bool,
 }
 
@@ -358,6 +388,7 @@ impl<G: Game> GameApp<G> {
             step: self.steps,
             paused: self.paused,
             walker: None,
+            walker2d: None,
             entities: Vec::new(),
             animations: Vec::new(),
             texts: Vec::new(),
@@ -380,6 +411,14 @@ impl<G: Game> GameApp<G> {
                     position,
                     yaw: rotation[1],
                     pitch: rounded(pitch),
+                    grounded: state.is_some_and(|state| state.grounded),
+                });
+            } else if world.get::<Walker2d>(entity).is_some() {
+                let state = world.get::<Walker2dState>(entity);
+                report.walker2d.get_or_insert(Walker2dReport {
+                    id: id.clone(),
+                    position: [position[0], position[1]],
+                    facing_left: state.is_some_and(|state| state.facing_left),
                     grounded: state.is_some_and(|state| state.grounded),
                 });
             } else if world.get::<Motion>(entity).is_some() {

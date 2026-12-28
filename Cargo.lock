@@ -867,8 +867,18 @@ dependencies = [
 name = "demo-catalog"
 version = "0.1.0"
 dependencies = [
+ "demo-grove",
  "demo-workshop",
  "quilha-engine",
+]
+
+[[package]]
+name = "demo-grove"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "quilha-engine",
+ "serde_json",
 ]
 
 [[package]]
@@ -2954,6 +2964,21 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.24",
  "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "quilha-player"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "demo-catalog",
+ "quilha-core",
+ "quilha-engine",
+ "ron",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
  "tracing",
 ]
 

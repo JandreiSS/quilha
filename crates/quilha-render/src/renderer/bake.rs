@@ -541,6 +541,8 @@ impl Eye {
                 camera,
                 objects: Vec::new(),
                 meshes: Vec::new(),
+                sprites: Vec::new(),
+                backdrop: None,
                 poses: Vec::new(),
                 overlay: Default::default(),
                 lights: Vec::new(),

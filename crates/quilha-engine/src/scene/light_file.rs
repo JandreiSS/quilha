@@ -483,6 +483,15 @@ pub fn light_key(document: &Document, models: &HashMap<String, u64>) -> u64 {
                 | ComponentData::MeshCollider(_)
                 | ComponentData::Walker(_)
                 | ComponentData::Animation(_) => continue,
+                // What is 2D neither gives light nor takes it.
+                ComponentData::Camera2d(_)
+                | ComponentData::Sprite(_)
+                | ComponentData::SpriteAnimation(_)
+                | ComponentData::Body2d(_)
+                | ComponentData::BoxCollider2d(_)
+                | ComponentData::BallCollider2d(_)
+                | ComponentData::Hinge2d(_)
+                | ComponentData::Walker2d(_) => continue,
                 _ => {}
             }
             key.number(data.kind() as u64);
@@ -784,7 +793,8 @@ mod tests {
             r#"Model(path: "boat.glb"), MeshCollider()"#,
         );
         let can = SCENE.replace("Shape(Cube)", "Shape(Cube), CylinderCollider()");
-        for text in [solid, ball, can, mesh] {
+        let sprite = SCENE.replace("Shape(Cube)", r#"Shape(Cube), Sprite(image: "a.png")"#);
+        for text in [solid, ball, can, mesh, sprite] {
             assert_ne!(text, SCENE);
             assert_eq!(key_of(&text, 1), key, "{text}");
         }

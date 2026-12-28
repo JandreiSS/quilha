@@ -14,6 +14,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Reflect)]
 pub(crate) struct Rgb;
 
+/// Marks a number that has no fraction, for the schema and validation.
+#[derive(Reflect)]
+pub(crate) struct Whole;
+
 /// Where the entity is, relative to its parent.
 #[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -573,6 +577,292 @@ impl Default for Animation {
     }
 }
 
+/// The point of view of a 2D scene: it looks straight at the XY plane, with
+/// nothing smaller for being far. Only sprites are drawn, over one color.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[require(Transform)]
+#[serde(default, deny_unknown_fields)]
+pub struct Camera2d {
+    /// Meters that fit vertically in the picture.
+    #[reflect(@0.1..=1000.0_f32)]
+    pub height: f32,
+    /// What is seen where there is no sprite, in linear RGB. It is shown as is.
+    #[reflect(@0.0..=1.0_f32, @Rgb)]
+    pub background: [f32; 3],
+}
+
+impl Default for Camera2d {
+    fn default() -> Self {
+        Self {
+            height: 10.0,
+            background: [0.05, 0.07, 0.12],
+        }
+    }
+}
+
+/// A flat image in the XY plane of the entity, in the exact colors of its file.
+/// No light touches it, and it is in front of everything that is 3D.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[require(Transform)]
+#[serde(default, deny_unknown_fields)]
+pub struct Sprite {
+    /// Required. A `.png` file, relative to the folder of the scene file and
+    /// written with `/`, such as `images/ball.png`.
+    pub image: String,
+    /// Meters, times the X of `Transform.scale`.
+    #[reflect(@0.001..=1000.0_f32)]
+    pub width: f32,
+    /// Meters, times the Y of `Transform.scale`.
+    #[reflect(@0.001..=1000.0_f32)]
+    pub height: f32,
+    /// How many frames of the same size are side by side in the image. There are
+    /// at most 256 frames in all.
+    #[reflect(@1.0..=256.0_f32, @Whole)]
+    pub columns: f32,
+    /// How many lines of frames the image has.
+    #[reflect(@1.0..=256.0_f32, @Whole)]
+    pub rows: f32,
+    /// Which frame to show, counted from 0 at the top left, line by line.
+    #[reflect(@0.0..=255.0_f32, @Whole)]
+    pub frame: f32,
+    /// Multiplies the image, in linear RGB. White leaves it as it is.
+    #[reflect(@0.0..=1.0_f32, @Rgb)]
+    pub color: [f32; 3],
+    /// 0 is invisible and 1 is as solid as the image.
+    #[reflect(@0.0..=1.0_f32)]
+    pub opacity: f32,
+    /// A larger one is in front, whatever the Z of `Transform.position`.
+    #[reflect(@-1000.0..=1000.0_f32)]
+    pub layer: f32,
+    /// Within a layer, a larger one is in front. If equal, the one that comes
+    /// later in the scene.
+    #[reflect(@-1000.0..=1000.0_f32)]
+    pub order: f32,
+    /// Mirrors the image from left to right.
+    pub flip_x: bool,
+    /// Adds its light to what is behind, instead of covering it.
+    pub glow: bool,
+    /// Keeps the hard pixels of pixel art when it is enlarged.
+    pub pixel: bool,
+}
+
+impl Default for Sprite {
+    fn default() -> Self {
+        Self {
+            image: String::new(),
+            width: 1.0,
+            height: 1.0,
+            columns: 1.0,
+            rows: 1.0,
+            frame: 0.0,
+            color: [1.0; 3],
+            opacity: 1.0,
+            layer: 0.0,
+            order: 0.0,
+            flip_x: false,
+            glow: false,
+            pixel: false,
+        }
+    }
+}
+
+/// Shows one frame after another of the `Sprite` of the same entity.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[require(Transform)]
+#[serde(default, deny_unknown_fields)]
+pub struct SpriteAnimation {
+    /// The first frame, counted from 0.
+    #[reflect(@0.0..=255.0_f32, @Whole)]
+    pub first: f32,
+    /// How many frames, one after another in the image.
+    #[reflect(@1.0..=256.0_f32, @Whole)]
+    pub count: f32,
+    /// Frames per second; 0 stops it.
+    #[reflect(@0.0..=60.0_f32)]
+    pub fps: f32,
+    /// Starts over at the end, instead of holding the last frame.
+    pub repeat: bool,
+}
+
+impl Default for SpriteAnimation {
+    fn default() -> Self {
+        Self {
+            first: 0.0,
+            count: 1.0,
+            fps: 12.0,
+            repeat: true,
+        }
+    }
+}
+
+/// How 2D physics treats the entity and the 2D colliders on it and below it.
+#[derive(
+    Component, Reflect, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq,
+)]
+#[require(Transform)]
+pub enum Body2d {
+    /// Stays where it is: ground and walls. The same as having no `Body2d`.
+    #[default]
+    Fixed,
+    /// Falls, is pushed and hits things. Only turns around Z.
+    Dynamic,
+    /// Moved by the game, like a gate: it pushes others and nothing pushes it.
+    Kinematic,
+}
+
+/// A solid rectangle for 2D physics, centered at the entity.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[require(Transform)]
+#[serde(default, deny_unknown_fields)]
+pub struct BoxCollider2d {
+    /// Meters, times the X of `Transform.scale`.
+    #[reflect(@0.001..=1000.0_f32)]
+    pub width: f32,
+    /// Meters, times the Y of `Transform.scale`.
+    #[reflect(@0.001..=1000.0_f32)]
+    pub height: f32,
+    /// 0 is ice; larger values slide less.
+    #[reflect(@0.0..=2.0_f32)]
+    pub friction: f32,
+    /// Part of the speed kept after a hit: 0 stays down and 1 comes back as high.
+    /// Of two things that touch, the one that bounces more counts.
+    #[reflect(@0.0..=1.0_f32)]
+    pub bounce: f32,
+    /// Kilograms. Only counts in a moving body.
+    #[reflect(@0.01..=10000.0_f32)]
+    pub mass: f32,
+    /// Blocks nothing and only tells what is inside of it.
+    pub sensor: bool,
+}
+
+impl Default for BoxCollider2d {
+    fn default() -> Self {
+        let BoxCollider {
+            size: _,
+            offset: _,
+            friction,
+            bounce,
+            mass,
+            sensor,
+        } = BoxCollider::default();
+        Self {
+            width: 1.0,
+            height: 1.0,
+            friction,
+            bounce,
+            mass,
+            sensor,
+        }
+    }
+}
+
+/// A solid disc for 2D physics, centered at the entity.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[require(Transform)]
+#[serde(default, deny_unknown_fields)]
+pub struct BallCollider2d {
+    /// Meters, times the larger of X and Y of `Transform.scale`.
+    #[reflect(@0.001..=500.0_f32)]
+    pub radius: f32,
+    /// 0 is ice; larger values slide less.
+    #[reflect(@0.0..=2.0_f32)]
+    pub friction: f32,
+    /// Part of the speed kept after a hit: 0 stays down and 1 comes back as high.
+    /// Of two things that touch, the one that bounces more counts.
+    #[reflect(@0.0..=1.0_f32)]
+    pub bounce: f32,
+    /// How soon it stops rolling: 0 never does.
+    #[reflect(@0.0..=20.0_f32)]
+    pub rolling: f32,
+    /// Kilograms. Only counts in a moving body.
+    #[reflect(@0.01..=10000.0_f32)]
+    pub mass: f32,
+    /// Blocks nothing and only tells what is inside of it.
+    pub sensor: bool,
+}
+
+impl Default for BallCollider2d {
+    fn default() -> Self {
+        let BallCollider {
+            radius,
+            offset: _,
+            friction,
+            bounce,
+            rolling,
+            mass,
+            sensor,
+        } = BallCollider::default();
+        Self {
+            radius,
+            friction,
+            bounce,
+            rolling,
+            mass,
+            sensor,
+        }
+    }
+}
+
+/// Holds the center of a `Body2d(Dynamic)` where it starts, so that it only
+/// turns, like a seesaw or a wheel.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[require(Transform)]
+#[serde(default, deny_unknown_fields)]
+pub struct Hinge2d {
+    /// Degrees it can turn to each side; 180 turns freely.
+    #[reflect(@0.0..=180.0_f32)]
+    pub limit: f32,
+}
+
+impl Default for Hinge2d {
+    fn default() -> Self {
+        Self { limit: 180.0 }
+    }
+}
+
+/// A character that walks and jumps, seen from the side. The entity is at its
+/// feet, and what is drawn is a child.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[require(Transform)]
+#[serde(default, deny_unknown_fields)]
+pub struct Walker2d {
+    /// Meters from the feet to the top of the head.
+    #[reflect(@0.2..=10.0_f32)]
+    pub height: f32,
+    /// Meters around its axis.
+    #[reflect(@0.05..=5.0_f32)]
+    pub radius: f32,
+    /// Meters per second.
+    #[reflect(@0.0..=100.0_f32)]
+    pub speed: f32,
+    /// How many times faster it runs.
+    #[reflect(@1.0..=10.0_f32)]
+    pub run: f32,
+    /// Meters a jump rises if the key is held; 0 does not jump.
+    #[reflect(@0.0..=10.0_f32)]
+    pub jump: f32,
+    /// Meters of the highest step it climbs without jumping.
+    #[reflect(@0.0..=2.0_f32)]
+    pub step: f32,
+    /// Degrees of the steepest ramp it climbs.
+    #[reflect(@0.0..=89.0_f32)]
+    pub slope: f32,
+}
+
+impl Default for Walker2d {
+    fn default() -> Self {
+        Self {
+            height: 1.8,
+            radius: 0.3,
+            speed: 4.0,
+            run: 1.6,
+            jump: 1.5,
+            step: 0.2,
+            slope: 45.0,
+        }
+    }
+}
+
 macro_rules! components {
     ($($name:ident),+ $(,)?) => {
         /// One component with its values.
@@ -664,6 +954,14 @@ components!(
     Walker,
     Animation,
     CylinderCollider,
+    Camera2d,
+    Sprite,
+    SpriteAnimation,
+    Body2d,
+    BoxCollider2d,
+    BallCollider2d,
+    Hinge2d,
+    Walker2d,
 );
 
 impl fmt::Display for ComponentKind {
