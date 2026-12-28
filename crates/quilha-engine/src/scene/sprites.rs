@@ -333,10 +333,18 @@ pub(crate) fn pick_sprite(
 #[cfg(test)]
 mod tests {
 
+    use std::time::{Duration, Instant};
+
+    use quilha_core::FIXED_DT;
+    use quilha_render::{OffscreenTarget, View};
+
     use super::*;
-    use crate::animation::tests::Folder;
+    use crate::animation::tests::{Folder, gpu};
     use crate::scene::world::tests::{placed, record};
-    use crate::scene::{Camera2d, EntityRecord, Models, Motion, Transform, extract, spawn};
+    use crate::scene::{
+        Camera2d, EntityRecord, Models, Motion, Preview, SceneApp, Transform, extract, spawn,
+    };
+    use crate::{App, Input};
 
     fn animation(first: f32, count: f32, repeat: bool) -> SpriteAnimation {
         SpriteAnimation {
@@ -618,5 +626,128 @@ mod tests {
         let (_, scene) = scene_2d(&[record("eye", None, vec![placed([0.0; 3], [0.0; 3])])]);
         assert_eq!(scene.backdrop, None);
         assert_eq!(scene.camera.projection, render::Projection::Perspective);
+    }
+
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    const ORANGE: [u8; 4] = [200, 100, 50, 255];
+    const RED: [u8; 4] = [180, 20, 30, 255];
+    const GREEN: [u8; 4] = [30, 160, 40, 255];
+
+    /// A scene seen at 16 pixels a meter in a picture of 64: a hero that blinks
+    /// in the middle, over a square that shows around it.
+    fn small_scene(folder: &Folder) -> Document {
+        let save = |name: &str, width, colors: [[u8; 4]; 2]| {
+            let image = RgbaImage::from_fn(width, 4, |x, _| colors[(x / 4) as usize % 2].into());
+            image.save(folder.0.join(name)).unwrap();
+        };
+        save("hero.png", 8, [RED, GREEN]);
+        save("square.png", 4, [ORANGE, ORANGE]);
+        folder.scene(
+            r#"(id: "eye", components: [
+                Transform(position: (5.0, 3.0, 0.0)),
+                Camera2d(height: 4.0, background: (0.0, 0.0, 1.0)),
+            ]),
+            (id: "hero", components: [
+                Transform(position: (5.0, 3.0, 0.0)),
+                Sprite(image: "hero.png", columns: 2, layer: 1.0),
+                SpriteAnimation(count: 2, fps: 60.0),
+            ]),
+            (id: "square", components: [
+                Transform(position: (5.0, 3.0, 0.0)),
+                Sprite(image: "square.png", width: 2.0, height: 2.0),
+            ]),"#,
+        )
+    }
+
+    /// The colors at the middle, on the square around the hero, and outside.
+    fn colors(picture: &RgbaImage) -> [[u8; 4]; 3] {
+        [32, 44, 4].map(|x| picture.get_pixel(x, 32).0)
+    }
+
+    #[test]
+    fn a_2d_scene_is_drawn_with_the_colors_of_its_images() {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let folder = Folder::new("sprite-picture");
+        let document = small_scene(&folder);
+        let mut app = SceneApp::from_document("Test", &document);
+        let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+        let target = OffscreenTarget::new(&gpu, 64, 64).unwrap();
+        app.load(&gpu, &mut renderer).unwrap();
+        let mut shoot = |app: &SceneApp| target.capture(&gpu, &mut renderer, app.view()).unwrap();
+        assert_eq!(colors(&shoot(&app)), [RED, ORANGE, BLUE]);
+        app.update(&Input::default(), FIXED_DT);
+        assert_eq!(colors(&shoot(&app)), [GREEN, ORANGE, BLUE]);
+        // To an image that the scene already had.
+        let hero = app.entity("hero").unwrap();
+        let mut sprite = app.world_mut().get_mut::<Sprite>(hero).unwrap();
+        (sprite.image, sprite.columns) = ("square.png".to_owned(), 1.0);
+        app.world_mut().entity_mut(hero).remove::<SpriteAnimation>();
+        app.update(&Input::default(), FIXED_DT);
+        assert_eq!(colors(&shoot(&app)), [ORANGE, ORANGE, BLUE]);
+    }
+
+    #[test]
+    fn a_preview_loads_images_as_they_change_and_picks_them() {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let folder = Folder::new("sprite-preview");
+        let document = small_scene(&folder);
+        let mut preview = Preview::new(&document);
+        let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+        let target = OffscreenTarget::new(&gpu, 64, 64).unwrap();
+        let mut load = |preview: &mut Preview, renderer: &mut Renderer| {
+            let start = Instant::now();
+            while preview.load(&gpu, renderer).unwrap() {
+                assert!(start.elapsed() < Duration::from_secs(60), "never ends");
+                std::thread::yield_now();
+            }
+        };
+        load(&mut preview, &mut renderer);
+        let mut shoot = |preview: &mut Preview, renderer: &mut Renderer| {
+            let scene = preview.scene(None);
+            colors(&target.capture(&gpu, renderer, View::Scene(&scene)).unwrap())
+        };
+        assert_eq!(shoot(&mut preview, &mut renderer), [RED, ORANGE, BLUE]);
+        let click = |preview: &Preview, x: f32| {
+            let ray = Ray {
+                origin: Vec3::new(x, 3.0, 50.0),
+                direction: Vec3::NEG_Z,
+            };
+            preview.pick(ray).map(|(id, _)| id)
+        };
+        assert_eq!(click(&preview, 5.0).as_deref(), Some("hero"));
+        assert_eq!(click(&preview, 5.8).as_deref(), Some("square"));
+        assert_eq!(click(&preview, 6.5), None);
+        let bounds = preview.bounds("square").unwrap();
+        assert_eq!(
+            bounds,
+            (Vec3::new(-1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, 0.0))
+        );
+
+        // A grid that does not fit, then an image that was not loaded yet.
+        let broken = Sprite {
+            image: "hero.png".to_owned(),
+            columns: 3.0,
+            ..Default::default()
+        };
+        preview.show("square", ComponentData::Sprite(broken));
+        load(&mut preview, &mut renderer);
+        assert!(preview.image_errors()["hero.png"].contains("hero.png"));
+        assert_eq!(shoot(&mut preview, &mut renderer), [RED, BLUE, BLUE]);
+        let gone = Sprite {
+            image: "gone.png".to_owned(),
+            ..Default::default()
+        };
+        preview.show("square", ComponentData::Sprite(gone));
+        load(&mut preview, &mut renderer);
+        assert!(preview.image_errors()["gone.png"].contains("Check that the file exists"));
+        // What is not shown anymore is not wrong.
+        preview.restore("square");
+        load(&mut preview, &mut renderer);
+        assert!(preview.image_errors().is_empty());
+        assert_eq!(shoot(&mut preview, &mut renderer), [RED, ORANGE, BLUE]);
     }
 }
