@@ -3,17 +3,20 @@
 use std::collections::{HashMap, HashSet};
 
 use egui::{
-    Align, Align2, Color32, FontId, Layout, Pos2, Rect, Response, RichText, ScrollArea, Sense,
-    Shape, Stroke, StrokeKind, Ui, pos2, vec2,
+    Align, Align2, Color32, Layout, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, Ui,
+    pos2, vec2,
 };
 use quilha_engine::scene::{Command, ComponentData, ComponentKind, EntityRecord};
 
 use super::dialogs::Dialog;
-use super::{Act, Pass, salted, theme, toolbar, widgets};
+use super::icons::{self, Icon};
+use super::widgets::{self, Item};
+use super::{Act, Pass, salted, theme, toolbar};
 use crate::state::{Edit, Editor, TextPlace};
 use crate::texts::{self, Language, fold, label, note};
 
-const INDENT: f32 = 16.0;
+const INDENT: f32 = 14.0;
+const ROW: f32 = 24.0;
 
 pub struct Hierarchy {
     search: String,
@@ -69,29 +72,25 @@ impl Hierarchy {
     pub fn show(&mut self, ui: &mut Ui, pass: &mut Pass<'_>, dialog: &mut Option<Dialog>) {
         let language = pass.language;
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::S1;
+            ui.add_space(theme::S1);
             ui.label(theme::title(label::HIERARCHY.get(language)));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                toolbar::act(ui, pass, "hierarchy/create", label::CREATE, Act::Create);
+                self.options(ui, pass);
+                let label = label::CREATE.get(language);
+                let icon = Some(Icon::Plus);
+                let create = widgets::wide_button(ui, icon, label, true, false, None);
+                pass.mark(ui, "hierarchy/create", &create);
+                if create.on_hover_text(Act::Create.tip(language)).clicked() {
+                    pass.acts.push(Act::Create);
+                }
             });
         });
-        let search = widgets::field(&mut self.search, salted(&["hierarchy", "search"]))
-            .hint_text(label::SEARCH.get(language))
-            .desired_width(f32::INFINITY);
-        let search = ui.add(search);
-        pass.mark(ui, "hierarchy/search", &search);
-
-        egui::Panel::bottom("hierarchy-options")
-            .frame(egui::Frame::new().inner_margin(egui::Margin {
-                top: 6,
-                ..Default::default()
-            }))
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                let response = ui
-                    .checkbox(&mut self.keep_place, label::KEEP_PLACE.get(language))
-                    .on_hover_text(note::KEEP_PLACE_HELP.get(language));
-                pass.mark(ui, "hierarchy/keep-place", &response);
-            });
+        let id = salted(&["hierarchy", "search"]);
+        let hint = label::SEARCH.get(language);
+        let width = ui.available_width();
+        let mark = "hierarchy/search";
+        widgets::search(ui, pass, mark, id, &mut self.search, hint, width);
 
         // The rows borrow the document, and what they do changes the pass.
         let records = pass.editor.document().entities().to_vec();
@@ -103,16 +102,13 @@ impl Hierarchy {
         self.selection.clone_from(&selection);
 
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.spacing_mut().item_spacing.y = 0.0;
             let rows = self.rows(&records, language);
-            if rows.is_empty() {
-                let empty = records.is_empty();
-                ui.add_space(8.0);
-                ui.weak(if empty {
-                    label::EMPTY_SCENE.get(language)
-                } else {
-                    note::NOTHING_FOUND.get(language)
-                });
+            if records.is_empty() {
+                let text = note::EMPTY_HIERARCHY.get(language);
+                nothing(ui, Icon::Scene, label::EMPTY_SCENE.get(language), text);
+            } else if rows.is_empty() {
+                nothing(ui, Icon::Search, note::NOTHING_FOUND.get(language), "");
             }
             for row in &rows {
                 let selected = selection.as_deref() == Some(row.record.id.as_str());
@@ -124,6 +120,39 @@ impl Hierarchy {
             self.root(ui, pass);
         });
         ghost(ui, pass);
+    }
+
+    fn options(&mut self, ui: &mut Ui, pass: &mut Pass<'_>) {
+        let language = pass.language;
+        let tip = label::MORE.get(language);
+        let button = widgets::icon_button(ui, Icon::More, tip, true, false);
+        pass.mark(ui, "hierarchy/options", &button);
+        toolbar::popup(&button, 220.0, |ui| {
+            let item = Item::choice(label::KEEP_PLACE.get(language), self.keep_place);
+            let response = item.show(ui, pass, "hierarchy/keep-place");
+            if response
+                .on_hover_text(note::KEEP_PLACE_HELP.get(language))
+                .clicked()
+            {
+                self.keep_place = !self.keep_place;
+            }
+            ui.separator();
+            self.fold(ui, pass, "hierarchy/options");
+        });
+    }
+
+    /// Opens or closes all of the tree.
+    fn fold(&mut self, ui: &mut Ui, pass: &mut Pass<'_>, mark: &str) {
+        let language = pass.language;
+        let item = Item::new(Icon::OpenAll, label::OPEN_ALL.get(language));
+        if item.show(ui, pass, &format!("{mark}/open-all")).clicked() {
+            self.closed.clear();
+        }
+        let item = Item::new(Icon::CloseAll, label::CLOSE_ALL.get(language));
+        if item.show(ui, pass, &format!("{mark}/close-all")).clicked() {
+            let parents = pass.editor.document().entities().iter();
+            self.closed = parents.filter_map(|record| record.parent.clone()).collect();
+        }
     }
 
     fn open_parents(&mut self, records: &[EntityRecord], entity: &str) {
@@ -187,16 +216,15 @@ impl Hierarchy {
         row: &Row<'_>,
         selected: bool,
     ) -> Response {
-        let language = pass.language;
         let Row { record, depth, .. } = *row;
         let id = record.id.as_str();
-        let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 26.0));
+        let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW));
         let response = ui.interact(rect, salted(&["row", id]), Sense::click_and_drag());
         pass.mark(ui, &format!("hierarchy/{id}"), &response);
 
-        let left = rect.left() + 4.0 + INDENT * depth as f32;
-        let arrow = Rect::from_min_size(pos2(left, rect.top()), vec2(18.0, rect.height()));
-        let name = Rect::from_min_max(pos2(arrow.right() + 2.0, rect.top()), rect.max);
+        let left = rect.left() + 3.0 + INDENT * depth as f32;
+        let arrow = Rect::from_min_size(pos2(left, rect.top()), vec2(16.0, rect.height()));
+        let name = Rect::from_min_max(pos2(arrow.right() + 23.0, rect.top()), rect.max);
 
         if let Some(rename) = &mut self.rename
             && rename.entity == id
@@ -224,13 +252,19 @@ impl Hierarchy {
 
         let fill = if selected {
             theme::SELECTED
-        } else if response.hovered() {
+        } else if response.hovered() || response.context_menu_opened() {
             theme::BUTTON
         } else {
             Color32::TRANSPARENT
         };
         ui.painter().rect_filled(rect, theme::RADIUS, fill);
-        let text = if selected { theme::BRIGHT } else { theme::TEXT };
+        // From each parent down to what is below it.
+        for level in 0..depth {
+            let x = rect.left() + 11.0 + INDENT * level as f32;
+            let x = (x * ui.pixels_per_point()).round() / ui.pixels_per_point() + 0.5;
+            let stroke = Stroke::new(1.0, theme::EDGE);
+            ui.painter().vline(x, rect.y_range(), stroke);
+        }
 
         if row.has_children {
             let toggle = ui.interact(arrow, salted(&["open", id]), Sense::click());
@@ -241,32 +275,31 @@ impl Hierarchy {
             } else {
                 theme::WEAK
             };
-            ui.painter().add(triangle(arrow.center(), open, color));
+            let icon = if open { Icon::Down } else { Icon::Right };
+            icons::paint(ui.painter(), icon, arrow.center(), 16.0, color);
             if toggle.clicked() && !self.closed.remove(id) {
                 self.closed.insert(id.to_owned());
             }
         }
 
-        let tag = tag(language, record);
-        let small = FontId::proportional(13.0);
-        let color = if selected { theme::TEXT } else { theme::WEAK };
-        let tag = ui.painter().layout_no_wrap(tag.to_owned(), small, color);
-        let tag_left = rect.right() - tag.size().x - 8.0;
-        let room = tag_left - name.left() - 8.0;
-        let label = RichText::new(&record.name).color(text);
-        let label = egui::WidgetText::from(label).into_galley(
-            ui,
-            Some(egui::TextWrapMode::Truncate),
-            room.max(20.0),
-            egui::TextStyle::Body,
-        );
-        let middle = |height: f32| rect.center().y - height / 2.0;
-        let at = pos2(name.left(), middle(label.size().y));
-        ui.painter().galley(at, label, text);
-        if room > 40.0 {
-            let at = pos2(tag_left, middle(tag.size().y));
-            ui.painter().galley(at, tag, color);
+        let ((icon, color), others) = icons::of_entity(record);
+        let at = pos2(arrow.right() + 10.0, rect.center().y);
+        icons::paint(ui.painter(), icon, at, 16.0, color);
+        // What else it has, at the other end.
+        const MOST: usize = 3;
+        let mut right = rect.right() - 6.0;
+        if rect.width() - (name.left() - rect.left()) > 120.0 {
+            for &kind in others.iter().take(MOST).rev() {
+                let (icon, _) = icons::of_component(kind);
+                let color = if selected { theme::WEAK } else { theme::FAINT };
+                let at = pos2(right - 7.0, rect.center().y);
+                icons::paint(ui.painter(), icon, at, 14.0, color);
+                right -= 17.0;
+            }
         }
+        let place = Rect::from_min_max(name.min, pos2(right - 4.0, rect.bottom()));
+        let color = if selected { theme::BRIGHT } else { theme::TEXT };
+        widgets::line(ui, place, &record.name, theme::font(theme::BODY), color);
 
         self.drag_and_drop(ui, pass, &response, record);
         if response.clicked() || response.secondary_clicked() {
@@ -335,7 +368,7 @@ impl Hierarchy {
             let stroke = Stroke::new(1.5, theme::ACCENT);
             ui.painter()
                 .rect_stroke(rect, theme::RADIUS, stroke, StrokeKind::Inside);
-            let font = FontId::proportional(13.0);
+            let font = theme::font(theme::BODY);
             let label = label::TO_ROOT.get(language);
             ui.painter().text(
                 rect.center(),
@@ -358,62 +391,56 @@ impl Hierarchy {
         record: &EntityRecord,
     ) {
         let language = pass.language;
-        ui.set_min_width(210.0);
+        ui.set_width(250.0);
+        ui.spacing_mut().item_spacing.y = 1.0;
         let id = &record.id;
-        let mut item = |ui: &mut Ui, name: &str, label: &str, keys: &str, enabled: bool| {
-            let button = egui::Button::new(label).shortcut_text(theme::small(keys));
-            let response = ui.add_enabled(enabled, button);
-            pass.mark(ui, &format!("menu/{name}"), &response);
-            response.clicked()
-        };
-        let mut chosen = None;
-        if item(ui, "create", label::CREATE_BELOW.get(language), "", true) {
+        let item = Item::new(Icon::Plus, label::CREATE_BELOW.get(language));
+        if item.show(ui, pass, "menu/create").clicked() {
             *dialog = Some(Dialog::create(Some(id.clone())));
         }
-        if item(ui, "rename", label::RENAME.get(language), "F2", true) {
-            self.rename = Some(Rename {
-                entity: id.clone(),
-                started: false,
-            });
-        }
-        if item(ui, "frame", label::FRAME.get(language), "F", true) {
-            chosen = Some(Act::Frame);
-        }
-        if item(
-            ui,
-            "duplicate",
-            label::DUPLICATE.get(language),
-            "Ctrl+D",
-            true,
-        ) {
-            chosen = Some(Act::Duplicate);
-        }
-        let to_root = item(
-            ui,
-            "to-root",
-            label::TO_ROOT.get(language),
-            "",
-            record.parent.is_some(),
-        );
         ui.separator();
-        if item(ui, "open-all", label::OPEN_ALL.get(language), "", true) {
-            self.closed.clear();
-        }
-        let close_all = item(ui, "close-all", label::CLOSE_ALL.get(language), "", true);
-        ui.separator();
-        if item(ui, "delete", label::DELETE.get(language), "Delete", true) {
-            chosen = Some(Act::Delete);
-        }
         // The right click already selected it.
-        pass.acts.extend(chosen);
-        if to_root {
+        for (name, icon, label, act) in [
+            ("frame", Icon::Frame, label::FRAME, Act::Frame),
+            ("rename", Icon::Rename, label::RENAME, Act::Rename),
+            (
+                "duplicate",
+                Icon::Duplicate,
+                label::DUPLICATE,
+                Act::Duplicate,
+            ),
+        ] {
+            toolbar::act_item(ui, pass, &format!("menu/{name}"), icon, label, act);
+        }
+        let item = Item {
+            enabled: record.parent.is_some(),
+            ..Item::new(Icon::ToRoot, label::TO_ROOT.get(language))
+        };
+        if item.show(ui, pass, "menu/to-root").clicked() {
             self.reparent(pass, id, None);
         }
-        if close_all {
-            let parents = pass.editor.document().entities().iter();
-            self.closed = parents.filter_map(|record| record.parent.clone()).collect();
-        }
+        ui.separator();
+        self.fold(ui, pass, "menu");
+        ui.separator();
+        let act = Act::Delete;
+        toolbar::act_item(ui, pass, "menu/delete", Icon::Delete, label::DELETE, act);
     }
+}
+
+/// Instead of a list that has nothing.
+pub fn nothing(ui: &mut Ui, icon: Icon, title: &str, text: &str) {
+    ui.add_space(theme::S5);
+    ui.vertical_centered(|ui| {
+        icons::show(ui, icon, 28.0, theme::FAINT);
+        ui.add_space(theme::S1);
+        ui.label(egui::RichText::new(title).color(theme::TEXT));
+        if !text.is_empty() {
+            // More than there is would push the edge of the panel.
+            ui.set_max_width((ui.available_width() - 2.0 * theme::S4).min(360.0));
+            ui.add(egui::Label::new(theme::small(text)).wrap());
+        }
+    });
+    ui.add_space(theme::S3);
 }
 
 /// Whether `entity` is `other` or somewhere below it.
@@ -445,10 +472,10 @@ pub fn drag_label(ui: &Ui, text: &str) {
     };
     let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("dragged"));
     let painter = ui.ctx().layer_painter(layer);
-    let font = FontId::proportional(15.0);
+    let font = theme::font(theme::BODY);
     let galley = painter.layout_no_wrap(text.to_owned(), font, theme::BRIGHT);
     let rect = Rect::from_min_size(at + vec2(14.0, 8.0), galley.size() + vec2(16.0, 8.0));
-    painter.rect_filled(rect, theme::RADIUS, theme::SELECTED);
+    painter.rect_filled(rect, theme::RADIUS, theme::MAIN);
     painter.galley(rect.min + vec2(8.0, 4.0), galley, theme::BRIGHT);
 }
 
@@ -459,41 +486,4 @@ fn is_one(language: Language, record: &EntityRecord, search: &str) -> bool {
     kinds.any(|kind| {
         kind != ComponentKind::Transform && texts::finds_component(language, search, kind.name())
     })
-}
-
-/// What an entity is, in the word that says the most about it.
-fn tag(language: Language, record: &EntityRecord) -> &'static str {
-    const TELLING: [ComponentKind; 10] = [
-        ComponentKind::Walker,
-        ComponentKind::Camera,
-        ComponentKind::Sun,
-        ComponentKind::Sky,
-        ComponentKind::PointLight,
-        ComponentKind::SpotLight,
-        ComponentKind::LightVolume,
-        ComponentKind::ReflectionProbe,
-        ComponentKind::Model,
-        ComponentKind::Shape,
-    ];
-    let known = TELLING
-        .iter()
-        .find(|&&kind| record.component(kind).is_some());
-    // The rest, as in the file. An entity with only a place is a group.
-    let other = record.components.iter().map(|data| data.kind());
-    let other = other.filter(|&kind| kind != ComponentKind::Transform);
-    known
-        .copied()
-        .or_else(|| other.into_iter().next())
-        .map_or("", |kind| texts::component(language, kind.name()))
-}
-
-/// Points down when open, and right when closed.
-pub fn triangle(center: Pos2, open: bool, color: Color32) -> Shape {
-    let points = if open {
-        [vec2(-4.5, -2.5), vec2(4.5, -2.5), vec2(0.0, 3.5)]
-    } else {
-        [vec2(-2.5, -4.5), vec2(3.5, 0.0), vec2(-2.5, 4.5)]
-    };
-    let points = points.map(|point| center + point).to_vec();
-    Shape::convex_polygon(points, color, Stroke::NONE)
 }

@@ -583,13 +583,17 @@ fn cursor_icon(handle: Handle, center: Option<Vec2>, part: Option<&Part>) -> Cur
 }
 
 fn small() -> FontId {
-    FontId::proportional(13.0)
+    theme::font(theme::BODY)
 }
 
 /// Where [`tag`] draws, always inside of the picture.
 fn tag_area(painter: &Painter, rect: Rect, at: Pos2, caption: &str, value: &str) -> Rect {
     let width = |text: &str, size: f32| {
-        let font = FontId::proportional(size);
+        let font = if size > 13.0 {
+            theme::strong(size)
+        } else {
+            theme::font(size)
+        };
         let galley = painter.layout_no_wrap(text.to_owned(), font, theme::TEXT);
         galley.size().x
     };
@@ -624,7 +628,7 @@ pub fn tag(
     let top = area.center().y - caption.size().y * 0.5;
     let next = left + caption.size().x + 8.0;
     painter.galley(pos2(left, top), caption, theme::WEAK);
-    let font = FontId::proportional(15.0);
+    let font = theme::strong(15.0);
     let value = painter.layout_no_wrap(value.to_owned(), font, theme::BRIGHT);
     let top = area.center().y - value.size().y * 0.5;
     painter.galley(pos2(next, top), value, theme::BRIGHT);

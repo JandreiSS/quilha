@@ -1,17 +1,20 @@
 //! The picture of the scene in the middle, and all that is drawn over it.
 
 use egui::{
-    Align, Color32, ComboBox, FontId, Key, Layout, Painter, PointerButton, Pos2, Rect, Response,
-    RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
+    Align, Color32, Key, Layout, Painter, PointerButton, Pos2, Rect, Response, Sense, Stroke,
+    StrokeKind, Ui, pos2, vec2,
 };
 use quilha_engine::glam::{Vec2, Vec3};
-use quilha_engine::scene::{ComponentData, ComponentKind, EntityRecord, FieldValue, LightStatus};
+use quilha_engine::scene::{ComponentData, ComponentKind, FieldValue, LightStatus};
 use quilha_engine::{Action, Input};
 
 use super::assets::DraggedModel;
 use super::handles::{Handles, tag};
+use super::icons::{self, Icon};
 use super::nudge::Nudge;
+use super::widgets::{self, Item};
 use super::{Act, Pass, Picture, UiOutput, salted, theme, toolbar};
+use crate::gizmo::Axes;
 use crate::gizmo::{Gizmo, Handle, Snap};
 use crate::state::{Colliders, Edit, Editor};
 use crate::texts::{self, Text, label, note};
@@ -74,6 +77,17 @@ impl Viewport {
         self.handles.is_pulling()
     }
 
+    /// What the mouse and the keys do now.
+    pub fn hint(&self) -> &'static [(Icon, Text)] {
+        match self.handles.hint() {
+            _ if self.flying => &texts::HINT_FLYING,
+            Some(note::SIZE_HINT) => &texts::HINT_SIZING,
+            Some(_) => &texts::HINT_PULLING,
+            None if self.nudge.told().is_some() => &texts::HINT_NUDGING,
+            None => &texts::HINT_VIEW,
+        }
+    }
+
     /// Someone else goes on from here: what the keys did is done.
     pub fn settle(&mut self, editor: &mut Editor) {
         self.nudge.settle(editor);
@@ -86,13 +100,6 @@ impl Viewport {
         picture: Option<Picture>,
         output: &mut UiOutput,
     ) {
-        let frame = egui::Frame::new()
-            .fill(theme::PANEL)
-            .inner_margin(egui::Margin::symmetric(10, 6));
-        egui::Panel::top("tools")
-            .frame(frame)
-            .show(ui, |ui| tools(ui, pass));
-
         let scale = ui.pixels_per_point();
         // Between pixels, the picture would be blurred.
         let whole = |v: f32| (v * scale).round() / scale;
@@ -183,6 +190,8 @@ impl Viewport {
         self.notes(ui, pass, rect, &mut kinds);
         if playing {
             game(ui, pass, rect);
+        } else {
+            tools(ui, pass, rect);
         }
     }
 
@@ -317,20 +326,21 @@ impl Viewport {
             let Some(record) = pass.editor.document().entity(&id) else {
                 continue;
             };
+            let ((icon, own), _) = icons::of_entity(record);
             let color = if selected || hovered {
                 theme::ACCENT
             } else {
-                theme::TEXT
+                own
             };
             // The handle that sizes everything is there.
             let parts = gizmo.filter(|_| selected).map(Gizmo::parts);
             if parts.is_some_and(|parts| parts.iter().any(|part| part.handle == Handle::All)) {
                 continue;
             }
-            painter.circle(at, 12.0, VEIL, Stroke::new(1.0, color));
-            sign(painter, at, record, color);
+            painter.circle(at, 12.0, VEIL, Stroke::new(1.0, color.gamma_multiply(0.7)));
+            icons::paint(painter, icon, at, 16.0, color);
             if selected || hovered {
-                let font = FontId::proportional(13.0);
+                let font = theme::font(theme::BODY);
                 let galley = painter.layout_no_wrap(record.name.clone(), font, theme::BRIGHT);
                 let size = galley.size() + vec2(12.0, 4.0);
                 let back = Rect::from_center_size(at + vec2(0.0, 26.0), size);
@@ -343,115 +353,148 @@ impl Viewport {
     /// Small texts at the corners.
     fn notes(&self, ui: &mut Ui, pass: &mut Pass<'_>, rect: Rect, kinds: &mut [Solid]) {
         let language = pass.language;
-        let inside = rect.shrink(12.0);
-        let line = |top: f32| {
-            let min = pos2(inside.left(), top);
-            Rect::from_min_size(min, vec2(inside.width(), theme::ROW + 8.0))
+        let inside = rect.shrink(10.0);
+        let mut bottom = inside.bottom();
+        let mut line = |ui: &mut Ui, contents: &mut dyn FnMut(&mut Ui)| {
+            let min = pos2(inside.left(), bottom - theme::ROW - 8.0);
+            let size = vec2(inside.width(), theme::ROW + 8.0);
+            corner(ui, Rect::from_min_size(min, size), |ui| contents(ui));
+            bottom = min.y - 6.0;
         };
-        corner(ui, line(inside.top()), |ui| {
-            light(ui, pass);
-            if pass.editor.is_loading() {
+        if light_note(pass).is_some() {
+            line(ui, &mut |ui| light(ui, pass));
+        }
+        if pass.editor.is_loading() {
+            line(ui, &mut |ui| {
                 veil(ui, |ui| {
+                    icons::show(ui, Icon::Model, 16.0, theme::ACCENT);
                     ui.label(note::LOADING.get(language));
                 });
-            }
-        });
+            });
+        }
         kinds.sort_by_key(|kind| *kind as u8);
         if !kinds.is_empty() {
-            let bottom = line(inside.bottom() - theme::ROW - 8.0);
-            corner(ui, bottom, |ui| legend(ui, pass, kinds));
+            line(ui, &mut |ui| legend(ui, pass, kinds));
         }
 
         let painter = ui.painter_at(rect);
         if pass.editor.document().entities().is_empty() {
-            let font = FontId::proportional(17.0);
+            let font = theme::font(theme::BODY);
             let text = note::EMPTY_VIEW.get(language).to_owned();
-            let galley = painter.layout(text, font, theme::BRIGHT, 460.0);
-            let size = galley.size() + vec2(40.0, 28.0);
+            let galley = painter.layout(text, font, theme::TEXT, 360.0);
+            let size = galley.size() + vec2(76.0, 28.0);
             // Above the middle, where the dialogs open.
-            let center = rect.center_top() + vec2(0.0, rect.height() * 0.22);
+            let center = rect.center_top() + vec2(0.0, 64.0 + size.y / 2.0);
             let back = Rect::from_center_size(center, size);
-            painter.rect_filled(back, theme::RADIUS, VEIL);
-            painter.galley(back.min + vec2(20.0, 14.0), galley, theme::BRIGHT);
+            painter.rect_filled(back, theme::LARGE_RADIUS, VEIL);
+            let at = back.left_center() + vec2(28.0, 0.0);
+            icons::paint(&painter, Icon::Plus, at, 24.0, theme::ACCENT);
+            painter.galley(back.min + vec2(56.0, 14.0), galley, theme::TEXT);
         }
-        let hint = if self.flying {
-            note::FLYING_HINT.get(language).to_owned()
-        } else if let Some(hint) = self.handles.hint() {
-            hint.get(language).to_owned()
-        } else if self.nudge.told().is_some() {
-            note::NUDGE_HINT.get(language).to_owned()
-        } else {
-            note::FLY_HINT.get(language).to_owned()
-        };
-        let font = FontId::proportional(13.0);
-        let galley = painter.layout_no_wrap(hint, font, theme::TEXT);
-        let size = galley.size() + vec2(20.0, 10.0);
-        // The legend has the other end of the line.
-        let at = inside.right_bottom() - size;
-        let back = Rect::from_min_size(at, size);
-        painter.rect_filled(back, theme::RADIUS, VEIL);
-        painter.galley(back.min + vec2(10.0, 5.0), galley, theme::TEXT);
     }
 }
 
-/// The strip above the picture.
-fn tools(ui: &mut Ui, pass: &mut Pass<'_>) {
+/// What changes the handles and the lines, over the top of the picture.
+fn tools(ui: &mut Ui, pass: &mut Pass<'_>, rect: Rect) {
     let language = pass.language;
-    ui.horizontal_wrapped(|ui| {
-        let axes = pass.editor.options.axes;
-        let button = egui::Button::new(texts::axes(axes).get(language));
-        let button = button.min_size(vec2(130.0, theme::ROW));
-        let response = ui.add(button).on_hover_text(Act::Axes.tip(language));
-        pass.mark(ui, "tools/axes", &response);
-        if response.clicked() {
-            pass.acts.push(Act::Axes);
-        }
-        toolbar::gap(ui);
-        let response = ui
-            .checkbox(&mut pass.editor.options.snapping, label::SNAP.get(language))
-            .on_hover_text(note::SNAP_HELP.get(language));
-        pass.mark(ui, "tools/snap", &response);
-        steps(ui, pass);
-        toolbar::gap(ui);
-        let response = ui
-            .checkbox(&mut pass.editor.options.grid, label::GRID.get(language))
-            .on_hover_text(note::GRID_HELP.get(language));
-        pass.mark(ui, "tools/grid", &response);
-        toolbar::gap(ui);
-        let now = pass.editor.options.colliders;
-        let combo = ComboBox::from_id_salt("colliders")
-            .selected_text(format!(
-                "{}: {}",
-                label::COLLIDERS.get(language),
-                texts::colliders(now).get(language).to_lowercase()
-            ))
-            .width(180.0)
-            .show_ui(ui, |ui| {
-                for (name, choice) in [
-                    ("none", Colliders::None),
-                    ("selection", Colliders::Selection),
-                    ("all", Colliders::All),
-                ] {
-                    let options = &mut pass.editor.options.colliders;
-                    let response = ui.selectable_value(
-                        options,
-                        choice,
-                        texts::colliders(choice).get(language),
-                    );
-                    pass.mark(ui, &format!("tools/colliders/{name}"), &response);
+    let frame = egui::Frame::new()
+        .fill(theme::PANEL.gamma_multiply(0.94))
+        .stroke(Stroke::new(1.0, theme::EDGE))
+        .corner_radius(theme::LARGE_RADIUS)
+        .inner_margin(egui::Margin::same(3));
+    // In a layer of its own, or a handle behind it would be taken by the same click.
+    let area = egui::Area::new(salted(&["tools"]))
+        .order(egui::Order::Middle)
+        .movable(false)
+        .pivot(egui::Align2::CENTER_TOP)
+        .fixed_pos(rect.center_top() + vec2(0.0, 8.0))
+        .constrain_to(rect);
+    area.show(ui.ctx(), |ui| {
+        frame.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let axes = pass.editor.options.axes;
+                let label = match axes {
+                    Axes::Object => label::OBJECT,
+                    Axes::World => label::WORLD,
+                };
+                let label = label.get(language);
+                let response = small_button(ui, Some(Icon::Axes), label, false, false);
+                pass.mark(ui, "tools/axes", &response);
+                let tip = texts::axes(axes).get(language);
+                let tip = format!("{tip}\n{}", Act::Axes.tip(language));
+                if response.on_hover_text(tip).clicked() {
+                    pass.acts.push(Act::Axes);
                 }
+                toolbar::gap(ui);
+                let on = pass.editor.options.snapping;
+                let tip = note::SNAP_HELP.get(language);
+                let response = widgets::icon_button(ui, Icon::Snap, tip, true, on);
+                pass.mark(ui, "tools/snap", &response);
+                if response.clicked() {
+                    pass.editor.options.snapping = !on;
+                }
+                steps(ui, pass, on);
+                toolbar::gap(ui);
+                let on = pass.editor.options.grid;
+                let label = label::GRID.get(language);
+                let tip = format!("{label}\n{}", note::GRID_HELP.get(language));
+                let response = widgets::icon_button(ui, Icon::Grid, &tip, true, on);
+                pass.mark(ui, "tools/grid", &response);
+                if response.clicked() {
+                    pass.editor.options.grid = !on;
+                }
+                let now = pass.editor.options.colliders;
+                let label = label::COLLIDERS.get(language);
+                let state = texts::colliders(now).get(language).to_lowercase();
+                let help = note::COLLIDERS_HELP.get(language);
+                let tip = format!("{label}: {state}\n{help}");
+                let on = now != Colliders::None;
+                let response = widgets::icon_button(ui, Icon::Colliders, &tip, true, on);
+                pass.mark(ui, "tools/colliders", &response);
+                toolbar::popup(&response, 230.0, |ui| {
+                    toolbar::collider_choices(ui, pass, "tools/colliders", now);
+                });
+                toolbar::gap(ui);
+                toolbar::icon(ui, pass, "tools/frame", Icon::Frame, Act::Frame);
             });
-        let combo = combo
-            .response
-            .on_hover_text(note::COLLIDERS_HELP.get(language));
-        pass.mark(ui, "tools/colliders", &combo);
-        toolbar::gap(ui);
-        toolbar::act(ui, pass, "tools/frame", label::FRAME, Act::Frame);
+        });
     });
 }
 
+/// A few letters that can be clicked, and an arrow if they open a list.
+fn small_button(ui: &mut Ui, icon: Option<Icon>, label: &str, list: bool, weak: bool) -> Response {
+    let color = if weak { theme::WEAK } else { theme::TEXT };
+    let font = theme::font(theme::SMALL);
+    let text = ui.painter().layout_no_wrap(label.to_owned(), font, color);
+    let sign = if icon.is_some() { 20.0 } else { 0.0 };
+    let arrow = if list { 13.0 } else { 0.0 };
+    let size = vec2(text.size().x + sign + arrow + 12.0, theme::ROW);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let hot = response.hovered() || response.context_menu_opened();
+    if hot || response.has_focus() {
+        ui.painter()
+            .rect_filled(rect, theme::RADIUS, theme::HOVERED);
+    }
+    let color = if hot { theme::BRIGHT } else { color };
+    let middle = rect.center().y;
+    if let Some(icon) = icon {
+        let at = pos2(rect.left() + 14.0, middle);
+        icons::paint(ui.painter(), icon, at, 16.0, color);
+    }
+    let at = pos2(rect.left() + 6.0 + sign, middle - text.size().y / 2.0);
+    ui.painter()
+        .galley_with_override_text_color(at, text, color);
+    if list {
+        let at = pos2(rect.right() - 9.0, middle);
+        icons::paint(ui.painter(), Icon::Down, at, 12.0, theme::WEAK);
+    }
+    response
+}
+
 /// How far apart what is snapped to is. To choose one is to want it.
-fn steps(ui: &mut Ui, pass: &mut Pass<'_>) {
+fn steps(ui: &mut Ui, pass: &mut Pass<'_>, on: bool) {
     let snap = pass.editor.options.snap;
     let lists = [
         ("meters", &Snap::METERS[..], snap.meters),
@@ -463,28 +506,24 @@ fn steps(ui: &mut Ui, pass: &mut Pass<'_>) {
             _ => texts::angle(step),
         };
         let mark = format!("tools/snap/{name}");
-        let combo = ComboBox::from_id_salt(&mark)
-            .selected_text(text(now))
-            .width(78.0)
-            .show_ui(ui, |ui| {
-                for &choice in choices {
-                    let response = ui.selectable_label(choice == now, text(choice));
-                    pass.mark(ui, &format!("{mark}/{choice}"), &response);
-                    if response.clicked() {
-                        let options = &mut pass.editor.options;
-                        options.snapping = true;
-                        if name == "meters" {
-                            options.snap.meters = choice;
-                        } else {
-                            options.snap.degrees = choice;
-                        }
+        let response = small_button(ui, None, &text(now), true, !on);
+        pass.mark(ui, &mark, &response);
+        toolbar::popup(&response, 130.0, |ui| {
+            for &choice in choices {
+                let label = text(choice);
+                let item = Item::choice(&label, choice == now);
+                if item.show(ui, pass, &format!("{mark}/{choice}")).clicked() {
+                    let options = &mut pass.editor.options;
+                    options.snapping = true;
+                    if name == "meters" {
+                        options.snap.meters = choice;
+                    } else {
+                        options.snap.degrees = choice;
                     }
                 }
-            });
-        let combo = combo
-            .response
-            .on_hover_text(note::SNAP_HELP.get(pass.language));
-        pass.mark(ui, &mark, &combo);
+            }
+        });
+        response.on_hover_text(note::SNAP_HELP.get(pass.language));
     }
 }
 
@@ -508,7 +547,8 @@ fn paint_picture(painter: &Painter, rect: Rect, picture: Picture) {
     } else {
         uv
     };
-    painter.image(picture.texture, place, uv, Color32::WHITE);
+    let image = egui::epaint::RectShape::filled(place, theme::LARGE_RADIUS, Color32::WHITE);
+    painter.add(image.with_texture(picture.texture, uv));
 }
 
 fn grid(lens: &Lens<'_>) {
@@ -647,33 +687,34 @@ fn legend(ui: &mut Ui, pass: &mut Pass<'_>, kinds: &[Solid]) {
             let stroke = Stroke::new(2.0, kind.color());
             ui.painter()
                 .rect_stroke(rect.shrink(2.0), 1.0, stroke, StrokeKind::Middle);
-            ui.label(RichText::new(kind.label().get(language)).size(13.0));
+            ui.label(theme::small(kind.label().get(language)).color(theme::TEXT));
         }
     });
     pass.mark(ui, "viewport/legend", &response);
 }
 
+/// What there is to tell about the baked light.
+fn light_note(pass: &Pass<'_>) -> Option<Text> {
+    match pass.light {
+        _ if pass.editor.is_baking() => Some(label::BAKING),
+        LightStatus::Outdated => Some(note::LIGHT_OLD),
+        LightStatus::Missing => Some(note::LIGHT_MISSING),
+        _ => None,
+    }
+}
+
 /// Tells that the baked light is old, with a way to make it again.
 fn light(ui: &mut Ui, pass: &mut Pass<'_>) {
     let language = pass.language;
-    let text = match pass.light {
-        _ if pass.editor.is_baking() => label::BAKING.get(language),
-        LightStatus::Outdated => note::LIGHT_OLD.get(language),
-        LightStatus::Missing => note::LIGHT_MISSING.get(language),
-        _ => return,
+    let Some(text) = light_note(pass) else {
+        return;
     };
     let response = veil(ui, |ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-        ui.painter()
-            .circle_filled(rect.center(), 4.0, theme::WARNING);
-        ui.label(text)
+        icons::show(ui, Icon::Bake, 16.0, theme::WARNING);
+        ui.label(text.get(language))
             .on_hover_text(texts::light(pass.light).get(language));
         if !pass.editor.is_baking() {
-            let label = if pass.editor.has_unsaved() || pass.no_file {
-                label::SAVE_AND_BAKE.get(language)
-            } else {
-                label::BAKE.get(language)
-            };
+            let label = toolbar::bake_label(pass);
             let tip = texts::light(pass.light).get(language);
             if toolbar::button(ui, pass, "viewport/bake", label, true, tip) {
                 pass.edits.push(Edit::Bake);
@@ -687,16 +728,16 @@ fn light(ui: &mut Ui, pass: &mut Pass<'_>) {
 fn game(ui: &mut Ui, pass: &mut Pass<'_>, rect: Rect) {
     let language = pass.language;
     ui.painter()
-        .rect_filled(rect, 0.0, Color32::from_black_alpha(150));
+        .rect_filled(rect, theme::LARGE_RADIUS, Color32::from_black_alpha(150));
     let size = vec2(380.0, 118.0);
     let card = Rect::from_center_size(rect.center(), size);
     ui.painter()
-        .rect_filled(card, egui::CornerRadius::same(8), theme::RAISED);
+        .rect_filled(card, theme::LARGE_RADIUS, theme::RAISED);
     let builder = egui::UiBuilder::new()
         .max_rect(card.shrink(16.0))
         .layout(Layout::top_down(Align::Center));
     ui.scope_builder(builder, |ui| {
-        ui.label(theme::title(note::PLAYING.get(language)));
+        ui.label(theme::heading(note::PLAYING.get(language)));
         ui.weak(note::PLAYING_MORE.get(language));
         ui.add_space(6.0);
         let label = label::STOP.get(language);
@@ -722,48 +763,4 @@ fn veil(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) -> Response {
             ui.with_layout(Layout::left_to_right(Align::Center), contents);
         })
         .response
-}
-
-/// What an entity without a shape is, in a few lines around `at`.
-fn sign(painter: &Painter, at: Pos2, record: &EntityRecord, color: Color32) {
-    let stroke = Stroke::new(1.4, color);
-    let line = |a: egui::Vec2, b: egui::Vec2| {
-        painter.line_segment([at + a, at + b], stroke);
-    };
-    let has = |kind| record.component(kind).is_some();
-    if has(ComponentKind::Walker) {
-        painter.circle_stroke(at - vec2(0.0, 4.0), 2.5, stroke);
-        line(vec2(0.0, -1.0), vec2(0.0, 3.0));
-        line(vec2(-4.0, 1.0), vec2(4.0, 1.0));
-        line(vec2(0.0, 3.0), vec2(-3.0, 7.0));
-        line(vec2(0.0, 3.0), vec2(3.0, 7.0));
-    } else if has(ComponentKind::Camera) {
-        let body = Rect::from_center_size(at - vec2(2.0, 0.0), vec2(9.0, 7.0));
-        painter.rect_stroke(body, 1.0, stroke, StrokeKind::Middle);
-        line(vec2(2.5, -1.0), vec2(7.0, -3.5));
-        line(vec2(7.0, -3.5), vec2(7.0, 3.5));
-        line(vec2(7.0, 3.5), vec2(2.5, 1.0));
-    } else if has(ComponentKind::PointLight) {
-        painter.circle_filled(at, 2.8, color);
-        for part in 0..8 {
-            let angle = std::f32::consts::FRAC_PI_4 * part as f32;
-            let ray = egui::Vec2::angled(angle);
-            line(ray * 4.8, ray * 7.6);
-        }
-    } else if has(ComponentKind::SpotLight) {
-        line(vec2(-2.0, -6.0), vec2(2.0, -6.0));
-        line(vec2(-2.0, -6.0), vec2(-5.5, 3.0));
-        line(vec2(2.0, -6.0), vec2(5.5, 3.0));
-        line(vec2(-5.5, 3.0), vec2(5.5, 3.0));
-        line(vec2(0.0, 5.0), vec2(0.0, 7.5));
-    } else {
-        // The boxes that hold light.
-        let front = Rect::from_center_size(at + vec2(-1.5, 1.5), vec2(8.0, 8.0));
-        painter.rect_stroke(front, 0.0, stroke, StrokeKind::Middle);
-        line(vec2(-5.5, -2.5), vec2(-2.5, -5.5));
-        line(vec2(-2.5, -5.5), vec2(5.5, -5.5));
-        line(vec2(2.5, -2.5), vec2(5.5, -5.5));
-        line(vec2(5.5, -5.5), vec2(5.5, 2.5));
-        line(vec2(2.5, 5.5), vec2(5.5, 2.5));
-    }
 }

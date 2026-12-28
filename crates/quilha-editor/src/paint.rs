@@ -4,6 +4,7 @@
 //! and then [`Workbench::paint`].
 
 use std::mem;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use egui::epaint::{ClippedShape, textures::TexturesDelta};
@@ -196,6 +197,28 @@ impl Workbench {
     /// Only before the first update.
     pub fn set_panel_sizes(&mut self, sizes: PanelSizes) {
         self.interface.set_panel_sizes(sizes);
+    }
+
+    /// The scenes that were open before, by their whole paths.
+    pub fn set_recent(&mut self, paths: &[String]) {
+        self.interface.set_recent(&self.editor, paths);
+    }
+
+    /// Shows how the files look, keeping the pictures in `cache`, which nobody
+    /// else touches.
+    pub fn draw_thumbnails(&mut self, cache: Option<PathBuf>) {
+        self.interface.draw_thumbnails(cache);
+    }
+
+    /// Whether there are pictures of files on their way.
+    pub fn is_drawing_thumbnails(&self) -> bool {
+        self.interface.is_drawing_thumbnails()
+    }
+
+    /// Letters as in the rest of the system. Without this, they are the same
+    /// everywhere.
+    pub fn use_system_fonts(&self) {
+        Interface::use_system_fonts(&self.ctx);
     }
 
     /// Scrolls to a control in the next update.

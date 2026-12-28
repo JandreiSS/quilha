@@ -1,10 +1,35 @@
 //! What the editor has to tell: the list at the bottom and the conflict strip.
 
-use egui::{Align, Color32, Layout, Margin, RichText, ScrollArea, Ui, vec2};
+use egui::{Align, Color32, Layout, Margin, ScrollArea, Ui, vec2};
 
-use super::{Act, Pass, name_of, theme, toolbar, widgets};
-use crate::state::{Edit, Level, Notice};
-use crate::texts::{label, note};
+use super::icons::{self, Icon};
+use super::{Act, Pass, hierarchy, name_of, theme, toolbar, widgets};
+use crate::state::{Edit, Editor, Level, Notice};
+use crate::texts::{self, label, note};
+
+/// The sign and the color of each level.
+pub fn sign(level: Level) -> (Icon, Color32) {
+    match level {
+        Level::Info => (Icon::Info, theme::ACCENT),
+        Level::Warning => (Icon::Warning, theme::WARNING),
+        Level::Error => (Icon::Error, theme::ERROR),
+    }
+}
+
+/// How many there are, and the worst level of them.
+pub fn worst(editor: &Editor) -> (usize, Option<Level>) {
+    let models = editor.model_problems().len();
+    let levels = || editor.notices().iter().map(|notice| notice.level);
+    let has = |level| levels().any(|other| other == level);
+    let worst = if models > 0 || has(Level::Error) {
+        Some(Level::Error)
+    } else if has(Level::Warning) {
+        Some(Level::Warning)
+    } else {
+        levels().next()
+    };
+    (levels().count() + models, worst)
+}
 
 /// Asks what to do with a file that someone else changed.
 pub fn conflict(ui: &mut Ui, pass: &mut Pass<'_>) {
@@ -13,18 +38,23 @@ pub fn conflict(ui: &mut Ui, pass: &mut Pass<'_>) {
         return;
     }
     let frame = egui::Frame::new()
-        .fill(Color32::from_rgb(0x4a, 0x3a, 0x17))
-        .inner_margin(Margin::symmetric(12, 8));
-    egui::Panel::top("conflict").frame(frame).show(ui, |ui| {
+        .fill(theme::WARNING_BACK)
+        .corner_radius(theme::LARGE_RADIUS)
+        .inner_margin(Margin::symmetric(12, 8))
+        .outer_margin(Margin::same(theme::GAP));
+    let strip = egui::Panel::top("conflict")
+        .frame(frame)
+        .show_separator_line(false);
+    strip.show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
+            icons::show(ui, Icon::Warning, 20.0, theme::WARNING);
             let text = if pass.editor.has_unsaved() {
                 note::CONFLICT.get(language)
             } else {
                 note::CONFLICT_REDO.get(language)
             };
-            let text = RichText::new(text).color(theme::BRIGHT);
-            ui.label(text);
-            ui.add_space(8.0);
+            ui.label(egui::RichText::new(text).color(theme::BRIGHT));
+            ui.add_space(theme::S2);
             let mut choice = |ui: &mut Ui, name: &str, label: &str| {
                 toolbar::button(ui, pass, &format!("conflict/{name}"), label, true, label)
             };
@@ -44,30 +74,26 @@ pub fn conflict(ui: &mut Ui, pass: &mut Pass<'_>) {
     });
 }
 
+/// At the right of the tab, from the right.
+pub fn bar(ui: &mut Ui, pass: &mut Pass<'_>) {
+    let notices = pass.editor.notices().iter();
+    let all: Vec<Edit> = notices.map(|notice| Edit::Dismiss(notice.id)).collect();
+    let tip = label::CLEAR.get(pass.language);
+    if toolbar::button(ui, pass, "notices/clear", tip, !all.is_empty(), tip) {
+        pass.edits.extend(all);
+    }
+}
+
 pub fn show(ui: &mut Ui, pass: &mut Pass<'_>) {
     let language = pass.language;
     // The newest is the one to read.
     let notices: Vec<Notice> = pass.editor.notices().iter().rev().cloned().collect();
     let models = pass.editor.model_problems();
-    ui.horizontal(|ui| {
-        ui.label(theme::title(label::NOTICES.get(language)));
-        let count = notices.len() + models.len();
-        if count > 0 {
-            ui.label(RichText::new(count.to_string()).color(theme::WEAK));
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            // Even when there is nothing to clear, so that the list stays put.
-            let some = !notices.is_empty();
-            let tip = label::CLEAR.get(language);
-            if toolbar::button(ui, pass, "notices/clear", tip, some, tip) {
-                let all = notices.iter().map(|notice| Edit::Dismiss(notice.id));
-                pass.edits.extend(all);
-            }
-        });
-    });
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = theme::S1;
         if notices.is_empty() && models.is_empty() {
-            ui.weak(note::NO_NOTICES.get(language));
+            let text = note::NO_NOTICES_HELP.get(language);
+            hierarchy::nothing(ui, Icon::Good, note::NO_NOTICES.get(language), text);
         }
         for (index, text) in models.iter().enumerate() {
             card(ui, Level::Error, |ui| {
@@ -77,31 +103,42 @@ pub fn show(ui: &mut Ui, pass: &mut Pass<'_>) {
                     if toolbar::button(ui, pass, &mark, label, true, label) {
                         pass.edits.push(Edit::RetryModels);
                     }
-                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                        ui.add(egui::Label::new(text).wrap().selectable(true));
-                    });
+                    message(ui, Level::Error, text, |_| {});
                 });
             });
         }
         for notice in &notices {
             card(ui, notice.level, |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    let close = widgets::cross(ui).on_hover_text(label::CLOSE.get(language));
+                    let tip = label::CLOSE.get(language);
+                    let close = widgets::icon_button(ui, Icon::Close, tip, true, false);
                     pass.mark(ui, &format!("notices/{}/close", notice.id), &close);
                     if close.clicked() {
                         pass.edits.push(Edit::Dismiss(notice.id));
                     }
-                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                        ui.add(
-                            egui::Label::new(notice.text.get(language))
-                                .wrap()
-                                .selectable(true),
-                        );
+                    message(ui, notice.level, notice.text.get(language), |ui| {
                         entity(ui, pass, notice);
                     });
                 });
             });
         }
+    });
+}
+
+/// The sign of its level, and the text with what goes below it.
+fn message(ui: &mut Ui, level: Level, text: &str, below: impl FnOnce(&mut Ui)) {
+    ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
+        let (icon, color) = sign(level);
+        ui.allocate_ui(vec2(20.0, theme::ROW), |ui| {
+            ui.add_space(2.0);
+            ui.centered_and_justified(|ui| icons::show(ui, icon, 18.0, color));
+        });
+        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(text).wrap().selectable(true));
+            below(ui);
+            ui.add_space(2.0);
+        });
     });
 }
 
@@ -114,41 +151,26 @@ fn entity(ui: &mut Ui, pass: &mut Pass<'_>, notice: &Notice) {
     if pass.editor.document().entity(entity).is_none() {
         return;
     }
-    let label = format!(
-        "{} {}",
-        label::SELECT.get(language),
-        name_of(pass.editor, entity)
-    );
-    let link = ui.link(label);
+    let link = ui.link(texts::select(language, name_of(pass.editor, entity)));
     pass.mark(ui, &format!("notices/{}/entity", notice.id), &link);
     if link.clicked() {
         pass.edits.push(Edit::Select(Some(entity.clone())));
     }
 }
 
-/// A box with the color of the level at its left.
+/// A box, tinted if something is wrong.
 fn card(ui: &mut Ui, level: Level, contents: impl FnOnce(&mut Ui)) {
-    let color = match level {
-        Level::Info => theme::ACCENT,
-        Level::Warning => theme::WARNING,
-        Level::Error => theme::ERROR,
+    let fill = match level {
+        Level::Info => theme::RAISED,
+        _ => theme::RAISED.lerp_to_gamma(sign(level).1, 0.08),
     };
-    let frame = egui::Frame::new()
-        .fill(theme::RAISED)
-        .corner_radius(theme::RADIUS)
-        .inner_margin(Margin {
-            left: 14,
-            right: 8,
-            top: 7,
-            bottom: 7,
-        });
-    let response = frame.show(ui, |ui| {
+    let frame = theme::card()
+        .fill(fill)
+        .inner_margin(Margin::symmetric(10, 5));
+    frame.show(ui, |ui| {
         // A layout from the right takes all the height it is given.
         let width = ui.available_width();
         ui.allocate_ui(vec2(width, 0.0), contents);
         ui.set_min_width(width);
     });
-    let rect = response.response.rect;
-    let strip = egui::Rect::from_min_size(rect.min, vec2(4.0, rect.height()));
-    ui.painter().rect_filled(strip, theme::RADIUS, color);
 }

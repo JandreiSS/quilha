@@ -3,11 +3,11 @@
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
 
-use egui::{Align, Align2, FontId, Layout, Rect, RichText, ScrollArea, Sense, Ui, pos2, vec2};
+use egui::{Rect, Response, ScrollArea, Sense, Ui, pos2, vec2};
 use quilha_engine::{Asset, AssetKind, Project};
 
+use super::icons::{self, Icon};
 use super::{Pass, hierarchy, salted, theme, toolbar, widgets};
-use crate::state::Edit;
 use crate::texts::{self, fold, label, note};
 
 /// Seconds between two looks at the folder.
@@ -44,7 +44,8 @@ impl Assets {
         self.looking.is_some()
     }
 
-    fn look(&mut self, project: &Project, now: f64) {
+    /// Follows the folder, also while nobody sees the list.
+    pub fn look(&mut self, project: &Project, now: f64) {
         match self.looking.as_ref().map(Receiver::try_recv) {
             Some(Ok(found)) => {
                 self.found = found;
@@ -78,42 +79,44 @@ impl Assets {
         found.filter(|asset| asset.kind == kind).collect()
     }
 
+    /// At the right of the tab, from the right.
+    pub fn bar(&mut self, ui: &mut Ui, pass: &mut Pass<'_>) {
+        let language = pass.language;
+        for (name, icon, label, lines) in [
+            ("lines", Icon::Lines, label::AS_LINES, true),
+            ("tiles", Icon::Tiles, label::AS_TILES, false),
+        ] {
+            let on = pass.shown.lines == lines;
+            let response = widgets::icon_button(ui, icon, label.get(language), true, on);
+            pass.mark(ui, &format!("assets/{name}"), &response);
+            if response.clicked() {
+                pass.shown.lines = lines;
+            }
+        }
+        let width = (ui.available_width() - 240.0).clamp(90.0, 260.0);
+        let id = salted(&["assets", "search"]);
+        let hint = label::SEARCH.get(language);
+        widgets::search(ui, pass, "assets/search", id, &mut self.search, hint, width);
+        let options = [
+            ("assets/all", label::ALL.get(language), None),
+            (
+                "assets/scenes",
+                label::SCENES.get(language),
+                Some(AssetKind::Scene),
+            ),
+            (
+                "assets/models",
+                label::MODELS.get(language),
+                Some(AssetKind::Model),
+            ),
+        ];
+        if let Some(only) = widgets::choices(ui, pass, &options, self.only) {
+            self.only = only;
+        }
+    }
+
     pub fn show(&mut self, ui: &mut Ui, pass: &mut Pass<'_>) {
         let language = pass.language;
-        let now = ui.input(|input| input.time);
-        self.look(pass.editor.project(), now);
-        ui.horizontal(|ui| {
-            ui.label(theme::title(label::ASSETS.get(language)));
-            ui.add_space(8.0);
-            for (name, label, only) in [
-                ("all", label::ALL.get(language), None),
-                (
-                    "scenes",
-                    label::SCENES.get(language),
-                    Some(AssetKind::Scene),
-                ),
-                (
-                    "models",
-                    label::MODELS.get(language),
-                    Some(AssetKind::Model),
-                ),
-            ] {
-                let response = ui.selectable_label(self.only == only, label);
-                pass.mark(ui, &format!("assets/{name}"), &response);
-                if response.clicked() {
-                    self.only = only;
-                }
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let width = ui.available_width().min(260.0);
-                let search = widgets::field(&mut self.search, salted(&["assets", "search"]))
-                    .hint_text(label::SEARCH.get(language))
-                    .desired_width(width);
-                let search = ui.add(search);
-                pass.mark(ui, "assets/search", &search);
-            });
-        });
-
         let search = fold(self.search.trim());
         let shown: Vec<Asset> = self
             .found
@@ -122,17 +125,22 @@ impl Assets {
             .filter(|asset| fold(&asset.path).contains(&search))
             .cloned()
             .collect();
+        ui.add_space(theme::S1);
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            if shown.is_empty() {
-                ui.weak(if self.found.is_empty() {
-                    note::NO_ASSETS.get(language)
-                } else {
-                    note::NOTHING_FOUND.get(language)
-                });
-            }
-            for asset in &shown {
-                self.row(ui, pass, asset);
+            if self.found.is_empty() {
+                let text = note::NO_ASSETS_HELP.get(language);
+                hierarchy::nothing(ui, Icon::Folder, note::NO_ASSETS.get(language), text);
+            } else if shown.is_empty() {
+                hierarchy::nothing(ui, Icon::Search, note::NOTHING_FOUND.get(language), "");
+            } else if pass.shown.lines {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                for asset in &shown {
+                    let size = vec2(ui.available_width(), 30.0);
+                    let (_, rect) = ui.allocate_space(size);
+                    self.cell(ui, pass, asset, rect);
+                }
+            } else {
+                self.tiles(ui, pass, &shown);
             }
         });
         if let Some(model) = egui::DragAndDrop::payload::<DraggedModel>(ui.ctx()) {
@@ -140,7 +148,32 @@ impl Assets {
         }
     }
 
-    fn row(&mut self, ui: &mut Ui, pass: &mut Pass<'_>, asset: &Asset) {
+    fn tiles(&mut self, ui: &mut Ui, pass: &mut Pass<'_>, shown: &[Asset]) {
+        const LEAST: f32 = 124.0;
+        const GAP: f32 = 6.0;
+        let whole = ui.available_width();
+        let columns = ((whole + GAP) / (LEAST + GAP)).floor().max(1.0);
+        // They take all the width, but few files do not become huge.
+        let width = ((whole + GAP) / columns - GAP).min(LEAST * 1.25).floor();
+        let height = (width * 0.62).round() + 42.0;
+        let lines = shown.len().div_ceil(columns as usize) as f32;
+        let size = vec2(whole, lines * (height + GAP) - GAP);
+        let (_, area) = ui.allocate_space(size);
+        for (index, asset) in shown.iter().enumerate() {
+            let column = (index % columns as usize) as f32;
+            let line = (index / columns as usize) as f32;
+            let at = area.min + vec2(column * (width + GAP), line * (height + GAP));
+            self.cell(
+                ui,
+                pass,
+                asset,
+                Rect::from_min_size(at, vec2(width, height)),
+            );
+        }
+    }
+
+    /// One file, as a line or as a tile.
+    fn cell(&mut self, ui: &mut Ui, pass: &mut Pass<'_>, asset: &Asset, rect: Rect) {
         let language = pass.language;
         let is_model = asset.kind == AssetKind::Model;
         let sense = if is_model {
@@ -148,71 +181,27 @@ impl Assets {
         } else {
             Sense::click()
         };
-        let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 30.0));
         let response = ui.interact(rect, salted(&["asset", &asset.path]), sense);
         pass.mark(ui, &format!("assets/{}", asset.path), &response);
-        let selected = self.selected.as_ref() == Some(&asset.path);
-        if selected || response.hovered() {
-            let fill = if selected {
-                theme::SELECTED
-            } else {
-                theme::BUTTON
-            };
-            ui.painter().rect_filled(rect, theme::RADIUS, fill);
-        }
-
-        // Columns: name, folder, kind, size and what can be done.
-        const ACTION: f32 = 150.0;
-        const SIZE: f32 = 80.0;
-        const KIND: f32 = 70.0;
-        let action = rect.right() - ACTION;
-        let size = action - SIZE;
-        let kind = size - KIND;
-        let left = rect.left() + 8.0;
-        let folder = left + (kind - left) * 0.42;
-        let weak = if selected { theme::TEXT } else { theme::WEAK };
-        let (parent, name) = asset.path.rsplit_once('/').unwrap_or(("", &asset.path));
-        let cell = |from: f32, to: f32, text: &str, color| {
-            let room = (to - from - 12.0).max(10.0);
-            let text = RichText::new(text).color(color);
-            let galley = egui::WidgetText::from(text).into_galley(
-                ui,
-                Some(egui::TextWrapMode::Truncate),
-                room,
-                egui::TextStyle::Body,
-            );
-            let at = pos2(from, rect.center().y - galley.size().y / 2.0);
-            ui.painter().galley(at, galley, color);
+        let button = if pass.shown.lines {
+            let size = vec2(26.0, 24.0);
+            Rect::from_center_size(rect.right_center() - vec2(20.0, 0.0), size)
+        } else {
+            Rect::from_min_size(rect.right_top() + vec2(-32.0, 6.0), vec2(26.0, 24.0))
         };
-        cell(
-            left,
-            folder,
-            name,
-            if selected { theme::BRIGHT } else { theme::TEXT },
-        );
-        cell(folder, kind, parent, weak);
-        cell(kind, size, texts::asset(asset.kind).get(language), weak);
-        ui.painter().text(
-            pos2(action - 16.0, rect.center().y),
-            Align2::RIGHT_CENTER,
-            texts::size(language, asset.bytes),
-            FontId::proportional(15.0),
-            weak,
-        );
-
-        let button = Rect::from_min_max(pos2(action, rect.top() + 1.0), rect.max - vec2(2.0, 1.0));
-        let mut act = false;
-        ui.scope_builder(egui::UiBuilder::new().max_rect(button), |ui| {
-            let (label, tip) = if is_model {
-                (label::PLACE.get(language), note::PLACE_HELP.get(language))
-            } else {
-                (label::OPEN.get(language), label::OPEN_SCENE.get(language))
-            };
-            let mark = format!("assets/{}/use", asset.path);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                act = toolbar::button(ui, pass, &mark, label, true, tip);
-            });
-        });
+        let act = ui.interact(button, salted(&["use", &asset.path]), Sense::click());
+        pass.mark(ui, &format!("assets/{}/use", asset.path), &act);
+        if ui.is_rect_visible(rect) {
+            self.draw(ui, pass, asset, rect, &response, &act);
+        }
+        let tip = if is_model {
+            note::PLACE_HELP
+        } else {
+            label::OPEN_SCENE
+        };
+        let act = act.on_hover_text(tip.get(language));
+        let size = texts::size(language, asset.bytes);
+        let response = response.on_hover_text(format!("{}\n{size}", asset.path));
 
         if response.clicked() {
             self.selected = Some(asset.path.clone());
@@ -220,16 +209,112 @@ impl Assets {
         if response.drag_started() {
             egui::DragAndDrop::set_payload(ui.ctx(), DraggedModel(asset.path.clone()));
         }
-        if act || response.double_clicked() {
+        if act.clicked() || response.double_clicked() {
             if is_model {
                 pass.place = Some(asset.path.clone());
             } else {
-                let path = asset.path.clone();
-                pass.edits.push(Edit::Open {
-                    path,
-                    discard: false,
-                });
+                toolbar::open(pass, &asset.path);
             }
         }
     }
+
+    fn draw(
+        &self,
+        ui: &mut Ui,
+        pass: &mut Pass<'_>,
+        asset: &Asset,
+        rect: Rect,
+        response: &Response,
+        act: &Response,
+    ) {
+        let selected = self.selected.as_ref() == Some(&asset.path);
+        let hot = response.hovered() || act.hovered();
+        let fill = match (selected, hot, pass.shown.lines) {
+            (true, _, _) => theme::SELECTED,
+            (_, true, _) => theme::BUTTON,
+            (_, _, true) => egui::Color32::TRANSPARENT,
+            _ => theme::RAISED,
+        };
+        ui.painter().rect_filled(rect, theme::LARGE_RADIUS, fill);
+        let (parent, name) = asset.path.rsplit_once('/').unwrap_or(("", &asset.path));
+        let (weak, bright) = if selected {
+            (theme::TEXT, theme::BRIGHT)
+        } else {
+            (theme::WEAK, theme::TEXT)
+        };
+        let (body, small) = (theme::font(theme::BODY), theme::font(theme::SMALL));
+        let look = if asset.kind == AssetKind::Model {
+            icons::MODEL
+        } else {
+            icons::SCENE
+        };
+        if pass.shown.lines {
+            let at = pos2(rect.left() + 18.0, rect.center().y);
+            icons::paint(ui.painter(), look.0, at, 18.0, look.1);
+            let left = rect.left() + 36.0;
+            let end = rect.right() - 44.0;
+            let middle = left + (end - left) * 0.42;
+            let column = |from: f32, to: f32| {
+                Rect::from_min_max(pos2(from, rect.top()), pos2(to, rect.bottom()))
+            };
+            let size = texts::size(pass.language, asset.bytes);
+            let at = pos2(end, rect.center().y);
+            let align = egui::Align2::RIGHT_CENTER;
+            ui.painter().text(at, align, size, small.clone(), weak);
+            widgets::line(ui, column(left, middle - 12.0), name, body, bright);
+            widgets::line(ui, column(middle, end - 76.0), parent, small, weak);
+        } else {
+            let picture = Rect::from_min_max(
+                rect.min + vec2(4.0, 4.0),
+                pos2(rect.right() - 4.0, rect.bottom() - 40.0),
+            );
+            thumbnail(ui, pass, asset, picture, look);
+            let left = rect.left() + 8.0;
+            let line = |top: f32| {
+                Rect::from_min_max(pos2(left, top), pos2(rect.right() - 6.0, top + 17.0))
+            };
+            widgets::line(ui, line(rect.bottom() - 37.0), name, body, bright);
+            widgets::line(ui, line(rect.bottom() - 20.0), parent, small, weak);
+        }
+        if hot || act.has_focus() {
+            let fill = if act.hovered() || act.has_focus() {
+                theme::MAIN
+            } else {
+                theme::PRESSED
+            };
+            ui.painter().rect_filled(act.rect, theme::RADIUS, fill);
+            let icon = if asset.kind == AssetKind::Model {
+                Icon::Plus
+            } else {
+                Icon::Open
+            };
+            let at = act.rect.center();
+            icons::paint(ui.painter(), icon, at, 16.0, theme::BRIGHT);
+        }
+    }
+}
+
+/// How a file looks, or the sign of its kind until that is known.
+pub fn thumbnail(
+    ui: &mut Ui,
+    pass: &mut Pass<'_>,
+    asset: &Asset,
+    rect: Rect,
+    (icon, color): (Icon, egui::Color32),
+) {
+    let round = theme::RADIUS;
+    if let Some(texture) = pass.thumbnails.get(asset) {
+        // The middle of it, at whatever shape there is room for.
+        let whole = crate::thumbnails::SIZE;
+        let wanted = rect.aspect_ratio() / (whole.0 as f32 / whole.1 as f32);
+        let part = vec2(wanted.min(1.0), wanted.recip().min(1.0));
+        let uv = Rect::from_center_size(pos2(0.5, 0.5), part);
+        let picture = egui::epaint::RectShape::filled(rect, round, egui::Color32::WHITE);
+        ui.painter().add(picture.with_texture(texture, uv));
+        return;
+    }
+    ui.painter().rect_filled(rect, round, theme::DEEP);
+    let size = (rect.height() * 0.46).clamp(24.0, 40.0).round();
+    let color = color.gamma_multiply(0.8);
+    icons::paint(ui.painter(), icon, rect.center(), size, color);
 }

@@ -22,6 +22,7 @@ fn open(language: Language, scene: Option<&str>, size: (u32, u32)) -> Harness {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut editor = Harness::open(&root, scene, size).unwrap();
     editor.editor_mut().language = language;
+    editor.dress().unwrap();
     editor.settle().unwrap();
     editor
 }
@@ -45,16 +46,60 @@ fn every_part_of_the_interface() {
 }
 
 fn photograph(language: Language) {
-    for (size, name) in [(LARGE, "spot"), ((1280, 720), "small-spot")] {
+    for (size, name) in [
+        (LARGE, "workshop"),
+        ((1920, 1080), "window"),
+        ((1280, 720), "small"),
+        (SMALLEST, "smallest"),
+    ] {
         let mut editor = open(language, Some(WORKSHOP), size);
-        editor.click("hierarchy/lamp-bench-light").unwrap();
+        editor.click("hierarchy/crate-1").unwrap();
+        editor.leave().unwrap();
         save(&mut editor, name);
     }
+    menus(language);
+    workshop(language);
+    room(language);
+    beginning(language);
+}
+
+fn menus(language: Language) {
+    let mut editor = open(language, Some(WORKSHOP), (1920, 1080));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let recent = [WORKSHOP, ROOM].map(|path| root.join(path).display().to_string());
+    editor.set_recent(&recent);
+    editor.click("hierarchy/lamp-bench-light").unwrap();
+    for (mark, name) in [
+        ("toolbar/recent", "menu-file"),
+        ("menubar/edit", "menu-edit"),
+        ("menubar/create", "menu-create"),
+        ("menubar/view/colliders", "menu-view"),
+        ("tools/snap/meters", "menu-snap"),
+        ("inspector/SpotLight/menu", "menu-component"),
+    ] {
+        editor.click(mark).unwrap();
+        save(&mut editor, name);
+        for _ in 0..2 {
+            editor.press(Key::Escape, Modifiers::NONE).unwrap();
+        }
+        editor.click("hierarchy/lamp-bench-light").unwrap();
+    }
+    editor.right_click("hierarchy/lamp-bench-light").unwrap();
+    save(&mut editor, "menu-context");
+    editor.press(Key::Escape, Modifiers::NONE).unwrap();
+    // A tip, which takes a while to come.
+    let at = editor.find("tools/snap").unwrap().center();
+    editor.frame(vec![Event::PointerMoved(at)]).unwrap();
+    for _ in 0..60 {
+        editor.frame(Vec::new()).unwrap();
+    }
+    save(&mut editor, "tip");
+}
+
+fn workshop(language: Language) {
     let mut editor = open(language, Some(WORKSHOP), LARGE);
+    save(&mut editor, "summary");
     editor.click("hierarchy/crate-1").unwrap();
-    save(&mut editor, "workshop");
-    editor.click("tools/colliders").unwrap();
-    save(&mut editor, "combo");
     editor.click("tools/colliders/all").unwrap();
     editor.leave().unwrap();
     save(&mut editor, "colliders");
@@ -66,7 +111,13 @@ fn photograph(language: Language) {
     editor.press(Key::Escape, Modifiers::NONE).unwrap();
     editor.press(Key::F1, Modifiers::NONE).unwrap();
     save(&mut editor, "shortcuts");
+    editor.press(Key::Escape, Modifiers::NONE).unwrap();
+    editor.click("assets/lines").unwrap();
+    editor.leave().unwrap();
+    save(&mut editor, "list");
+}
 
+fn room(language: Language) {
     let mut editor = open(language, Some(ROOM), LARGE);
     editor.click("hierarchy/floor").unwrap();
     editor.click("inspector/Material/color/swatch").unwrap();
@@ -83,6 +134,7 @@ fn photograph(language: Language) {
     editor.write("-1").unwrap();
     save(&mut editor, "typing-error");
     editor.press(Key::Enter, Modifiers::NONE).unwrap();
+    editor.click("assets/scenes").unwrap();
     save(&mut editor, "error");
     let editor_ = editor.editor_mut();
     editor_.perform(Edit::Command(Command::RemoveComponent {
@@ -97,33 +149,27 @@ fn photograph(language: Language) {
 
     let mut editor = open(language, Some(ROOM), (1280, 720));
     editor.click("hierarchy/floor").unwrap();
-    save(&mut editor, "small");
     editor.press(Key::F1, Modifiers::NONE).unwrap();
     save(&mut editor, "small-shortcuts");
     editor.press(Key::Escape, Modifiers::NONE).unwrap();
-    editor.click("toolbar/language").unwrap();
-    editor.click("toolbar/language").unwrap();
     editor.click("inspector/add").unwrap();
     editor.leave().unwrap();
     save(&mut editor, "small-add");
     editor.press(Key::Escape, Modifiers::NONE).unwrap();
     editor.editor_mut().perform(Edit::Play);
     save(&mut editor, "playing");
+}
 
-    let mut editor = open(language, Some(ROOM), SMALLEST);
-    editor.click("hierarchy/floor").unwrap();
-    editor.click("inspector/name").unwrap();
-    editor.press(Key::A, Modifiers::COMMAND).unwrap();
-    editor.write(" ").unwrap();
-    editor.press(Key::S, Modifiers::COMMAND).unwrap();
-    save(&mut editor, "smallest");
-
+fn beginning(language: Language) {
+    let mut editor = open(language, None, SMALLEST);
+    save(&mut editor, "small-start");
     let mut editor = open(language, None, LARGE);
+    save(&mut editor, "start");
     editor.click("toolbar/new").unwrap();
     editor.write("cenas/nova").unwrap();
     save(&mut editor, "new");
     editor.press(Key::Enter, Modifiers::NONE).unwrap();
-    editor.click("tools/grid").unwrap();
+    editor.leave().unwrap();
     save(&mut editor, "empty");
     let boat = "demos/model/assets/boat.glb".to_owned();
     editor.editor_mut().perform(Edit::PlaceModel {
@@ -131,6 +177,7 @@ fn photograph(language: Language) {
         at: Vec3::ZERO,
     });
     editor.click("tools/axes").unwrap();
+    editor.click("tools/grid").unwrap();
     save(&mut editor, "boat");
 }
 
@@ -154,6 +201,7 @@ fn conflict(language: Language) {
     fs::write(&file, scene(0.0)).unwrap();
     let mut editor = common::harness(&folder.0, Some("a.ron"), (1280, 720)).unwrap();
     editor.editor_mut().language = language;
+    editor.dress().unwrap();
     editor.click("hierarchy/boat").unwrap();
     let x = "inspector/Transform/position/x";
     editor.type_into(x, "1").unwrap();

@@ -1,12 +1,16 @@
 //! What has to be answered before going on: names, files and questions.
 
-use egui::{Align, Button, Id, Key, Layout, Modal, RichText, ScrollArea, Ui, vec2};
+use egui::{
+    Align, Id, Key, Layout, Modal, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind,
+    Ui, pos2, vec2,
+};
 use quilha_engine::AssetKind;
-use quilha_engine::glam::{Vec2, Vec3};
+use quilha_engine::glam::Vec3;
 use quilha_engine::scene::{Command, ComponentData};
 
 use super::assets::Assets;
-use super::{Pass, SHORTCUTS, inspector, salted, theme, widgets};
+use super::icons::{self, Icon};
+use super::{Act, Pass, SHORTCUTS, hierarchy, inspector, salted, theme, widgets};
 use crate::state::{Answer, Edit, Editor, Question, Template, with_extension};
 use crate::texts::{self, Language, fold, label, note};
 
@@ -84,7 +88,6 @@ pub fn show(
     pass: &mut Pass<'_>,
     dialog: &mut Option<Dialog>,
     assets: &Assets,
-    viewport: Vec2,
 ) {
     if let Some(question) = pass.editor.question().cloned() {
         return ask(ctx, pass, dialog, &question);
@@ -93,9 +96,10 @@ pub fn show(
         return;
     };
     let width = match open {
-        Dialog::Create(_) => 460.0,
-        Dialog::Open(_) => 640.0,
-        _ => 520.0,
+        Dialog::Create(_) => 480.0,
+        Dialog::Open(_) => 620.0,
+        Dialog::Shortcuts => 640.0,
+        _ => 480.0,
     };
     // Of a list, with room for what is around it.
     let list = (ctx.content_rect().height() - 260.0).clamp(80.0, 360.0);
@@ -121,7 +125,7 @@ pub fn show(
                 })
             }
             Dialog::Open(field) => open_dialog(ui, pass, field, assets, list),
-            Dialog::Create(create) => create.show(ui, pass, viewport),
+            Dialog::Create(create) => create.show(ui, pass),
             Dialog::Shortcuts => shortcuts(ui, pass),
         }
     });
@@ -145,19 +149,19 @@ type Closing = Option<Option<Edit>>;
 fn buttons(ui: &mut Ui, pass: &mut Pass<'_>, go_on: &str, enabled: bool) -> Option<bool> {
     let language = pass.language;
     let mut answer = None;
-    ui.add_space(10.0);
+    ui.add_space(theme::S3);
     ui.allocate_ui_with_layout(
         vec2(ui.available_width(), theme::ROW),
         Layout::right_to_left(Align::Center),
         |ui| {
-            let button = main_button(go_on);
-            let ok = ui.add_enabled(enabled, button);
+            let ok = widgets::wide_button(ui, None, go_on, enabled, true, Some(96.0));
             pass.mark(ui, "dialog/ok", &ok);
             let entered = enabled && ui.input(|input| input.key_pressed(Key::Enter));
             if ok.clicked() || entered {
                 answer = Some(true);
             }
-            let cancel = ui.button(label::CANCEL.get(language));
+            let cancel = label::CANCEL.get(language);
+            let cancel = widgets::wide_button(ui, None, cancel, true, false, None);
             pass.mark(ui, "dialog/cancel", &cancel);
             if cancel.clicked() {
                 answer = Some(false);
@@ -165,10 +169,6 @@ fn buttons(ui: &mut Ui, pass: &mut Pass<'_>, go_on: &str, enabled: bool) -> Opti
         },
     );
     answer
-}
-
-fn main_button(label: &str) -> Button<'_> {
-    Button::new(RichText::new(label).color(theme::BRIGHT)).fill(theme::SELECTED)
 }
 
 /// A field with a caption, focused when the dialog opens.
@@ -219,7 +219,7 @@ fn path_dialog(
     } else {
         (label::SAVE_AS.get(language), label::SAVE.get(language))
     };
-    ui.label(theme::title(title));
+    ui.label(theme::heading(title));
     ui.add_space(4.0);
     let PathField { path, started } = field;
     caption_field(
@@ -241,7 +241,7 @@ fn path_dialog(
         None
     };
     if let Some(text) = &refused {
-        let label = ui.label(RichText::new(text).size(13.0).color(theme::ERROR));
+        let label = ui.label(RichText::new(text).size(theme::SMALL).color(theme::ERROR));
         pass.mark(ui, "dialog/error", &label);
     }
     let answer = buttons(ui, pass, go_on, whole && refused.is_none())?;
@@ -256,7 +256,7 @@ fn open_dialog(
     height: f32,
 ) -> Closing {
     let language = pass.language;
-    ui.label(theme::title(label::OPEN_SCENE.get(language)));
+    ui.label(theme::heading(label::OPEN_SCENE.get(language)));
     ui.add_space(4.0);
     let PathField { path, started } = field;
     let caption = note::SEARCH_OR_TYPE.get(language);
@@ -276,15 +276,16 @@ fn open_dialog(
         .min_scrolled_height(height)
         .auto_shrink(false)
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
             if first.is_none() {
-                ui.weak(note::NOTHING_FOUND.get(language));
+                let text = note::NOTHING_FOUND.get(language);
+                hierarchy::nothing(ui, Icon::Search, text, "");
             }
             for scene in found {
-                let button = Button::selectable(false, scene.path.as_str())
-                    .truncate()
-                    .right_text(theme::small(texts::size(language, scene.bytes)))
-                    .min_size(theme::field(ui.available_width()));
-                let response = ui.add(button);
+                let size = texts::size(language, scene.bytes);
+                // What Enter would open.
+                let next = !search.is_empty() && first.as_ref() == Some(&scene.path);
+                let response = scene_line(ui, &scene.path, &size, next);
                 pass.mark(ui, &format!("dialog/scene/{}", scene.path), &response);
                 if response.clicked() {
                     chosen = Some(scene.path.clone());
@@ -307,10 +308,87 @@ fn open_dialog(
     }
 }
 
+/// A scene to open: its name, its folder and something at the right.
+pub fn scene_line(ui: &mut Ui, path: &str, right: &str, chosen: bool) -> Response {
+    let size = vec2(ui.available_width(), 30.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    if chosen || response.hovered() || response.has_focus() {
+        let fill = if chosen {
+            theme::SELECTED
+        } else {
+            theme::HOVERED
+        };
+        ui.painter().rect_filled(rect, theme::RADIUS, fill);
+    }
+    let (icon, color) = icons::SCENE;
+    let at = pos2(rect.left() + 17.0, rect.center().y);
+    icons::paint(ui.painter(), icon, at, 18.0, color);
+    let small = || theme::font(theme::SMALL);
+    let at = pos2(rect.right() - 10.0, rect.center().y);
+    let end = ui
+        .painter()
+        .text(at, egui::Align2::RIGHT_CENTER, right, small(), theme::WEAK);
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let left = rect.left() + 34.0;
+    let place = |from: f32| {
+        let to = pos2(end.left() - 12.0, rect.bottom());
+        Rect::from_min_max(pos2(from, rect.top()), to)
+    };
+    let font = theme::font(theme::BODY);
+    let after = widgets::line(ui, place(left), name, font, theme::BRIGHT);
+    if place(after + 10.0).width() > 40.0 {
+        widgets::line(ui, place(after + 10.0), folder, small(), theme::WEAK);
+    }
+    response
+}
+
+/// Creates one of these in the middle of the view, with the name of its kind.
+pub fn create_now(pass: &mut Pass<'_>, template: Template) {
+    let at = middle(pass);
+    pass.command(Command::Create {
+        id: None,
+        name: texts::template(template).get(pass.language).to_owned(),
+        parent: None,
+        components: template.components(at),
+    });
+}
+
+/// Where what is created without a parent starts.
+fn middle(pass: &Pass<'_>) -> Vec3 {
+    if pass.view.min_element() <= 0.0 {
+        return Vec3::ZERO;
+    }
+    let editor = &pass.editor;
+    editor.place_at(None, pass.view, editor.snap(false))
+}
+
+/// A tile with a large sign, to start an entity from.
+fn template_tile(ui: &mut Ui, template: Template, label: &str, width: f32, on: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 62.0), Sense::click());
+    let fill = match (on, response.hovered()) {
+        (true, _) => theme::SELECTED,
+        (false, true) => theme::HOVERED,
+        _ => theme::BUTTON,
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, theme::LARGE_RADIUS, fill);
+    if on || response.has_focus() {
+        let stroke = Stroke::new(1.0, theme::ACCENT);
+        painter.rect_stroke(rect, theme::LARGE_RADIUS, stroke, StrokeKind::Inside);
+    }
+    let (icon, color) = icons::of_template(template);
+    icons::paint(painter, icon, rect.center() - vec2(0.0, 9.0), 24.0, color);
+    let at = pos2(rect.center().x, rect.bottom() - 14.0);
+    let color = if on { theme::BRIGHT } else { theme::TEXT };
+    let font = theme::font(theme::BODY);
+    painter.text(at, egui::Align2::CENTER_CENTER, label, font, color);
+    response
+}
+
 impl Create {
-    fn show(&mut self, ui: &mut Ui, pass: &mut Pass<'_>, viewport: Vec2) -> Closing {
+    fn show(&mut self, ui: &mut Ui, pass: &mut Pass<'_>) -> Closing {
         let language = pass.language;
-        ui.label(theme::title(label::CREATE_ENTITY.get(language)));
+        ui.label(theme::heading(label::CREATE_ENTITY.get(language)));
         ui.add_space(4.0);
         ui.label(theme::small(label::START_FROM.get(language)));
         let gap = ui.spacing().item_spacing.x;
@@ -320,11 +398,7 @@ impl Create {
                 for &template in line {
                     let label = texts::template(template).get(language);
                     let chosen = self.template == template;
-                    let button = Button::new(label)
-                        .selected(chosen)
-                        .min_size(vec2(width, 34.0));
-                    let response = ui
-                        .add(button)
+                    let response = template_tile(ui, template, label, width, chosen)
                         .on_hover_text(texts::template_help(template).get(language));
                     pass.mark(ui, &format!("create/{}", template.name()), &response);
                     if response.clicked() {
@@ -351,11 +425,7 @@ impl Create {
         // A child starts where its parent is.
         let at = match self.parent {
             Some(_) => Vec3::ZERO,
-            None if viewport.min_element() > 0.0 => {
-                pass.editor
-                    .place_at(None, viewport, pass.editor.snap(false))
-            }
-            None => Vec3::ZERO,
+            None => middle(pass),
         };
         let mut components = self.template.components(at);
         if self.parent.is_some() {
@@ -386,7 +456,7 @@ impl Create {
                     .map(|error| texts::problem(language, &error.problem));
                 let texts: Vec<String> = texts.collect();
                 let text = RichText::new(texts.join("\n"))
-                    .size(13.0)
+                    .size(theme::SMALL)
                     .color(theme::ERROR);
                 let label = ui.label(text);
                 pass.mark(ui, "create/error", &label);
@@ -407,55 +477,62 @@ impl Create {
 
 fn shortcuts(ui: &mut Ui, pass: &mut Pass<'_>) -> Closing {
     let language = pass.language;
-    let title = ui.label(theme::title(label::SHORTCUTS.get(language)));
+    let title = ui.label(theme::heading(label::SHORTCUTS.get(language)));
     pass.mark(ui, "dialog/title", &title);
-    ui.add_space(6.0);
-    let line = |ui: &mut Ui, keys: &str, text: &str| {
-        ui.horizontal(|ui| {
-            let size = vec2(210.0, 22.0);
-            let layout = Layout::left_to_right(Align::Center);
-            ui.allocate_ui_with_layout(size, layout, |ui| {
-                ui.set_min_size(size);
-                ui.label(RichText::new(keys).color(theme::BRIGHT));
-            });
-            ui.label(text);
-        })
-        .response
-    };
+    ui.add_space(theme::S2);
     // The button below it is always in sight.
-    let height = (ui.ctx().content_rect().height() - 170.0).max(80.0);
+    let height = (ui.ctx().content_rect().height() - 190.0).clamp(80.0, 520.0);
     ScrollArea::vertical()
         .max_height(height)
         .min_scrolled_height(height)
+        .auto_shrink([false, true])
         .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 3.0;
-            let mut told = Vec::new();
-            for shortcut in &SHORTCUTS {
-                if !told.contains(&shortcut.act) {
-                    told.push(shortcut.act);
-                    let keys: Vec<&str> = shortcut.act.keys().collect();
-                    line(
-                        ui,
-                        &keys.join(note::OR.get(language)),
-                        texts::act(shortcut.act).get(language),
-                    );
-                }
-            }
-            ui.add_space(8.0);
-            let mut last = ui.label(theme::small(label::IN_THE_VIEW.get(language)));
-            for (keys, text) in texts::VIEW_KEYS {
-                last = line(ui, keys.get(language), text.get(language));
-            }
-            pass.mark(ui, "dialog/last", &last);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let half = (ui.available_width() - theme::S5) / 2.0;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::S5;
+                ui.vertical(|ui| {
+                    ui.set_width(half);
+                    let mut told: Vec<Act> = Vec::new();
+                    for shortcut in &SHORTCUTS {
+                        if told.contains(&shortcut.act) {
+                            continue;
+                        }
+                        let heads = [
+                            (Act::New, label::FILE),
+                            (Act::Undo, label::EDIT),
+                            (Act::Frame, label::VIEW),
+                        ];
+                        let head = heads.iter().find(|(act, _)| *act == shortcut.act);
+                        if let Some((_, head)) = head {
+                            caption(ui, head.get(language));
+                        }
+                        told.push(shortcut.act);
+                        let keys = shortcut.act.keys().next().unwrap_or_default();
+                        key_line(ui, keys, texts::act_name(shortcut.act).get(language));
+                    }
+                });
+                ui.vertical(|ui| {
+                    ui.set_width(half);
+                    caption(ui, label::IN_THE_VIEW.get(language));
+                    let mut last = None;
+                    for (keys, text) in texts::VIEW_KEYS {
+                        last = Some(key_line(ui, keys.get(language), text.get(language)));
+                    }
+                    if let Some(last) = last {
+                        pass.mark(ui, "dialog/last", &last);
+                    }
+                });
+            });
         });
-    ui.add_space(10.0);
+    ui.add_space(theme::S3);
     let mut closing = None;
     ui.allocate_ui_with_layout(
         vec2(ui.available_width(), theme::ROW),
         Layout::right_to_left(Align::Center),
         |ui| {
-            let close = ui.button(label::CLOSE.get(language));
+            let close = label::CLOSE.get(language);
+            let close = widgets::wide_button(ui, None, close, true, false, None);
             pass.mark(ui, "dialog/cancel", &close);
             if close.clicked() {
                 closing = Some(None);
@@ -463,6 +540,33 @@ fn shortcuts(ui: &mut Ui, pass: &mut Pass<'_>) -> Closing {
         },
     );
     closing
+}
+
+fn caption(ui: &mut Ui, text: &str) {
+    ui.add_space(theme::S3);
+    ui.label(theme::title(text));
+    ui.add_space(theme::S1);
+}
+
+/// What something does, and at the right the keys for it, each as a key.
+fn key_line(ui: &mut Ui, keys: &str, text: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+    let mut right = rect.right();
+    let painter = ui.painter();
+    for key in keys.split('+').rev() {
+        let font = theme::font(theme::SMALL);
+        let galley = painter.layout_no_wrap(key.trim().to_owned(), font, theme::TEXT);
+        let size = vec2(galley.size().x + 12.0, 20.0);
+        let min = pos2(right - size.x, rect.center().y - 10.0);
+        let cap = Rect::from_min_size(min, size);
+        painter.rect_filled(cap.translate(vec2(0.0, 1.0)), 4.0, theme::PRESSED);
+        painter.rect_filled(cap, 4.0, theme::BUTTON);
+        painter.galley(cap.center() - galley.size() / 2.0, galley, theme::TEXT);
+        right = cap.left() - theme::S1;
+    }
+    let place = Rect::from_min_max(rect.min, pos2(right - theme::S2, rect.bottom()));
+    widgets::line(ui, place, text, theme::font(theme::BODY), theme::WEAK);
+    response
 }
 
 fn ask(ctx: &egui::Context, pass: &mut Pass<'_>, dialog: &mut Option<Dialog>, question: &Question) {
@@ -473,11 +577,16 @@ fn ask(ctx: &egui::Context, pass: &mut Pass<'_>, dialog: &mut Option<Dialog>, qu
         Question::Comments { .. } => label::COMMENTS_TITLE.get(language),
     };
     let shown = modal(ctx, "question").show(ctx, |ui| {
-        ui.set_width(500.0);
-        ui.label(theme::title(title));
-        ui.add_space(4.0);
-        ui.label(texts::question(language, question));
-        ui.add_space(12.0);
+        ui.set_width(480.0);
+        ui.horizontal_top(|ui| {
+            icons::show(ui, Icon::Warning, 32.0, theme::WARNING);
+            ui.add_space(theme::S1);
+            ui.vertical(|ui| {
+                ui.label(theme::heading(title));
+                ui.label(texts::question(language, question));
+            });
+        });
+        ui.add_space(theme::S4);
         ui.allocate_ui_with_layout(
             vec2(ui.available_width(), theme::ROW),
             Layout::right_to_left(Align::Center),
@@ -493,12 +602,11 @@ fn ask(ctx: &egui::Context, pass: &mut Pass<'_>, dialog: &mut Option<Dialog>, qu
 fn answers(ui: &mut Ui, pass: &mut Pass<'_>, dialog: &mut Option<Dialog>, question: &Question) {
     let language = pass.language;
     let has_file = pass.editor.document().path().is_some();
-    let mut option = |ui: &mut Ui, name: &str, button: Button<'_>| {
-        let response = ui.add(button);
+    let mut option = |ui: &mut Ui, name: &str, label: &str, main: bool| {
+        let response = widgets::wide_button(ui, None, label, true, main, None);
         pass.mark(ui, &format!("question/{name}"), &response);
         response.clicked()
     };
-    let losing = |label| Button::new(RichText::new(label).color(theme::ERROR));
     let mut answer = None;
     let mut save_as = false;
     let lose = match question {
@@ -509,15 +617,15 @@ fn answers(ui: &mut Ui, pass: &mut Pass<'_>, dialog: &mut Option<Dialog>, questi
     if matches!(question, Question::Unsaved { .. }) {
         // Without a file there is a path to give before.
         if !has_file {
-            save_as = option(ui, "save-as", main_button(label::SAVE_AS.get(language)));
-        } else if option(ui, "save", main_button(label::SAVE.get(language))) {
+            save_as = option(ui, "save-as", label::SAVE_AS.get(language), true);
+        } else if option(ui, "save", label::SAVE.get(language), true) {
             answer = Some(Answer::Save);
         }
     }
-    if option(ui, "yes", losing(lose)) {
+    if option(ui, "yes", lose, false) {
         answer = Some(Answer::Yes);
     }
-    if option(ui, "no", Button::new(label::CANCEL.get(language))) || save_as {
+    if option(ui, "no", label::CANCEL.get(language), false) || save_as {
         answer = Some(Answer::No);
     }
     if save_as {

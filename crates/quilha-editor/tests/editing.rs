@@ -473,7 +473,7 @@ fn a_small_window_still_shows_the_scene() {
             assert!(width >= 380.0 && height >= 260.0, "{width}x{height}");
             // Whatever is at the right end of the bar is in sight too, and does not
             // cover what is at the left.
-            let last = desk.rect("toolbar/language");
+            let last = desk.rect("toolbar/panel/inspector");
             assert!(last.right() <= size.0 as f32 && last.width() > 20.0);
             let (left, right) = (desk.rect("toolbar/redo"), desk.rect("toolbar/bake"));
             assert!(left.right() < right.left(), "{left:?} {right:?}");

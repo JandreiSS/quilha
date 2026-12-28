@@ -11,9 +11,9 @@ mod handles;
 mod hierarchy;
 mod icons;
 mod inspector;
-mod language;
 mod notices;
 mod nudge;
+mod start;
 mod theme;
 mod toolbar;
 mod viewport;
@@ -28,6 +28,8 @@ use crate::gizmo::Axes;
 use crate::prefs::PanelSizes;
 use crate::state::{Edit, Editor};
 use crate::texts::{self, Language};
+use crate::thumbnails::Thumbnails;
+pub(crate) use icons::Icon;
 
 /// What a frame of the interface asks for.
 #[derive(Debug, Default)]
@@ -79,11 +81,37 @@ pub struct Interface {
     marks: Marks,
     panels: Panels,
     sizes: Sizes,
+    shown: Shown,
+    /// Scenes of the project that were open before, by their paths from it.
+    recent: Vec<String>,
+    thumbnails: Thumbnails,
+    /// The last notice that was seen.
+    last_notice: u64,
     /// A text or a number was being typed at the end of the last frame.
     typing: bool,
     /// The field of [`Editor::typed`], as long as it has the focus.
     text_field: Option<Id>,
     seen: Seen,
+}
+
+/// What there is around the picture.
+#[derive(Clone, Copy)]
+pub(crate) struct Shown {
+    pub hierarchy: bool,
+    pub inspector: bool,
+    pub bottom: bool,
+    pub tab: Tab,
+    /// The files in lines, instead of in tiles.
+    pub lines: bool,
+    /// The first screen, for as long as there is no scene.
+    pub start: bool,
+}
+
+/// Of the panel at the bottom.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tab {
+    Files,
+    Notices,
 }
 
 #[derive(Default)]
@@ -121,6 +149,11 @@ pub(crate) struct Pass<'a> {
     pub keys: bool,
     /// The same for the whole frame.
     pub language: Language,
+    pub shown: &'a mut Shown,
+    pub recent: &'a [String],
+    pub thumbnails: &'a mut Thumbnails,
+    /// The picture of the scene, in points.
+    pub view: quilha_engine::glam::Vec2,
 }
 
 impl Pass<'_> {
@@ -297,7 +330,6 @@ struct Sizes {
     hierarchy: PanelSize,
     inspector: PanelSize,
     bottom: PanelSize,
-    notices: PanelSize,
 }
 
 impl Interface {
@@ -310,6 +342,17 @@ impl Interface {
             marks: Marks::default(),
             panels: Panels::default(),
             sizes: Sizes::default(),
+            shown: Shown {
+                hierarchy: true,
+                inspector: true,
+                bottom: true,
+                tab: Tab::Files,
+                lines: false,
+                start: true,
+            },
+            recent: Vec::new(),
+            thumbnails: Thumbnails::default(),
+            last_notice: 0,
             typing: false,
             text_field: None,
             seen: Seen::default(),
@@ -322,7 +365,10 @@ impl Interface {
             hierarchy: self.sizes.hierarchy.chosen,
             inspector: self.sizes.inspector.chosen,
             bottom: self.sizes.bottom.chosen,
-            notices: self.sizes.notices.chosen,
+            hide_hierarchy: !self.shown.hierarchy,
+            hide_inspector: !self.shown.inspector,
+            hide_bottom: !self.shown.bottom,
+            files_in_lines: self.shown.lines,
         }
     }
 
@@ -331,7 +377,40 @@ impl Interface {
         self.sizes.hierarchy.chosen = sizes.hierarchy;
         self.sizes.inspector.chosen = sizes.inspector;
         self.sizes.bottom.chosen = sizes.bottom;
-        self.sizes.notices.chosen = sizes.notices;
+        self.shown.hierarchy = !sizes.hide_hierarchy;
+        self.shown.inspector = !sizes.hide_inspector;
+        self.shown.bottom = !sizes.hide_bottom;
+        self.shown.lines = sizes.files_in_lines;
+    }
+
+    /// The scenes to offer, by their whole paths. Others than the ones of the
+    /// project are left out.
+    pub fn set_recent(&mut self, editor: &Editor, paths: &[String]) {
+        let Some(root) = root_of(editor) else {
+            return;
+        };
+        let inside = |path: &String| {
+            let path = std::fs::canonicalize(path).ok()?;
+            let path = path.strip_prefix(&root).ok()?;
+            Some(path.to_str()?.replace('\\', "/"))
+        };
+        self.recent = paths.iter().filter_map(inside).collect();
+    }
+
+    /// Draws the models and scenes of the list of files, and keeps the pictures in
+    /// `cache`.
+    pub fn draw_thumbnails(&mut self, cache: Option<std::path::PathBuf>) {
+        self.thumbnails = Thumbnails::on(cache);
+    }
+
+    /// Letters as the ones of the system, instead of the same everywhere.
+    pub fn use_system_fonts(ctx: &Context) {
+        theme::set_fonts(ctx, theme::Fonts::System);
+    }
+
+    /// Whether pictures of the files in sight are being drawn.
+    pub fn is_drawing_thumbnails(&self) -> bool {
+        self.thumbnails.is_waiting()
     }
 
     /// Where each control was in the last frame.
@@ -354,6 +433,8 @@ impl Interface {
         self.look_again(editor);
         self.marks.known.clear();
         let language = editor.language;
+        self.tell(editor);
+        let starting = self.shown.start && is_blank(editor);
         let mut pass = Pass {
             editor,
             marks: &mut self.marks,
@@ -365,6 +446,10 @@ impl Interface {
             light: self.seen.light.unwrap_or(LightStatus::NotUsed),
             keys: false,
             language,
+            shown: &mut self.shown,
+            recent: &self.recent,
+            thumbnails: &mut self.thumbnails,
+            view: self.panels.viewport.size(),
         };
         let panels = &mut self.panels;
         let asking = panels.dialog.is_some() || pass.editor.question().is_some();
@@ -380,74 +465,42 @@ impl Interface {
                 }));
         }
 
-        toolbar::show(ui, &mut pass);
+        let time = ui.input(|input| input.time);
+        panels.assets.look(pass.editor.project(), time);
+        let busy = dragging || panels.viewport.is_flying();
+        pass.thumbnails.begin(ui.ctx(), pass.editor.project(), busy);
+        toolbar::show(ui, &mut pass, &panels.assets);
         notices::conflict(ui, &mut pass);
-        let sizes = &mut self.sizes;
-        let window = ui.ctx().content_rect().size();
-        let (size, range) = sizes.bottom.range(window.y, 230.0, 110.0, 0.27, 0.34);
-        let bottom = egui::Panel::bottom("bottom")
-            .default_size(size)
-            .size_range(range)
-            .frame(egui::Frame::new().fill(theme::PANEL))
-            .show(ui, |ui| {
-                let wanted = (ui.available_width() * 0.4).max(300.0);
-                let notices = egui::Panel::right("notices")
-                    .default_size(sizes.notices.chosen.unwrap_or(wanted))
-                    .min_size(220.0)
-                    .frame(theme::panel())
-                    .show(ui, |ui| notices::show(ui, &mut pass));
-                sizes
-                    .notices
-                    .follow(ui, "notices", notices.response.rect.width());
-                egui::CentralPanel::no_frame()
-                    .frame(theme::panel())
-                    .show(ui, |ui| panels.assets.show(ui, &mut pass));
-            });
-        sizes
-            .bottom
-            .follow(ui, "bottom", bottom.response.rect.height());
-        let (size, range) = sizes.hierarchy.range(window.x, 300.0, 180.0, 0.21, 0.28);
-        let hierarchy = egui::Panel::left("hierarchy")
-            .default_size(size)
-            .size_range(range)
-            .frame(theme::panel())
-            .show(ui, |ui| {
-                panels.hierarchy.show(ui, &mut pass, &mut panels.dialog);
-            });
-        sizes
-            .hierarchy
-            .follow(ui, "hierarchy", hierarchy.response.rect.width());
-        let (size, range) = sizes.inspector.range(window.x, 410.0, 320.0, 0.34, 0.38);
-        let inspector = egui::Panel::right("inspector")
-            .default_size(size)
-            .size_range(range)
-            .frame(theme::panel())
-            .show(ui, |ui| {
-                // Else its size follows the longest line of its texts.
-                ui.take_available_width();
-                panels.inspector.show(ui, &mut pass, &panels.assets);
-            });
-        sizes
-            .inspector
-            .follow(ui, "inspector", inspector.response.rect.width());
-        let small = |edit: &Edit| matches!(edit, Edit::Draft { .. } | Edit::Commit | Edit::Cancel);
-        if panels.viewport.is_pulling() {
-            // A field that lost the focus to the handle has nothing to say about it.
-            pass.edits.retain(|edit| !small(edit));
-        } else if !pass.edits.is_empty() && pass.edits.iter().all(small) {
-            // Now, or the lines over the picture would be a frame behind it.
-            panels.viewport.settle(pass.editor);
-            for edit in std::mem::take(&mut pass.edits) {
-                pass.editor.perform(edit);
-            }
-            ui.ctx().request_repaint();
-        }
         let mut output = UiOutput::default();
-        egui::CentralPanel::no_frame()
-            .frame(egui::Frame::new().fill(theme::DEEP))
-            .show(ui, |ui| {
-                panels.viewport.show(ui, &mut pass, picture, &mut output);
-            });
+        if starting {
+            start::show(ui, &mut pass, &panels.assets);
+        } else {
+            toolbar::status(ui, &mut pass, panels.viewport.hint());
+            around(ui, &mut pass, panels, &mut self.sizes);
+            let small =
+                |edit: &Edit| matches!(edit, Edit::Draft { .. } | Edit::Commit | Edit::Cancel);
+            if panels.viewport.is_pulling() {
+                // A field that lost the focus to the handle has nothing to say about it.
+                pass.edits.retain(|edit| !small(edit));
+            } else if !pass.edits.is_empty() && pass.edits.iter().all(small) {
+                // Now, or the lines over the picture would be a frame behind it.
+                panels.viewport.settle(pass.editor);
+                for edit in std::mem::take(&mut pass.edits) {
+                    pass.editor.perform(edit);
+                }
+                ui.ctx().request_repaint();
+            }
+            egui::CentralPanel::no_frame()
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::BACK)
+                        .inner_margin(theme::GAP),
+                )
+                .show(ui, |ui| {
+                    panels.viewport.show(ui, &mut pass, picture, &mut output);
+                });
+        }
+        pass.thumbnails.end();
 
         // Enter, Tab, a click elsewhere or anything that takes the field away.
         if let Some(id) = pass.text_field
@@ -463,18 +516,27 @@ impl Interface {
                 panels.act(act, &mut pass);
             }
         }
-        let size = panels.viewport.size();
-        dialogs::show(
-            ui.ctx(),
-            &mut pass,
-            &mut panels.dialog,
-            &panels.assets,
-            size,
-        );
+        dialogs::show(ui.ctx(), &mut pass, &mut panels.dialog, &panels.assets);
         self.text_field = pass.text_field;
         output.edits = pass.edits;
         self.typing = ui.ctx().text_edit_focused();
         output
+    }
+
+    /// Shows an error as soon as it comes.
+    fn tell(&mut self, editor: &Editor) {
+        let Some(newest) = editor.notices().iter().map(|notice| notice.id).max() else {
+            return;
+        };
+        let new = |notice: &&crate::state::Notice| notice.id > self.last_notice;
+        let error = |notice: crate::state::Level| notice == crate::state::Level::Error;
+        if self.last_notice != newest {
+            let mut fresh = editor.notices().iter().filter(new);
+            if fresh.any(|notice| error(notice.level)) {
+                self.shown.tab = Tab::Notices;
+            }
+            self.last_notice = newest;
+        }
     }
 
     fn look_again(&mut self, editor: &Editor) {
@@ -494,6 +556,146 @@ impl Interface {
         }
     }
 }
+
+/// What is around the picture.
+fn around(ui: &mut Ui, pass: &mut Pass<'_>, panels: &mut Panels, sizes: &mut Sizes) {
+    let window = ui.ctx().content_rect().size();
+    // As one surface with gaps.
+    let area = ui.available_rect_before_wrap();
+    ui.painter().rect_filled(area, 0.0, theme::BACK);
+    if pass.shown.bottom {
+        let (size, range) = sizes.bottom.range(window.y, 250.0, 130.0, 0.27, 0.45);
+        let bottom = egui::Panel::bottom("bottom")
+            .default_size(size)
+            .size_range(range)
+            .show_separator_line(false)
+            .frame(theme::panel())
+            .show(ui, |ui| below(ui, pass, &mut panels.assets));
+        sizes
+            .bottom
+            .follow(ui, "bottom", bottom.response.rect.height());
+    }
+    if pass.shown.hierarchy {
+        let (size, range) = sizes.hierarchy.range(window.x, 290.0, 180.0, 0.21, 0.28);
+        let hierarchy = egui::Panel::left("hierarchy")
+            .default_size(size)
+            .size_range(range)
+            .show_separator_line(false)
+            .frame(theme::panel())
+            .show(ui, |ui| {
+                panels.hierarchy.show(ui, pass, &mut panels.dialog);
+            });
+        sizes
+            .hierarchy
+            .follow(ui, "hierarchy", hierarchy.response.rect.width());
+    }
+    if pass.shown.inspector {
+        let (size, range) = sizes.inspector.range(window.x, 390.0, 320.0, 0.34, 0.38);
+        let inspector = egui::Panel::right("inspector")
+            .default_size(size)
+            .size_range(range)
+            .show_separator_line(false)
+            .frame(theme::panel())
+            .show(ui, |ui| {
+                // Else its size follows the longest line of its texts.
+                ui.take_available_width();
+                panels.inspector.show(ui, pass, &panels.assets);
+            });
+        sizes
+            .inspector
+            .follow(ui, "inspector", inspector.response.rect.width());
+    }
+}
+
+/// The files, or the notices.
+fn below(ui: &mut Ui, pass: &mut Pass<'_>, assets: &mut assets::Assets) {
+    let language = pass.language;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::S1;
+        let (count, worst) = notices::worst(pass.editor);
+        for (name, tab, label) in [
+            ("files", Tab::Files, texts::label::ASSETS),
+            ("notices", Tab::Notices, texts::label::NOTICES),
+        ] {
+            let on = pass.shown.tab == tab;
+            let response = widgets::tab(ui, label.get(language), on);
+            pass.mark(ui, &format!("bottom/{name}"), &response);
+            if response.clicked() {
+                pass.shown.tab = tab;
+            }
+            if let Some(worst) = worst
+                && tab == Tab::Notices
+            {
+                widgets::count(ui, count, notices::sign(worst).1);
+            }
+        }
+        ui.with_layout(
+            egui::Layout::right_to_left(Align::Center),
+            |ui| match pass.shown.tab {
+                Tab::Files => assets.bar(ui, pass),
+                Tab::Notices => notices::bar(ui, pass),
+            },
+        );
+    });
+    match pass.shown.tab {
+        Tab::Files => assets.show(ui, pass),
+        Tab::Notices => notices::show(ui, pass),
+    }
+}
+
+/// Nothing was made or opened yet.
+fn is_blank(editor: &Editor) -> bool {
+    let document = editor.document();
+    document.path().is_none()
+        && document.entities().is_empty()
+        && !document.can_undo()
+        && !document.can_redo()
+}
+
+/// The folder of the project, as the system has it.
+fn root_of(editor: &Editor) -> Option<std::path::PathBuf> {
+    let inside = editor.project().writable("x.ron", "ron").ok()?;
+    std::fs::canonicalize(inside.parent()?).ok()
+}
+
+/// What to click first for a control to be there: the menu or the tab it is in.
+pub(crate) fn way_to(mark: &str) -> Option<String> {
+    if let Some(way) = toolbar::way_to(mark) {
+        return Some(way.to_owned());
+    }
+    if mark.starts_with("assets/") {
+        return Some("bottom/files".to_owned());
+    }
+    if mark.starts_with("notices/") {
+        return Some("bottom/notices".to_owned());
+    }
+    for list in ["tools/snap/meters", "tools/snap/degrees"] {
+        if mark.starts_with(list) && mark != list {
+            return Some(list.to_owned());
+        }
+    }
+    if mark.starts_with("tools/colliders/") {
+        return Some("tools/colliders".to_owned());
+    }
+    if mark == "hierarchy/keep-place" {
+        return Some("hierarchy/options".to_owned());
+    }
+    let parts: Vec<&str> = mark.split('/').collect();
+    match parts[..] {
+        ["inspector", kind, "remove" | "reset"] => Some(format!("inspector/{kind}/menu")),
+        ["hierarchy", "options", _] => Some("hierarchy/options".to_owned()),
+        _ => None,
+    }
+}
+
+/// What can be reached with [`way_to`], to suggest it.
+pub(crate) const BEHIND: [&str; 5] = [
+    "toolbar/new",
+    "toolbar/open",
+    "toolbar/save-as",
+    "toolbar/shortcuts",
+    "toolbar/language",
+];
 
 impl Panels {
     fn act(&mut self, act: Act, pass: &mut Pass<'_>) {
@@ -528,7 +730,10 @@ impl Panels {
                     pass.command(Command::Delete { entity });
                 }
             }
-            Act::Rename => self.hierarchy.rename(pass.editor),
+            Act::Rename => {
+                pass.shown.hierarchy = true;
+                self.hierarchy.rename(pass.editor);
+            }
             Act::Frame => {
                 let size = self.viewport.size();
                 pass.editor.frame(size.x / size.y);

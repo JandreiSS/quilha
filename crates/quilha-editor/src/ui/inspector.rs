@@ -5,29 +5,26 @@
 //! `Model.path` and `Animation.clip`.
 
 use egui::{
-    Align, Button, ComboBox, Layout, Popup, PopupCloseBehavior, RichText, ScrollArea, Ui, vec2,
+    Align, Color32, ComboBox, Layout, Popup, PopupCloseBehavior, Rect, Response, RichText,
+    ScrollArea, Sense, Ui, pos2, vec2,
 };
 use quilha_engine::AssetKind;
 use quilha_engine::scene::{
     Command, ComponentData, ComponentKind, ComponentSchema, EntityRecord, FieldSchema, FieldValue,
-    Model, schema,
+    LightStatus, Model, schema,
 };
 
 use super::assets::Assets;
-use super::widgets::{self, Change, Number};
-use super::{Pass, name_of, salted, theme};
+use super::icons::{self, Icon};
+use super::widgets::{self, Change, Item, Number};
+use super::{Pass, Tab, hierarchy, name_of, salted, theme, toolbar};
 use crate::state::{Edit, Editor, Level, TextPlace};
 use crate::texts::{self, Language, label, note};
 
 /// Of the names of fields. The values take the rest.
-const LABELS: f32 = 132.0;
-/// Of the rows, to start under the names of the components.
-const INDENT: egui::Margin = egui::Margin {
-    left: 8,
-    right: 0,
-    top: 2,
-    bottom: 8,
-};
+const LABELS: f32 = 112.0;
+/// Of the number next to a slider.
+const NUMBER: f32 = 66.0;
 
 #[derive(Default)]
 pub struct Inspector {
@@ -56,30 +53,25 @@ impl Inspector {
         let language = pass.language;
         ui.horizontal(|ui| {
             ui.set_min_height(theme::ROW);
+            ui.add_space(theme::S1);
             ui.label(theme::title(label::INSPECTOR.get(language)));
         });
         let selected = pass.editor.selection();
         let record = selected.and_then(|id| pass.editor.document().entity(id));
         let Some(record) = record.cloned() else {
-            ui.add_space(4.0);
-            ui.label(label::NO_SELECTION.get(language));
-            ui.weak(note::PICK_SOMETHING.get(language));
-            return;
+            return summary(ui, pass);
         };
-        let search = widgets::field(&mut self.search, salted(&["inspector", "search"]))
-            .hint_text(label::SEARCH_FIELD.get(language))
-            .desired_width(f32::INFINITY);
-        let search = ui.add(search);
-        pass.mark(ui, "inspector/search", &search);
-        ui.add_space(2.0);
+        let id = salted(&["inspector", "search"]);
+        let hint = label::SEARCH_FIELD.get(language);
+        let width = ui.available_width();
+        let mark = "inspector/search";
+        widgets::search(ui, pass, mark, id, &mut self.search, hint, width);
         ScrollArea::vertical()
             .id_salt(&record.id)
             .auto_shrink(false)
             .show(ui, |ui| {
-                egui::Frame::new()
-                    .inner_margin(INDENT)
-                    .show(ui, |ui| head(ui, pass, &record));
-                ui.add_space(4.0);
+                ui.spacing_mut().item_spacing.y = 6.0;
+                theme::card().show(ui, |ui| head(ui, pass, &record));
                 let search = self.search.trim();
                 let mut found = false;
                 for &kind in ComponentKind::ALL {
@@ -101,9 +93,9 @@ impl Inspector {
                     }
                 }
                 if !found && !search.is_empty() {
-                    ui.weak(note::NOTHING_FOUND.get(language));
+                    let text = note::NOTHING_FOUND.get(language);
+                    hierarchy::nothing(ui, Icon::Search, text, "");
                 }
-                ui.add_space(4.0);
                 self.add(ui, pass, assets, &record);
                 ui.add_space(24.0);
             });
@@ -112,8 +104,9 @@ impl Inspector {
     fn add(&mut self, ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets, record: &EntityRecord) {
         let language = pass.language;
         let width = ui.available_width();
-        let button = Button::new(label::ADD_COMPONENT.get(language)).min_size(theme::field(width));
-        let response = ui.add(button);
+        let label = label::ADD_COMPONENT.get(language);
+        let icon = Some(Icon::Plus);
+        let response = widgets::wide_button(ui, icon, label, true, false, Some(width));
         pass.mark(ui, "inspector/add", &response);
         if response.clicked() {
             self.choosing_model = false;
@@ -125,10 +118,12 @@ impl Inspector {
             .show(|ui| {
                 ui.set_width((width - 14.0).max(300.0));
                 if self.choosing_model {
-                    if ui.button(label::BACK.get(language)).clicked() {
+                    let back = label::BACK.get(language);
+                    let back = toolbar::button(ui, pass, "inspector/add/back", back, true, back);
+                    if back {
                         self.choosing_model = false;
                     }
-                    ui.label(label::CHOOSE_MODEL.get(language));
+                    ui.label(theme::title(label::CHOOSE_MODEL.get(language)));
                     let model = choose_model(ui, pass, assets, "inspector/add/model");
                     if let Some(path) = model {
                         let component = ComponentData::Model(Model { path });
@@ -139,6 +134,7 @@ impl Inspector {
                 }
                 self.search_component(ui, pass);
                 ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
                     let mut found = false;
                     for &kind in ComponentKind::ALL {
                         if record.component(kind).is_none()
@@ -162,11 +158,10 @@ impl Inspector {
             self.searching = ui.is_enabled() && !ui.input(|input| input.pointer.any_click());
             ui.memory_mut(|memory| memory.request_focus(id));
         }
-        let search = widgets::field(&mut self.search_new, id)
-            .hint_text(label::SEARCH_COMPONENT.get(pass.language))
-            .desired_width(f32::INFINITY);
-        let search = ui.add(search);
-        pass.mark(ui, "inspector/add/search", &search);
+        let hint = label::SEARCH_COMPONENT.get(pass.language);
+        let width = ui.available_width();
+        let mark = "inspector/add/search";
+        widgets::search(ui, pass, mark, id, &mut self.search_new, hint, width);
     }
 
     fn offer(
@@ -185,27 +180,12 @@ impl Inspector {
             _ => None,
         };
         let schema = schema(kind);
-        let mut text = egui::text::LayoutJob::default();
-        let line = |size: f32, color| egui::TextFormat {
-            color,
-            ..egui::TextFormat::simple(egui::FontId::proportional(size), color)
-        };
-        text.append(
-            texts::component(language, kind.name()),
-            0.0,
-            line(15.0, theme::BRIGHT),
-        );
-        text.append("\n", 0.0, line(15.0, theme::TEXT));
-        text.append(
-            &texts::about_component(language, &schema),
-            0.0,
-            line(13.0, theme::WEAK),
-        );
-        let button = Button::new(text)
-            .wrap()
-            .fill(egui::Color32::TRANSPARENT)
-            .min_size(vec2(ui.available_width(), 0.0));
-        let mut response = ui.add_enabled(refused.is_none(), button);
+        let name = texts::component(language, kind.name());
+        let about = texts::about_component(language, &schema);
+        let look = icons::of_component(kind);
+        let mut response = ui.add_enabled(refused.is_none(), |ui: &mut Ui| {
+            offer_line(ui, look, name, &about)
+        });
         if let Some(errors) = &refused {
             let problems = errors
                 .0
@@ -228,11 +208,172 @@ impl Inspector {
     }
 }
 
-/// Name, id and parent.
+/// A component to add, with what it is for below its name.
+fn offer_line(ui: &mut Ui, (icon, color): (Icon, Color32), name: &str, about: &str) -> Response {
+    let width = ui.available_width();
+    let about = ui.painter().layout(
+        about.to_owned(),
+        theme::font(theme::SMALL),
+        theme::WEAK,
+        width - 50.0,
+    );
+    let size = vec2(width, about.size().y + 32.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    if ui.is_enabled() && (response.hovered() || response.has_focus()) {
+        ui.painter()
+            .rect_filled(rect, theme::RADIUS, theme::HOVERED);
+    }
+    let painter = ui.painter();
+    let at = rect.left_top() + vec2(20.0, 19.0);
+    icons::paint(painter, icon, at, 20.0, color);
+    let at = rect.left_top() + vec2(40.0, 6.0);
+    let font = theme::strong(theme::BODY);
+    painter.text(at, egui::Align2::LEFT_TOP, name, font, theme::BRIGHT);
+    painter.galley(at + vec2(0.0, 19.0), about, theme::WEAK);
+    response
+}
+
+/// How the scene is, while nothing is selected.
+fn summary(ui: &mut Ui, pass: &mut Pass<'_>) {
+    let language = pass.language;
+    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        let entities = pass.editor.document().entities();
+        let of = |kinds: &[ComponentKind]| {
+            let has = |kind: &ComponentKind| {
+                let mut kind = kinds.iter().filter(|&&other| other == *kind);
+                kind.next().is_some()
+            };
+            let records = entities.iter();
+            records
+                .filter(|record| record.components.iter().any(|data| has(&data.kind())))
+                .count()
+        };
+        use ComponentKind as Kind;
+        let counts = [
+            (icons::SCENE, label::ENTITIES, entities.len()),
+            (
+                icons::of_component(Kind::Shape),
+                label::SHAPES,
+                of(&[Kind::Shape]),
+            ),
+            (icons::MODEL, label::MODELS, of(&[Kind::Model])),
+            (
+                icons::of_component(Kind::PointLight),
+                label::LIGHTS,
+                of(&[Kind::PointLight, Kind::SpotLight, Kind::Sun]),
+            ),
+            (
+                icons::of_component(Kind::Body),
+                label::BODIES,
+                of(&[Kind::Body]),
+            ),
+        ];
+        // What there can only be one of, to go to it.
+        let single = [Kind::Camera, Kind::Sun, Kind::Sky, Kind::Fog, Kind::Walker];
+        let single = single.map(|kind| {
+            let mut records = entities.iter();
+            let found = records.find(|record| record.component(kind).is_some());
+            (
+                kind,
+                found.map(|record| (record.id.clone(), record.name.clone())),
+            )
+        });
+
+        theme::card().show(ui, |ui| {
+            ui.label(theme::title(label::SCENE.get(language)));
+            for ((icon, color), label, count) in counts {
+                fact(ui, icon, color, label.get(language), &count.to_string());
+            }
+        });
+        theme::card().show(ui, |ui| {
+            ui.label(theme::title(label::AMBIENCE.get(language)));
+            for (kind, found) in single {
+                let (icon, color) = icons::of_component(kind);
+                let name = texts::component(language, kind.name());
+                let Some((id, value)) = found else {
+                    fact(ui, icon, theme::FAINT, name, label::ABSENT.get(language));
+                    continue;
+                };
+                let item = Item {
+                    icon: Some((icon, color)),
+                    keys: &value,
+                    ..Item::new(icon, name)
+                };
+                let mark = format!("summary/{kind}");
+                if item.show(ui, pass, &mark).clicked() {
+                    pass.edits.push(Edit::Select(Some(id)));
+                }
+            }
+        });
+        theme::card().show(ui, |ui| {
+            ui.label(theme::title(label::LIGHT_AND_NOTICES.get(language)));
+            ui.horizontal_wrapped(|ui| {
+                let (icon, color) = match pass.light {
+                    LightStatus::Outdated | LightStatus::Missing => (Icon::Warning, theme::WARNING),
+                    LightStatus::Current => (Icon::Good, theme::GOOD),
+                    _ => (Icon::Info, theme::WEAK),
+                };
+                icons::show(ui, icon, 16.0, color);
+                ui.label(texts::light(pass.light).get(language));
+            });
+            if matches!(pass.light, LightStatus::Outdated | LightStatus::Missing) {
+                let label = toolbar::bake_label(pass);
+                let free = !pass.editor.is_baking();
+                let width = Some(ui.available_width());
+                let bake = widgets::wide_button(ui, Some(Icon::Bake), label, free, false, width);
+                pass.mark(ui, "summary/bake", &bake);
+                if bake.clicked() {
+                    pass.edits.push(Edit::Bake);
+                }
+            }
+            let (count, worst) = super::notices::worst(pass.editor);
+            let (icon, color) = worst.map_or((Icon::Good, theme::GOOD), super::notices::sign);
+            let text = texts::notices(language, count);
+            let item = Item {
+                icon: Some((icon, color)),
+                ..Item::new(icon, &text)
+            };
+            if item.show(ui, pass, "summary/notices").clicked() {
+                pass.shown.bottom = true;
+                pass.shown.tab = Tab::Notices;
+            }
+        });
+        ui.add_space(theme::S1);
+        ui.vertical_centered(|ui| {
+            ui.label(theme::small(note::PICK_SOMETHING.get(language)));
+        });
+    });
+}
+
+/// Something that is so, in the same columns as the lines to click.
+fn fact(ui: &mut Ui, icon: Icon, color: Color32, name: &str, value: &str) {
+    let size = vec2(ui.available_width(), 22.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let middle = rect.center().y;
+    icons::paint(
+        ui.painter(),
+        icon,
+        pos2(rect.left() + 16.0, middle),
+        16.0,
+        color,
+    );
+    let at = pos2(rect.right() - 10.0, middle);
+    let font = theme::font(theme::SMALL);
+    let end = egui::Align2::RIGHT_CENTER;
+    ui.painter().text(at, end, value, font, theme::WEAK);
+    let place = Rect::from_min_max(pos2(rect.left() + 32.0, rect.top()), rect.max);
+    widgets::line(ui, place, name, theme::font(theme::BODY), theme::TEXT);
+}
+
+/// Sign, name, id and parent.
 fn head(ui: &mut Ui, pass: &mut Pass<'_>, record: &EntityRecord) {
     let language = pass.language;
     let id = &record.id;
-    row(ui, label::NAME.get(language), "", |ui| {
+    ui.horizontal(|ui| {
+        let ((icon, color), _) = icons::of_entity(record);
+        let (rect, _) = ui.allocate_exact_size(vec2(theme::ROW, theme::ROW), Sense::hover());
+        icons::paint(ui.painter(), icon, rect.center(), 20.0, color);
         let width = ui.available_width();
         let field = salted(&["name", id]);
         let place = (id.as_str(), TextPlace::Name);
@@ -245,7 +386,7 @@ fn head(ui: &mut Ui, pass: &mut Pass<'_>, record: &EntityRecord) {
         label::ID.get(language),
         note::ID_FIXED.get(language),
         |ui| {
-            let text = RichText::new(id).color(theme::WEAK);
+            let text = theme::small(id);
             let label = egui::Label::new(text).truncate().selectable(true);
             let response = ui.add(label);
             pass.mark(ui, "inspector/id", &response);
@@ -295,21 +436,20 @@ pub fn choose_parent(
         .selected_text(now.to_owned())
         .width(width)
         .truncate()
+        .icon(chevron)
         .show_ui(ui, |ui| {
-            let none = ui.selectable_label(parent.is_none(), label::NO_PARENT.get(language));
-            pass.mark(ui, &format!("{mark}/none"), &none);
-            if none.clicked() {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            let none = Item::choice(label::NO_PARENT.get(language), parent.is_none());
+            if none.show(ui, pass, &format!("{mark}/none")).clicked() {
                 chosen = Some(None);
             }
             for (id, name) in choices {
-                let label = if name.to_lowercase() == id {
-                    name
-                } else {
-                    format!("{name}  ({id})")
+                let same = name.to_lowercase() == id;
+                let choice = Item {
+                    keys: if same { "" } else { &id },
+                    ..Item::choice(&name, parent == Some(id.as_str()))
                 };
-                let choice = ui.selectable_label(parent == Some(id.as_str()), label);
-                pass.mark(ui, &format!("{mark}/{id}"), &choice);
-                if choice.clicked() {
+                if choice.show(ui, pass, &format!("{mark}/{id}")).clicked() {
                     chosen = Some(Some(id));
                 }
             }
@@ -318,10 +458,17 @@ pub fn choose_parent(
     chosen.filter(|chosen| chosen.as_deref() != parent)
 }
 
+/// Of a list to choose from.
+fn chevron(ui: &Ui, rect: Rect, visuals: &egui::style::WidgetVisuals, _open: bool) {
+    let color = visuals.fg_stroke.color;
+    icons::paint(ui.painter(), Icon::Down, rect.center(), 14.0, color);
+}
+
 /// A name at the left and its control at the right, in the same columns
 /// everywhere.
 fn row(ui: &mut Ui, label: &str, tip: &str, control: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
         let size = vec2(LABELS, theme::ROW);
         let layout = Layout::left_to_right(Align::Center);
         ui.allocate_ui_with_layout(size, layout, |ui| {
@@ -337,7 +484,7 @@ fn row(ui: &mut Ui, label: &str, tip: &str, control: impl FnOnce(&mut Ui)) {
 }
 
 fn wrong(ui: &mut Ui, pass: &mut Pass<'_>, mark: &str, text: &str) {
-    let text = RichText::new(text).size(13.0).color(theme::ERROR);
+    let text = RichText::new(text).size(theme::SMALL).color(theme::ERROR);
     let response = ui.add(egui::Label::new(text).wrap());
     pass.mark(ui, &format!("{mark}/error"), &response);
 }
@@ -374,58 +521,22 @@ impl Section<'_> {
         let id = salted(&["section", schema.name]);
         let mut state =
             egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
-        let frame = egui::Frame::new()
-            .fill(theme::RAISED)
-            .corner_radius(theme::RADIUS)
-            .inner_margin(egui::Margin::symmetric(8, 3));
-        frame.show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let size = vec2((ui.available_width() - 30.0).max(40.0), 24.0);
-                let (rect, toggle) = ui.allocate_exact_size(size, egui::Sense::click());
-                let hot = toggle.hovered();
-                let color = if hot { theme::BRIGHT } else { theme::WEAK };
-                let arrow = rect.left_center() + vec2(8.0, 0.0);
-                let open = state.is_open();
-                ui.painter()
-                    .add(super::hierarchy::triangle(arrow, open, color));
-                ui.painter().text(
-                    rect.left_center() + vec2(24.0, 0.0),
-                    egui::Align2::LEFT_CENTER,
-                    texts::component(language, schema.name),
-                    egui::FontId::proportional(16.0),
-                    theme::BRIGHT,
-                );
-                let toggle = toggle.on_hover_text(about(language, &schema));
-                pass.mark(ui, &self.mark, &toggle);
-                if toggle.clicked() {
-                    state.toggle(ui);
-                }
-                let remove = widgets::cross(ui).on_hover_text(texts::remove_component(
-                    language,
-                    texts::component(language, schema.name),
-                ));
-                pass.mark(ui, &format!("{}/remove", self.mark), &remove);
-                if remove.clicked() {
-                    pass.command(Command::RemoveComponent {
-                        entity: self.entity.to_owned(),
-                        component: kind,
-                    });
-                }
-            });
-        });
-        state.store(ui.ctx());
-        for text in problems(language, pass.editor, self.entity, kind, None) {
-            wrong(ui, pass, &self.mark, &text);
-        }
-        // What was searched for is always in sight.
-        if !state.is_open() && self.search.is_none() {
-            return;
-        }
-        egui::Frame::new().inner_margin(INDENT).show(ui, |ui| {
+        theme::card().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 5.0;
+            self.title(ui, pass, &schema, &mut state);
+            state.store(ui.ctx());
+            for text in problems(language, pass.editor, self.entity, kind, None) {
+                wrong(ui, pass, &self.mark, &text);
+            }
+            // What was searched for is always in sight.
+            if !state.is_open() && self.search.is_none() {
+                return;
+            }
             if !schema.variants.is_empty() {
                 self.variants(ui, pass, &schema);
             } else if schema.fields.is_empty() {
-                ui.weak(texts::about_component(language, &schema));
+                ui.label(theme::small(texts::about_component(language, &schema)));
             }
             for field in &schema.fields {
                 if self.search.is_some_and(|search| {
@@ -433,9 +544,84 @@ impl Section<'_> {
                 }) {
                     continue;
                 }
+                let group = texts::group(kind.name(), field.name);
+                if let Some(group) = group.filter(|_| self.search.is_none()) {
+                    ui.add_space(theme::S1);
+                    let text = theme::small(group.get(language)).font(theme::strong(11.0));
+                    ui.label(text);
+                }
                 self.field(ui, pass, assets, field);
             }
         });
+    }
+
+    /// The name of the component, which opens and closes the card, and its menu.
+    fn title(
+        &self,
+        ui: &mut Ui,
+        pass: &mut Pass<'_>,
+        schema: &ComponentSchema,
+        state: &mut egui::collapsing_header::CollapsingState,
+    ) {
+        let language = pass.language;
+        let kind = self.data.kind();
+        let name = texts::component(language, schema.name);
+        ui.horizontal(|ui| {
+            let size = vec2((ui.available_width() - 36.0).max(40.0), 24.0);
+            let (rect, toggle) = ui.allocate_exact_size(size, Sense::click());
+            let hot = toggle.hovered() || toggle.has_focus();
+            let arrow = if state.is_open() {
+                Icon::Down
+            } else {
+                Icon::Right
+            };
+            let color = if hot { theme::BRIGHT } else { theme::WEAK };
+            let at = rect.left_center() + vec2(5.0, 0.0);
+            icons::paint(ui.painter(), arrow, at, 16.0, color);
+            let (icon, color) = icons::of_data(self.data);
+            let at = rect.left_center() + vec2(25.0, 0.0);
+            icons::paint(ui.painter(), icon, at, 18.0, color);
+            let place = Rect::from_min_max(rect.left_top() + vec2(42.0, 0.0), rect.max);
+            let font = theme::strong(theme::TITLE);
+            widgets::line(ui, place, name, font, theme::BRIGHT);
+            let toggle = toggle.on_hover_text(about(language, schema));
+            pass.mark(ui, &self.mark, &toggle);
+            if toggle.clicked() {
+                state.toggle(ui);
+            }
+            let tip = label::MORE.get(language);
+            let more = widgets::icon_button(ui, Icon::More, tip, true, false);
+            pass.mark(ui, &format!("{}/menu", self.mark), &more);
+            toolbar::popup(&more, 230.0, |ui| self.menu(ui, pass, kind, name));
+        });
+    }
+
+    fn menu(&self, ui: &mut Ui, pass: &mut Pass<'_>, kind: ComponentKind, name: &str) {
+        let language = pass.language;
+        let default = kind.default_data();
+        let document = pass.editor.document();
+        // The one of a model has no path.
+        let fits = default != *self.data && document.check_component(self.entity, &default).is_ok();
+        let item = Item {
+            enabled: fits,
+            ..Item::new(Icon::Reset, label::RESET.get(language))
+        };
+        if item
+            .show(ui, pass, &format!("{}/reset", self.mark))
+            .clicked()
+        {
+            set(pass, self.entity, default);
+        }
+        ui.separator();
+        let label = texts::remove_component(language, name);
+        let item = Item::new(Icon::Delete, &label);
+        let remove = item.show(ui, pass, &format!("{}/remove", self.mark));
+        if remove.clicked() {
+            pass.command(Command::RemoveComponent {
+                entity: self.entity.to_owned(),
+                component: kind,
+            });
+        }
     }
 
     fn variants(&self, ui: &mut Ui, pass: &mut Pass<'_>, schema: &ComponentSchema) {
@@ -451,18 +637,19 @@ impl Section<'_> {
                 let combo = ComboBox::from_id_salt(&mark)
                     .selected_text(texts::variant(language, schema.name, now))
                     .width(ui.available_width())
+                    .icon(chevron)
                     .show_ui(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
                         for variant in &schema.variants {
                             let name = texts::variant(language, schema.name, variant.name);
                             let technical = format!("{}({})", schema.name, variant.name);
-                            let choice = ui
-                                .selectable_label(variant.name == now, name)
+                            let choice = Item::choice(name, variant.name == now)
+                                .show(ui, pass, &format!("{mark}/{}", variant.name))
                                 .on_hover_text(format!(
                                     "{}\n{}",
                                     texts::about_variant(language, schema.name, variant),
                                     texts::technical(language, &technical)
                                 ));
-                            pass.mark(ui, &format!("{mark}/{}", variant.name), &choice);
                             if choice.clicked() {
                                 chosen = Some(variant.name);
                             }
@@ -488,18 +675,25 @@ impl Section<'_> {
         let mark = format!("{}/{}", self.mark, field.name);
         let problems = problems(language, pass.editor, self.entity, kind, Some(field.name));
         let bad = !problems.is_empty();
-        let name = caption(language, kind.name(), field);
-        row(ui, &name, &tip(language, kind, field), |ui| match value {
+        let name = texts::field(language, kind.name(), field.name);
+        row(ui, name, &tip(language, kind, field), |ui| match value {
             FieldValue::Number(value) => {
-                let width = ui.available_width();
-                let changes = self.number(ui, pass, &mark, field, value, width, None, bad);
+                let mut width = ui.available_width();
+                let mut changes = Vec::new();
+                if let Some(range) = slides(kind, field) {
+                    let line = width - NUMBER - ui.spacing().item_spacing.x;
+                    let id = salted(&[self.entity, &mark, "slider"]);
+                    changes = widgets::slider(ui, pass, &mark, id, value, range, line);
+                    width = NUMBER;
+                }
+                changes.extend(self.number(ui, pass, &mark, field, value, width, None, bad));
                 for change in changes {
                     self.change(pass, field.name, change, FieldValue::Number);
                 }
             }
             FieldValue::Bool(value) => {
                 let mut value = value;
-                let response = ui.checkbox(&mut value, "");
+                let response = widgets::switch(ui, &mut value);
                 pass.mark(ui, &mark, &response);
                 if response.changed() {
                     self.put(pass, field.name, FieldValue::Bool(value));
@@ -526,19 +720,15 @@ impl Section<'_> {
         field: &FieldSchema,
         value: f32,
         width: f32,
-        tint: Option<egui::Color32>,
+        letter: Option<(&'static str, Color32)>,
         wrong: bool,
     ) -> Vec<Change<f32>> {
         let number = Number {
             id: salted(&[self.entity, mark]),
             value,
             limits: [field.min, field.max],
-            tint,
-            unit: if tint.is_none() {
-                texts::unit(self.data.kind().name(), field.name)
-            } else {
-                ""
-            },
+            letter,
+            unit: texts::unit(self.data.kind().name(), field.name),
             wrong,
         };
         let (response, changes) = number.show(ui, width);
@@ -555,7 +745,7 @@ impl Section<'_> {
         value: [f32; 3],
         bad: bool,
     ) {
-        ui.spacing_mut().item_spacing.x = 5.0;
+        ui.spacing_mut().item_spacing.x = theme::S1;
         if field.color {
             let limits = [field.min, field.max];
             let id = salted(&[self.entity, mark]);
@@ -573,8 +763,10 @@ impl Section<'_> {
             let width = (left / (3 - axis) as f32).floor();
             left -= width;
             let mark = format!("{mark}/{name}");
-            let tint = Some(theme::AXES[axis]);
-            for change in self.number(ui, pass, &mark, field, value[axis], width, tint, bad) {
+            const LETTERS: [[&str; 3]; 2] = [["X", "Y", "Z"], ["R", "G", "B"]];
+            let letter = LETTERS[usize::from(field.color)][axis];
+            let letter = Some((letter, theme::AXES[axis]));
+            for change in self.number(ui, pass, &mark, field, value[axis], width, letter, bad) {
                 self.change(pass, field.name, change, |number| {
                     let mut value = value;
                     value[axis] = number;
@@ -597,7 +789,7 @@ impl Section<'_> {
         let kind = self.data.kind();
         let is_model = kind == ComponentKind::Model && field.name == "path";
         let is_clip = kind == ComponentKind::Animation && field.name == "clip";
-        let list = if is_model || is_clip { 92.0 } else { 0.0 };
+        let list = if is_model || is_clip { 34.0 } else { 0.0 };
         let hint = if is_clip {
             label::FIRST_CLIP.get(language)
         } else {
@@ -615,8 +807,9 @@ impl Section<'_> {
         pass.mark(ui, mark, &response);
         let mut chosen = None;
         if is_model || is_clip {
-            let button = Button::new(label::CHOOSE.get(language)).min_size(theme::field(84.0));
-            let button = ui.add(button);
+            let icon = if is_model { Icon::Folder } else { Icon::Down };
+            let tip = label::CHOOSE.get(language);
+            let button = widgets::icon_button(ui, icon, tip, true, false);
             let list = format!("{mark}/list");
             pass.mark(ui, &list, &button);
             Popup::menu(&button).show(|ui| {
@@ -654,9 +847,8 @@ impl Section<'_> {
                 "" => label::FIRST_CLIP.get(language),
                 name => name,
             };
-            let response = ui.selectable_label(clip == value, label);
-            pass.mark(ui, &format!("{mark}/{clip}"), &response);
-            if response.clicked() {
+            let item = Item::choice(label, clip == value);
+            if item.show(ui, pass, &format!("{mark}/{clip}")).clicked() {
                 chosen = Some(clip);
             }
         }
@@ -709,16 +901,19 @@ fn choose_model(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets, mark: &str) -
         ui.label(note::NOTHING_TO_CHOOSE.get(language));
     }
     ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
         for model in models {
             let path = pass.editor.project().model_path(&scene, &model.path);
-            let button = Button::selectable(false, model.path.as_str())
-                .truncate()
-                .min_size(theme::field(ui.available_width()));
-            let mut response = ui.add_enabled(path.is_ok(), button);
+            let (icon, color) = icons::MODEL;
+            let item = Item {
+                icon: Some((icon, color)),
+                enabled: path.is_ok(),
+                ..Item::new(icon, &model.path)
+            };
+            let mut response = item.show(ui, pass, &format!("{mark}/{}", model.path));
             if let Err(error) = &path {
                 response = response.on_disabled_hover_text(texts::project_error(language, error));
             }
-            pass.mark(ui, &format!("{mark}/{}", model.path), &response);
             if response.clicked() {
                 chosen = path.ok();
             }
@@ -773,15 +968,13 @@ fn about(language: Language, schema: &ComponentSchema) -> String {
     format!("{about}\n{}", texts::technical(language, schema.name))
 }
 
-/// The name of a field. Three numbers have no room for the unit, so it is here.
-fn caption(language: Language, component: &str, field: &FieldSchema) -> String {
-    let name = texts::field(language, component, field.name);
-    let unit = texts::unit(component, field.name).trim();
-    if field.kind == "vec3" && !unit.is_empty() {
-        format!("{name} ({unit})")
-    } else {
-        name.to_owned()
-    }
+/// The limits of a number that is easier to find by sliding than by typing: the
+/// ones that are close, and not by how many times.
+fn slides(kind: ComponentKind, field: &FieldSchema) -> Option<[f32; 2]> {
+    let (low, high) = (field.min?, field.max?);
+    let angle = texts::unit(kind.name(), field.name) == "°";
+    let near = high - low <= 32.0 && (low <= 0.0 || high / low <= 100.0);
+    (near || angle).then_some([low, high])
 }
 
 fn tip(language: Language, kind: ComponentKind, field: &FieldSchema) -> String {
@@ -812,7 +1005,7 @@ mod tests {
                 let mut names = Vec::new();
                 for schema in schemas() {
                     for field in &schema.fields {
-                        names.push(caption(language, schema.name, field));
+                        names.push(texts::field(language, schema.name, field.name).to_owned());
                     }
                 }
                 let labels = [label::NAME, label::ID, label::PARENT, label::KIND];

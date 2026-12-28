@@ -192,6 +192,7 @@ fn edit(cli: &Cli, language: &mut Language) -> Result<(), CliError> {
 fn save_shot(cli: &Cli, shot: &Path, language: Language) -> Result<(), CliError> {
     let mut editor = Harness::open(Path::new("."), cli.scene.as_deref(), cli.size)?;
     editor.editor_mut().language = language;
+    editor.dress()?;
     let notices = editor.editor().notices().iter();
     let errors: Vec<_> = notices
         .filter(|notice| notice.level == Level::Error)

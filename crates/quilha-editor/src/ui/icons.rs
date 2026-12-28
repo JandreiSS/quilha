@@ -675,29 +675,14 @@ pub fn show(ui: &mut Ui, icon: Icon, size: f32, color: Color32) -> Response {
     response
 }
 
-/// The mark of Quilha: a hull seen from the side, and the keel below it.
+/// The mark of Quilha: a Q whose tail is the keel of a boat.
 pub fn logo(painter: &Painter, center: Pos2, size: f32) {
     let at = |x: f32, y: f32| center + vec2(x, y) * size / 2.0;
-    let curve = |from: Pos2, bend: Pos2, to: Pos2| {
-        (0..=16).map(move |part| {
-            let t = part as f32 / 16.0;
-            from.lerp(bend, t).lerp(bend.lerp(to, t), t)
-        })
-    };
-    let fin = [
-        at(-0.3, 0.1),
-        at(0.34, 0.1),
-        at(0.16, 0.86),
-        at(-0.14, 0.86),
-    ];
-    painter.add(Shape::convex_polygon(
-        fin.into(),
-        theme::BRIGHT,
-        Stroke::NONE,
-    ));
-    let mut hull: Vec<Pos2> = curve(at(1.0, -0.5), at(0.62, 0.36), at(0.0, 0.36)).collect();
-    hull.extend(curve(at(0.0, 0.36), at(-0.78, 0.36), at(-0.86, -0.3)));
-    painter.add(Shape::convex_polygon(hull, theme::ACCENT, Stroke::NONE));
+    let ring = Stroke::new(size * 0.15, theme::ACCENT);
+    painter.circle_stroke(at(-0.06, -0.1), size * 0.36, ring);
+    let keel = [at(0.02, 0.2), at(0.4, 0.2), at(0.98, 0.94), at(0.5, 0.94)];
+    let keel = Shape::convex_polygon(keel.into(), theme::BRIGHT, Stroke::NONE);
+    painter.add(keel);
 }
 
 pub fn of_component(kind: ComponentKind) -> (Icon, Color32) {
@@ -794,7 +779,6 @@ pub fn of_template(template: Template) -> (Icon, Color32) {
 
 pub const SCENE: (Icon, Color32) = (Icon::Scene, VIEW);
 pub const MODEL: (Icon, Color32) = (Icon::Model, SOLID);
-pub const FOLDER: (Icon, Color32) = (Icon::Folder, NEUTRAL);
 
 #[cfg(test)]
 mod tests {

@@ -10,6 +10,7 @@ use quilha_engine::render::{Gpu, OffscreenTarget, RgbaImage};
 
 use crate::paint::{EditorError, Workbench};
 use crate::state::{Edit, Editor};
+use crate::ui;
 
 const STEP: f64 = 1.0 / 60.0;
 /// Seconds between two clicks, for them not to count as a double one.
@@ -79,6 +80,22 @@ impl Harness {
         &self.bench
     }
 
+    /// Looks as in the window: the letters of the system and pictures of the files,
+    /// which are not kept.
+    pub fn dress(&mut self) -> Result<(), EditorError> {
+        self.bench.use_system_fonts();
+        self.bench.draw_thumbnails(None);
+        for _ in 0..3 {
+            self.frame(Vec::new())?;
+        }
+        Ok(())
+    }
+
+    /// The scenes that were open before, by their whole paths.
+    pub fn set_recent(&mut self, paths: &[String]) {
+        self.bench.set_recent(paths);
+    }
+
     /// Whether the window would be holding the mouse.
     pub fn is_looking(&self) -> bool {
         self.look
@@ -100,8 +117,17 @@ impl Harness {
         Ok(())
     }
 
-    /// Where a control is, after scrolling to it.
+    /// Where a control is, after opening the menu or the tab it is in and scrolling
+    /// to it.
     pub fn find(&mut self, mark: &str) -> Result<Rect, EditorError> {
+        if self.bench.marks().get(mark).is_none()
+            && let Some(way) = ui::way_to(mark)
+        {
+            // Else the error is about what was asked for.
+            if self.click(&way).is_ok() {
+                self.frame(Vec::new())?;
+            }
+        }
         let seen = |harness: &Self| {
             let mark = harness.bench.marks().get(mark)?;
             // All of it, or as much as there is room for.
@@ -120,7 +146,8 @@ impl Harness {
                 return Err(EditorError::Hidden(mark.to_owned()));
             }
             let start = mark.rsplit_once('/').map_or(mark, |(start, _)| start);
-            let close = marks.names().filter(|name| name.starts_with(start));
+            let names = marks.names().chain(ui::BEHIND);
+            let close = names.filter(|name| name.starts_with(start));
             let close: Vec<&str> = close.take(12).collect();
             return Err(EditorError::NoMark {
                 name: mark.to_owned(),
@@ -258,14 +285,14 @@ impl Harness {
         let start = Instant::now();
         loop {
             self.frame(Vec::new())?;
-            if !self.bench.is_busy() {
+            if !self.bench.is_busy() && !self.bench.is_drawing_thumbnails() {
                 // What was just drawn is shown in the next frame.
                 return self.frame(Vec::new());
             }
             if start.elapsed() > Duration::from_secs(LONGEST) {
                 return Err(EditorError::Restless(LONGEST));
             }
-            if self.bench.editor.is_loading() {
+            if self.bench.editor.is_loading() || self.bench.is_drawing_thumbnails() {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }

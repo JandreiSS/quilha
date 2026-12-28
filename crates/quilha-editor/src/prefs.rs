@@ -38,14 +38,17 @@ pub struct Preferences {
     pub recent: Vec<String>,
 }
 
-/// In points. `None` until a person changes it.
+/// The sizes are in points, and `None` until a person changes them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PanelSizes {
     pub hierarchy: Option<f32>,
     pub inspector: Option<f32>,
     pub bottom: Option<f32>,
-    pub notices: Option<f32>,
+    pub hide_hierarchy: bool,
+    pub hide_inspector: bool,
+    pub hide_bottom: bool,
+    pub files_in_lines: bool,
 }
 
 impl Default for Preferences {
@@ -87,7 +90,6 @@ impl Preferences {
             &mut panels.hierarchy,
             &mut panels.inspector,
             &mut panels.bottom,
-            &mut panels.notices,
         ] {
             size.take_if(|size| !sane(f64::from(*size)));
         }

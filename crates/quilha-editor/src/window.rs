@@ -21,6 +21,7 @@ use crate::prefs::Store;
 use crate::recover::recover;
 use crate::state::{Edit, Editor};
 use crate::texts::{self, Message};
+use crate::thumbnails::user_cache;
 
 /// Between two looks at the file of the scene.
 const POLL: Duration = Duration::from_secs(1);
@@ -98,8 +99,11 @@ impl Runner<'_> {
         };
         match State::new(event_loop, editor, self.active, self.proxy.clone()) {
             Ok(mut state) => {
-                let panels = self.store.preferences().panels;
-                state.bench.set_panel_sizes(panels);
+                let chosen = self.store.preferences();
+                state.bench.set_panel_sizes(chosen.panels);
+                state.bench.set_recent(&chosen.recent);
+                state.bench.use_system_fonts();
+                state.bench.draw_thumbnails(user_cache());
                 self.state = Some(state);
             }
             Err(error) => self.fail(event_loop, error),
@@ -118,8 +122,13 @@ impl Runner<'_> {
                 Err(error) => self.fail(event_loop, error),
                 // Not at every step of a drag.
                 Ok(()) if state.held.is_empty() => {
-                    let bench = &state.bench;
+                    let bench = &mut state.bench;
+                    let last = self.store.preferences().recent.first().cloned();
                     self.store.follow(&bench.editor, bench.panel_sizes());
+                    let recent = &self.store.preferences().recent;
+                    if recent.first() != last.as_ref() {
+                        bench.set_recent(recent);
+                    }
                 }
                 Ok(()) => {}
             }

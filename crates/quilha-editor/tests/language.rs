@@ -368,7 +368,11 @@ fn a_panel_keeps_the_size_it_was_given() {
     let gpu = quilha_engine::render::Gpu::headless().unwrap();
     let project = quilha_engine::Project::open(&folder.0).unwrap();
     let format = quilha_engine::render::OffscreenTarget::FORMAT;
-    let new = quilha_editor::Editor::new(project);
+    let mut new = quilha_editor::Editor::new(project);
+    new.perform(Edit::Open {
+        path: "a.ron".to_owned(),
+        discard: false,
+    });
     let mut bench = quilha_editor::Workbench::new(&gpu, format, new);
     bench.set_panel_sizes(sizes);
     let (width, height) = (SIZE.0 as f32, SIZE.1 as f32);

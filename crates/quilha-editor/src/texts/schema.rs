@@ -53,6 +53,17 @@ pub fn unit(component: &str, name: &str) -> &'static str {
     known_field(component, name).map_or("", |words| words.unit)
 }
 
+/// The title of the group that starts at a field, for the ones with many.
+pub fn group(component: &str, name: &str) -> Option<Text> {
+    Some(match (component, name) {
+        ("Camera", "exposure") => text("Picture", "Imagem"),
+        ("SpotLight", "inner_angle") => text("Cone", "Cone"),
+        (_, "friction") => text("Surface", "Superfície"),
+        ("Walker", "speed") => text("Movement", "Movimento"),
+        _ => return None,
+    })
+}
+
 pub fn about_component(language: Language, schema: &ComponentSchema) -> String {
     let known = known_component(schema.name);
     about(language, schema.name, known, &schema.description)

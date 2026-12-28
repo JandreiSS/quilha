@@ -15,6 +15,7 @@ mod prefs;
 mod recover;
 mod state;
 pub mod texts;
+mod thumbnails;
 mod ui;
 mod view;
 mod window;
@@ -33,6 +34,7 @@ pub use state::{
     Template, TextPlace, Typed, Version,
 };
 pub use texts::{Language, Message, Text};
+pub use thumbnails::user_cache;
 pub use ui::{Interface, Mark, Marks, Picture, UiOutput};
 pub use view::View;
 pub use window::{SMALLEST, open_window};

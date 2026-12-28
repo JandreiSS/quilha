@@ -19,14 +19,14 @@ use quilha_engine::AssetKind;
 use quilha_engine::scene::LightStatus;
 use serde::{Deserialize, Serialize};
 
-use crate::gizmo::{Axes, Handle};
+use crate::gizmo::{Axes, Handle, Snap};
 use crate::state::{Colliders, Question, Template};
-use crate::ui::Act;
+use crate::ui::{Act, Icon};
 
 pub use problem::{engine_error, error, errors, field_of, problem, project_error, render_error};
 pub use schema::{
     about_component, about_field, about_variant, component, field, finds_component, finds_field,
-    unit, variant,
+    group, unit, variant,
 };
 
 /// A formatted text: `say!(language, "in English {x}", "em português {x}")`.
@@ -233,6 +233,38 @@ pub mod label {
     pub const REPLACE_TITLE: Text = text("Replace the file?", "Substituir o arquivo?");
     pub const COMMENTS_TITLE: Text = text("Comments in the file", "Comentários no arquivo");
 
+    // The menus.
+    pub const FILE: Text = text("File", "Arquivo");
+    pub const EDIT: Text = text("Edit", "Editar");
+    pub const VIEW: Text = text("View", "Exibir");
+    pub const HELP: Text = text("Help", "Ajuda");
+    pub const NEW_ITEM: Text = text("New scene...", "Nova cena...");
+    pub const OPEN_ITEM: Text = text("Open scene...", "Abrir cena...");
+    pub const SAVE_AS_ITEM: Text = text("Save as...", "Salvar como...");
+    pub const RECENT: Text = text("Recent scenes", "Cenas recentes");
+    pub const MODEL: Text = text("Model", "Modelo");
+    pub const CREATE_MORE: Text = text("More options...", "Mais opções...");
+    pub const FREE: Text = text("free", "livre");
+    pub const MORE: Text = text("More options", "Mais opções");
+    pub const RESET: Text = text("Restore the defaults", "Restaurar o padrão");
+    pub const AS_TILES: Text = text("As tiles", "Em grade");
+    pub const AS_LINES: Text = text("As a list", "Em lista");
+
+    // The first screen, and the scene as a whole.
+    pub const EMPTY_START: Text = text("Empty scene", "Cena vazia");
+    pub const PROJECT_SCENES: Text = text("Scenes of the project", "Cenas do projeto");
+    pub const TIPS: Text = text("To start with", "Para começar");
+    pub const SCENE: Text = text("Scene", "Cena");
+    pub const ENTITIES: Text = text("Entities", "Entidades");
+    pub const SHAPES: Text = text("Shapes", "Formas");
+    pub const LIGHTS: Text = text("Lights", "Luzes");
+    pub const BODIES: Text = text("Physics bodies", "Corpos físicos");
+    pub const AMBIENCE: Text = text("Single in the scene", "Únicos na cena");
+    pub const ABSENT: Text = text("default", "padrão");
+    pub const LIGHT_AND_NOTICES: Text = text("Light and messages", "Luz e avisos");
+    pub const OBJECT: Text = text("Object", "Objeto");
+    pub const WORLD: Text = text("World", "Mundo");
+
     pub const FIXED: Text = text("Fixed", "Fixo");
     pub const DYNAMIC: Text = text("Dynamic", "Dinâmico");
     pub const KINEMATIC: Text = text("Kinematic", "Cinemático");
@@ -361,6 +393,7 @@ pub mod note {
         "Shift: passo maior, Ctrl: passo menor, Esc cancela",
     );
     pub const LOADING: Text = text("Loading models...", "Carregando modelos...");
+    pub const LIGHT_CURRENT: Text = text("The light is up to date", "Luz em dia");
     pub const LIGHT_OLD: Text = text("The light is out of date", "Luz desatualizada");
     pub const LIGHT_MISSING: Text = text("The light is not baked", "Luz não calculada");
     pub const EMPTY_VIEW: Text = text(
@@ -373,7 +406,31 @@ pub mod note {
         "There are no scenes or models in the folder of the project",
         "Não há cenas nem modelos na pasta do projeto",
     );
+    pub const NO_ASSETS_HELP: Text = text(
+        "Scenes (.ron) and models (.glb or .gltf) that you put there appear here by themselves",
+        "Cenas (.ron) e modelos (.glb ou .gltf) que você puser lá aparecem aqui sozinhos",
+    );
     pub const NO_NOTICES: Text = text("No messages", "Nenhum aviso");
+    pub const NO_NOTICES_HELP: Text = text(
+        "What needs attention in the scene appears here",
+        "O que precisar de atenção na cena aparece aqui",
+    );
+    pub const NO_SCENES: Text = text(
+        "There are no scenes in the project yet. Start with New scene",
+        "O projeto ainda não tem cenas. Comece com Nova cena",
+    );
+    pub const EMPTY_HIERARCHY: Text = text(
+        "Use Create to add an entity, or drag a model from Files to the view",
+        "Use Criar para acrescentar uma entidade, ou arraste um modelo de Arquivos até a vista",
+    );
+    pub const WELCOME: Text = text(
+        "Open a scene of the project or start a new one",
+        "Abra uma cena do projeto ou comece uma nova",
+    );
+    pub const EMPTY_START_HELP: Text = text(
+        "Starts without a file. Save asks for the path",
+        "Começa sem arquivo. Salvar pede o caminho",
+    );
     pub const PICK_SOMETHING: Text = text(
         "Click something in the view or in the hierarchy to see and change its components",
         "Clique em algo na vista ou na hierarquia para ver e mudar seus componentes",
@@ -670,6 +727,111 @@ pub(crate) fn act(act: Act) -> Text {
 }
 
 /// What the entity will be called in the file, while its name is typed.
+pub(crate) fn act_name(act: Act) -> Text {
+    match act {
+        Act::New => label::NEW_SCENE,
+        Act::Open => label::OPEN_SCENE,
+        Act::Save => label::SAVE,
+        Act::SaveAs => label::SAVE_AS,
+        Act::Undo => label::UNDO,
+        Act::Redo => label::REDO,
+        Act::Create => label::CREATE_ENTITY,
+        Act::Duplicate => label::DUPLICATE,
+        Act::Delete => label::DELETE,
+        Act::Rename => label::RENAME,
+        Act::Frame => label::FRAME,
+        Act::Axes => text("Object or world axes", "Eixos do objeto ou do mundo"),
+        Act::Play => label::PLAY,
+        Act::Escape => text(
+            "Cancel or select nothing",
+            "Cancelar ou não selecionar nada",
+        ),
+        Act::Shortcuts => label::SHORTCUTS,
+    }
+}
+
+/// What the buttons of the mouse do in the view now.
+pub(crate) const HINT_VIEW: [(Icon, Text); 3] = [
+    (Icon::MouseLeft, text("Select", "Selecionar")),
+    (
+        Icon::MouseRight,
+        text("Hold + W A S D to fly", "Segure + W A S D para voar"),
+    ),
+    (Icon::MouseWheel, text("Closer or farther", "Aproximar")),
+];
+pub(crate) const HINT_FLYING: [(Icon, Text); 2] = [
+    (Icon::MouseRight, note::FLYING_HINT),
+    (Icon::MouseWheel, text("Closer or farther", "Aproximar")),
+];
+pub(crate) const HINT_PULLING: [(Icon, Text); 1] = [(Icon::MouseLeft, note::PULL_HINT)];
+pub(crate) const HINT_SIZING: [(Icon, Text); 1] = [(Icon::MouseLeft, note::SIZE_HINT)];
+pub(crate) const HINT_NUDGING: [(Icon, Text); 1] = [(Icon::Keyboard, note::NUDGE_HINT)];
+
+pub(crate) const TIPS: [(Icon, Text); 4] = [
+    (
+        Icon::MouseRight,
+        text(
+            "Hold the right button and use W A S D to fly around the scene",
+            "Segure o botão direito e use W A S D para voar pela cena",
+        ),
+    ),
+    (
+        Icon::Model,
+        text(
+            "Drag a model from Files to the view to place it",
+            "Arraste um modelo de Arquivos até a vista para colocá-lo",
+        ),
+    ),
+    (
+        Icon::Play,
+        text(
+            "F5 plays the scene as it is, without saving",
+            "F5 testa a cena como ela está, sem salvar",
+        ),
+    ),
+    (
+        Icon::Keyboard,
+        text("F1 shows every shortcut", "F1 mostra todos os atalhos"),
+    ),
+];
+
+pub fn version(language: Language, version: &str) -> String {
+    say!(language, "Version {version}", "Versão {version}")
+}
+
+pub fn show_panel(language: Language, panel: &str, on: bool) -> String {
+    let panel = panel.to_lowercase();
+    if on {
+        say!(language, "Hide {panel}", "Ocultar {panel}")
+    } else {
+        say!(language, "Show {panel}", "Mostrar {panel}")
+    }
+}
+
+pub fn select(language: Language, name: &str) -> String {
+    say!(language, "Select {name}", "Selecionar {name}")
+}
+
+pub fn entities(language: Language, count: usize) -> String {
+    match count {
+        1 => say!(language, "1 entity", "1 entidade"),
+        _ => say!(language, "{count} entities", "{count} entidades"),
+    }
+}
+
+pub fn notices(language: Language, count: usize) -> String {
+    match count {
+        0 => note::NO_NOTICES.get(language).to_owned(),
+        1 => say!(language, "1 message", "1 aviso"),
+        _ => say!(language, "{count} messages", "{count} avisos"),
+    }
+}
+
+/// How far apart what is snapped to is.
+pub fn steps(snap: Snap) -> String {
+    format!("{} · {}", distance(snap.meters), angle(snap.degrees))
+}
+
 pub fn future_id(language: Language, id: &str) -> String {
     say!(language, "Id: {id}", "Id: {id}")
 }
