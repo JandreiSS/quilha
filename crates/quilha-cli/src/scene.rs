@@ -5,17 +5,29 @@ use std::fs;
 use std::path::Path;
 
 use quilha_engine::scene::{
-    Document, SCENE_VERSION, check_boxes, check_light, check_models, light_path, parse_commands,
-    schemas,
+    Document, SCENE_VERSION, SceneErrors, check_boxes, check_light, check_models, check_sprites,
+    light_path, parse_commands, schemas,
 };
 use serde::Serialize;
 
 use crate::{CliError, print};
 
+/// Everything wrong with the scene besides its light, whose age only warns.
+pub fn validate(document: &Document) -> Result<(), CliError> {
+    check_boxes(document)?;
+    // Models and images are reported together.
+    let mut errors = check_models(document).err().map_or_else(Vec::new, |e| e.0);
+    errors.extend(check_sprites(document));
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(SceneErrors(errors).into())
+    }
+}
+
 pub fn check(path: &Path) -> Result<(), CliError> {
     let document = Document::open(path)?;
-    check_boxes(&document)?;
-    check_models(&document)?;
+    validate(&document)?;
     match check_light(&document) {
         Ok(status) => {
             if let Some(advice) = status.advice(path) {
@@ -135,6 +147,16 @@ mod tests {
             (id: "rock", components: []),
         ])"#;
         Document::from_ron(text, Path::new("test.ron")).unwrap()
+    }
+
+    #[test]
+    fn a_missing_image_fails_the_check() {
+        let text = r#"(version: 1, entities: [
+            (id: "a", components: [Sprite(image: "gone.png")]),
+        ])"#;
+        let document = Document::from_ron(text, Path::new("test.ron")).unwrap();
+        let error = validate(&document).unwrap_err().to_string();
+        assert!(error.contains("gone.png"), "{error}");
     }
 
     #[test]

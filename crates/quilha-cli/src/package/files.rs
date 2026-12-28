@@ -1,0 +1,122 @@
+//! The files of a scene that a package needs.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use quilha_engine::assets::referenced_files;
+use quilha_engine::scene::{ComponentData, Document, LightStatus, check_light, light_path};
+
+use super::fail;
+use crate::CliError;
+
+/// Where `path` is below `root`, with the upper and lower case of the disk.
+pub(super) fn inside(path: &Path, root: &Path) -> Result<PathBuf, CliError> {
+    let missing = |e| {
+        fail(format!(
+            "{} cannot be read: {e}. Put the file there, or change what refers to it",
+            path.display()
+        ))
+    };
+    let real = path.canonicalize().map_err(missing)?;
+    let root = root.canonicalize().map_err(missing)?;
+    if !real.is_file() {
+        return Err(fail(format!("{} is not a file", path.display())));
+    }
+    real.strip_prefix(&root).map(Path::to_owned).map_err(|_| {
+        fail(format!(
+            "{} is outside the repository, so the package cannot keep its place beside the \
+             scene. Move it into the repository",
+            path.display()
+        ))
+    })
+}
+
+/// The scene, its baked light, its images, its models and what those open, as
+/// paths from `root`.
+pub(super) fn files_of(document: &Document, root: &Path) -> Result<BTreeSet<PathBuf>, CliError> {
+    let Some(scene) = document.path() else {
+        return Err(fail("there is no scene file to package"));
+    };
+    let folder = scene.parent().unwrap_or(Path::new(""));
+    let mut files = BTreeSet::from([inside(scene, root)?]);
+    // A light file that the scene does not use stays behind.
+    let light = check_light(document).map_err(|source| CliError::Light {
+        path: light_path(scene),
+        source,
+    })?;
+    if light != LightStatus::NotUsed {
+        files.insert(inside(&light_path(scene), root)?);
+    }
+    for data in document.entities().iter().flat_map(|e| &e.components) {
+        match data {
+            ComponentData::Sprite(sprite) => {
+                files.insert(inside(&folder.join(&sprite.image), root)?);
+            }
+            ComponentData::Model(model) => {
+                let model = folder.join(&model.path);
+                files.insert(inside(&model, root)?);
+                for other in referenced_files(&model).map_err(quilha_engine::EngineError::from)? {
+                    files.insert(inside(&other, root)?);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::package::TestFolder;
+
+    const MODEL: &str = r#"{"asset": {"version": "2.0"},
+        "buffers": [{"uri": "../shared/mesh.bin", "byteLength": 1}],
+        "images": [{"uri": "my%20paint.png"}]}"#;
+
+    #[test]
+    fn images_models_and_what_they_open_are_listed() {
+        let folder = TestFolder::new("files");
+        let root = folder.0.join("repository");
+        let scene = folder.file(
+            "repository/a/scenes/s.ron",
+            r#"(version: 1, entities: [
+                (id: "boat", components: [Model(path: "../models/boat.gltf")]),
+                (id: "twin", components: [Model(path: "../models/boat.gltf")]),
+                (id: "ball", components: [Sprite(image: "../images/ball.png")]),
+            ])"#,
+        );
+        folder.file("repository/a/models/boat.gltf", MODEL);
+        folder.file("repository/a/shared/mesh.bin", "x");
+        folder.file("repository/a/models/my paint.png", "x");
+        folder.file("repository/a/images/ball.png", "x");
+        folder.file("repository/a/images/unused.png", "x");
+        // Not used without a volume or a probe.
+        folder.file("repository/a/scenes/s.light", "x");
+        let open = || Document::open(&scene).unwrap();
+        let found: Vec<_> = files_of(&open(), &root)
+            .unwrap()
+            .iter()
+            .map(|file| super::super::slashed(file))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "a/images/ball.png",
+                "a/models/boat.gltf",
+                "a/models/my paint.png",
+                "a/scenes/s.ron",
+                "a/shared/mesh.bin",
+            ]
+        );
+
+        std::fs::remove_file(folder.0.join("repository/a/shared/mesh.bin")).unwrap();
+        let error = files_of(&open(), &root).unwrap_err().to_string();
+        assert!(error.contains("mesh.bin"), "{error}");
+        // A root that leaves a file out.
+        let error = files_of(&open(), &root.join("a/scenes"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("outside the repository"), "{error}");
+    }
+}

@@ -1,5 +1,6 @@
 //! `quilha`: runs and inspects the engine from the terminal.
 
+mod package;
 mod profile;
 mod scene;
 
@@ -146,6 +147,29 @@ enum Command {
     Apply {
         /// RON list of commands; it does its own Load and Save
         file: PathBuf,
+    },
+    /// Make the folder that is given to a player
+    ///
+    /// Compiles the player, copies the scene with everything it refers to and
+    /// writes the licenses. It then makes sure that no path of this machine went
+    /// along, and runs the result from another folder. Run it from the root of
+    /// the repository. The first time takes some minutes.
+    Package {
+        /// Scene file ending in .ron, inside the repository
+        #[arg(value_parser = parse_ron)]
+        scene: PathBuf,
+        /// Of the game: the title of its window and the name of its program
+        #[arg(long)]
+        name: String,
+        /// Folder to make
+        #[arg(long, short)]
+        out: PathBuf,
+        /// Replace the package that is already in --out
+        #[arg(long)]
+        overwrite: bool,
+        /// Do not try the package, which needs a GPU
+        #[arg(long)]
+        skip_run: bool,
     },
     /// Show the GPU in use
     Info,
@@ -378,6 +402,8 @@ enum CliError {
     RecordWithoutGame,
     #[error("--game plays a scene file, for example: run scene.ron --game. Leave it out here")]
     GameWithoutFile,
+    #[error("{0}")]
+    Package(String),
     #[error("could not save {path}: {reason}. Check the folder and its permissions")]
     Save { path: PathBuf, reason: String },
     #[error(transparent)]
@@ -500,6 +526,24 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
         Some(Command::Inspect { file, json }) => scene::inspect(&file, json)?,
         Some(Command::Schema) => scene::schema()?,
         Some(Command::Apply { file }) => scene::apply(&file)?,
+        Some(Command::Package {
+            scene,
+            name,
+            out,
+            overwrite,
+            skip_run,
+        }) => {
+            let summary = package::package(&package::PackageOptions {
+                scene,
+                name,
+                out,
+                overwrite,
+                skip_run,
+            })?;
+            let megabytes = summary.bytes as f64 / 1e6;
+            tracing::info!("{} files, {megabytes:.1} MB", summary.files);
+            print(&summary.out.display().to_string())?;
+        }
         Some(Command::Info) => {
             let gpu = render::Gpu::headless().map_err(EngineError::from)?;
             print(&gpu.info().to_string())?;
