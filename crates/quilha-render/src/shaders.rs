@@ -37,6 +37,10 @@ pub(crate) struct ShaderSources {
     rays_enable: Cow<'static, str>,
     rays: Cow<'static, str>,
     bend: Cow<'static, str>,
+    surface: Cow<'static, str>,
+    indirect_baked: Cow<'static, str>,
+    indirect_traced: Cow<'static, str>,
+    ray_probes: Cow<'static, str>,
 }
 
 impl ShaderSources {
@@ -67,6 +71,10 @@ impl ShaderSources {
         rays_enable: Cow::Borrowed(include_str!("shaders/rays_enable.wgsl")),
         rays: Cow::Borrowed(include_str!("shaders/rays.wgsl")),
         bend: Cow::Borrowed(include_str!("shaders/bend.wgsl")),
+        surface: Cow::Borrowed(include_str!("shaders/surface.wgsl")),
+        indirect_baked: Cow::Borrowed(include_str!("shaders/indirect_baked.wgsl")),
+        indirect_traced: Cow::Borrowed(include_str!("shaders/indirect_traced.wgsl")),
+        ray_probes: Cow::Borrowed(include_str!("shaders/ray_probes.wgsl")),
     };
 
     fn read(folder: &Path) -> Result<Self, String> {
@@ -105,6 +113,10 @@ impl ShaderSources {
             rays_enable: file("rays_enable.wgsl")?,
             rays: file("rays.wgsl")?,
             bend: file("bend.wgsl")?,
+            surface: file("surface.wgsl")?,
+            indirect_baked: file("indirect_baked.wgsl")?,
+            indirect_traced: file("indirect_traced.wgsl")?,
+            ray_probes: file("ray_probes.wgsl")?,
         })
     }
 
@@ -120,10 +132,24 @@ impl ShaderSources {
                 ("lights.wgsl", &self.lights),
                 ("shadows.wgsl", &self.shadows),
                 ("material.wgsl", &self.material),
+                ("surface.wgsl", &self.surface),
+                ("indirect_baked.wgsl", &self.indirect_baked),
                 ("scene.wgsl", &self.scene),
                 ("prepass.wgsl", &self.prepass),
             ],
         }
+    }
+
+    /// Like [`ShaderSources::scene`], with the light that rays find.
+    pub fn traced_scene(&self) -> ShaderModule<'_> {
+        let mut module = self.scene();
+        module.label = "traced scene";
+        for file in &mut module.files {
+            if file.0 == "indirect_baked.wgsl" {
+                *file = ("indirect_traced.wgsl", &self.indirect_traced);
+            }
+        }
+        module
     }
 
     /// Meshes and sky as the probes of baked light see them.
@@ -273,16 +299,31 @@ impl ShaderSources {
         }
     }
 
-    /// What finds things with rays, for the shaders that trace them.
+    /// What finds and lights things with rays, for the shaders that trace them.
     pub fn rays(&self) -> ShaderModule<'_> {
         ShaderModule {
             label: "rays",
             files: vec![
                 ("rays_enable.wgsl", &self.rays_enable),
                 ("common.wgsl", &self.common),
+                ("sky.wgsl", &self.sky),
+                ("brdf.wgsl", &self.brdf),
+                ("baked.wgsl", &self.baked),
+                ("lights.wgsl", &self.lights),
+                ("shadows.wgsl", &self.shadows),
+                ("surface.wgsl", &self.surface),
                 ("rays.wgsl", &self.rays),
             ],
         }
+    }
+
+    /// The probes that rays keep up to date.
+    pub fn ray_probes(&self) -> ShaderModule<'_> {
+        let mut module = self.rays();
+        module.label = "ray probes";
+        module.files.push(("screen.wgsl", &self.screen));
+        module.files.push(("ray_probes.wgsl", &self.ray_probes));
+        module
     }
 
     /// Helps to find the line of an error, which counts from the start of the
@@ -303,7 +344,8 @@ impl ShaderSources {
             self.capture(),
             self.probes(),
             self.bend(),
-            self.rays(),
+            self.traced_scene(),
+            self.ray_probes(),
         ]
         .map(|module| module.line_guide())
         .join("\n")
@@ -417,6 +459,6 @@ mod tests {
             assert!(guide.contains(&format!("{name} at line ")), "{name}");
             files += 1;
         }
-        assert!(files > 21, "{files}");
+        assert!(files > 28, "{files}");
     }
 }

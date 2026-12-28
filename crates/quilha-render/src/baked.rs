@@ -140,7 +140,7 @@ impl Atlas {
         (probe % COLUMNS * self.tile, probe / COLUMNS * self.tile)
     }
 
-    fn size(&self) -> wgpu::Extent3d {
+    pub fn size(&self) -> wgpu::Extent3d {
         let rows = self.probes.div_ceil(COLUMNS).max(1);
         extent(COLUMNS * self.tile, rows * self.tile)
     }

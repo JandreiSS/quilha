@@ -1,0 +1,282 @@
+//! Light that rays find while the scene runs.
+//!
+//! `QUILHA_REQUIRE_GPU=1` fails instead of skipping when there is no GPU. One that
+//! does not trace rays always skips.
+
+#![allow(clippy::unwrap_used, reason = "helpers of tests may panic too")]
+
+use glam::{Mat4, Vec3};
+use quilha_render::{
+    Camera, Effects, Gpu, Light, LightKind, LightVolume, Lighting, Material, Object,
+    OffscreenTarget, RenderError, Renderer, RgbaImage, Scene, Shape, Sky, Sun, View,
+};
+
+const SIZE: u32 = 96;
+/// Of the room, inside, in meters. It stands on the origin.
+const ROOM: Vec3 = Vec3::new(4.0, 3.0, 4.0);
+const WALL: f32 = 0.2;
+
+struct Studio {
+    gpu: Gpu,
+    renderer: Renderer,
+    target: OffscreenTarget,
+}
+
+impl Studio {
+    fn new() -> Option<Self> {
+        let required = std::env::var("QUILHA_REQUIRE_GPU").is_ok_and(|value| value == "1");
+        let gpu = match Gpu::headless() {
+            Err(RenderError::NoAdapter { .. }) if !required => {
+                eprintln!("SKIPPED: no GPU available");
+                return None;
+            }
+            opened => opened.unwrap(),
+        };
+        if let Some(reason) = gpu.no_ray_tracing() {
+            eprintln!("SKIPPED: {reason}");
+            return None;
+        }
+        let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+        renderer.set_lighting(Lighting::Traced);
+        Some(Self {
+            target: OffscreenTarget::new(&gpu, SIZE, SIZE).unwrap(),
+            gpu,
+            renderer,
+        })
+    }
+
+    fn still(&mut self, scene: &Scene) -> RgbaImage {
+        let view = View::Scene(scene);
+        let picture = self.target.capture(&self.gpu, &mut self.renderer, view);
+        picture.unwrap()
+    }
+
+    fn frame(&mut self, scene: &Scene) -> RgbaImage {
+        let view = View::Scene(scene);
+        let picture = self.target.frame(&self.gpu, &mut self.renderer, view);
+        picture.unwrap()
+    }
+
+    /// The last of some frames.
+    fn wait(&mut self, frames: u32, scene: &Scene) -> RgbaImage {
+        for _ in 1..frames {
+            self.frame(scene);
+        }
+        self.frame(scene)
+    }
+}
+
+/// Average of all channels.
+fn brightness(image: &RgbaImage) -> f32 {
+    let sum: u32 = image
+        .pixels()
+        .flat_map(|pixel| &pixel.0[..3])
+        .map(|&value| u32::from(value))
+        .sum();
+    sum as f32 / (image.width() * image.height() * 3) as f32
+}
+
+fn slab(min: Vec3, max: Vec3) -> Object {
+    Object {
+        shape: Shape::Cube,
+        transform: Mat4::from_translation((min + max) * 0.5) * Mat4::from_scale(max - min),
+        material: Material {
+            color: Vec3::splat(0.7),
+            roughness: 1.0,
+            ..Default::default()
+        },
+        key: 0,
+    }
+}
+
+/// A room in bright daylight whose only opening is a door on the right, out of
+/// view. `open` is how much of it.
+fn room(open: f32) -> Scene {
+    let half = Vec3::new(ROOM.x * 0.5, 0.0, ROOM.z * 0.5);
+    let (left, right, back, front) = (-half.x, half.x, -half.z, half.z);
+    let (top, out) = (ROOM.y, WALL);
+    let door = 1.0;
+    let slab = |a: [f32; 3], b: [f32; 3]| slab(a.into(), b.into());
+    let objects = vec![
+        slab(
+            [left - out, -out, back - out],
+            [right + out, 0.0, front + out],
+        ),
+        slab(
+            [left - out, top, back - out],
+            [right + out, top + out, front + out],
+        ),
+        slab([left - out, 0.0, back - out], [left, top, front + out]),
+        slab([left, 0.0, back - out], [right + out, top, back]),
+        slab([left, 0.0, front], [right + out, top, front + out]),
+        // Around the door.
+        slab([right, 0.0, back], [right + out, top, -door]),
+        slab([right, 0.0, door], [right + out, top, front]),
+        slab([right, 2.0, -door], [right + out, top, door]),
+        // It slides up, outside.
+        slab(
+            [right + out, 2.1 * open, -door - out],
+            [right + 2.0 * out, 2.1 * (1.0 + open), door + out],
+        ),
+    ];
+    Scene {
+        camera: Camera {
+            position: Vec3::new(0.0, 1.5, 1.8),
+            ..Default::default()
+        },
+        sun: Sun {
+            direction: Vec3::new(-1.0, -0.6, 0.0),
+            color: Vec3::splat(6.0),
+            ..Default::default()
+        },
+        sky: Sky {
+            zenith: Vec3::splat(2.0),
+            horizon: Vec3::splat(2.0),
+            ground: Vec3::splat(1.0),
+        },
+        objects,
+        effects: Effects::NONE,
+        volume: Some(LightVolume {
+            transform: Mat4::from_translation(Vec3::Y * ROOM.y * 0.5) * Mat4::from_scale(ROOM),
+            spacing: 0.5,
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_closed_room_is_black() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let closed = studio.still(&room(0.0));
+    let most = closed.pixels().flat_map(|pixel| &pixel.0[..3]).max();
+    assert!(most <= Some(&2), "light leaks: {most:?}");
+    // The same without a single still picture.
+    let most = studio.wait(20, &room(0.0));
+    let most = most.pixels().flat_map(|pixel| &pixel.0[..3]).max().copied();
+    assert!(most <= Some(2), "light leaks: {most:?}");
+}
+
+/// With less light coming from outside.
+fn dimmed(scene: &Scene, part: f32) -> Scene {
+    let mut scene = scene.clone();
+    scene.sun.color *= part;
+    let Sky {
+        zenith,
+        horizon,
+        ground,
+    } = &mut scene.sky;
+    for color in [zenith, horizon, ground] {
+        *color *= part;
+    }
+    scene
+}
+
+#[test]
+fn light_follows_a_door() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let (open, closed) = (room(1.0), room(0.0));
+    // The tone curve is not even, so parts of the light are measured by what they
+    // look like.
+    let [dark, tenth, most, lit] =
+        [0.0, 0.1, 0.9, 1.0].map(|part| brightness(&studio.still(&dimmed(&open, part))));
+    assert!(lit > dark + 20.0, "{dark} {lit}");
+    studio.wait(120, &closed);
+    // Half a second.
+    let soon = brightness(&studio.wait(30, &open));
+    assert!(soon > most && soon < lit + 1.0, "{most} {soon} {lit}");
+    let later = brightness(&studio.wait(90, &open));
+    assert!((later - lit).abs() < 1.0, "{later} {lit}");
+    let soon = brightness(&studio.wait(30, &closed));
+    assert!(soon < tenth, "{tenth} {soon}");
+    let later = brightness(&studio.wait(90, &closed));
+    assert!((later - dark).abs() < 1.0, "{later} {dark}");
+}
+
+#[test]
+fn a_lamp_out_of_view_lights_what_is_in_view() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mut scene = room(0.0);
+    let dark = brightness(&studio.still(&scene));
+    // Behind the camera, shining on the wall behind it.
+    let lamp = Light {
+        position: Vec3::new(0.0, 1.5, 1.9),
+        color: Vec3::new(8.0, 2.0, 1.0),
+        range: 6.0,
+        kind: LightKind::Spot {
+            direction: Vec3::Z,
+            inner_angle: 0.9,
+            outer_angle: 1.1,
+        },
+        shadows: true,
+    };
+    scene.lights = vec![Light {
+        position: Vec3::new(0.0, 1.5, 1.0),
+        ..lamp
+    }];
+    let lit = studio.still(&scene);
+    assert!(brightness(&lit) > dark + 10.0, "{}", brightness(&lit));
+    let [red, _, blue, _] = lit.get_pixel(SIZE / 2, SIZE / 2).0;
+    assert!(red > blue + 10, "{red} {blue}");
+
+    // Many lamps share the rays of a few, and give the same as one.
+    scene.lights = vec![
+        Light {
+            color: scene.lights[0].color / 20.0,
+            ..scene.lights[0]
+        };
+        20
+    ];
+    let shared = brightness(&studio.still(&scene));
+    let difference = (shared - brightness(&lit)).abs();
+    assert!(difference < 1.0, "{difference}");
+}
+
+#[test]
+fn nothing_changes_where_nothing_moves() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let scene = room(1.0);
+    let first = brightness(&studio.frame(&scene));
+    let settled = studio.wait(120, &scene);
+    // A window does not start dark.
+    let last = brightness(&settled);
+    assert!(first > 0.8 * last, "{first} {last}");
+    for frame in 0..24 {
+        let next = studio.frame(&scene);
+        // Pixels of the edges move by their own.
+        let changed = settled
+            .pixels()
+            .zip(next.pixels())
+            .filter(|(a, b)| a.0.iter().zip(b.0).any(|(a, b)| a.abs_diff(b) > 2))
+            .count();
+        assert!(changed < (SIZE * SIZE / 100) as usize, "{frame}: {changed}");
+    }
+}
+
+#[test]
+fn a_still_picture_only_depends_on_the_scene() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let scene = Scene {
+        effects: Effects::default(),
+        ..room(1.0)
+    };
+    let picture = studio.still(&scene);
+    assert!(studio.still(&scene) == picture);
+    studio.wait(5, &room(0.0));
+    assert!(studio.still(&scene) == picture);
+    studio.renderer.discard_frame();
+    assert!(studio.still(&scene) == picture);
+    // A window comes to the same.
+    let window = brightness(&studio.wait(90, &scene));
+    let still = brightness(&picture);
+    assert!((window - still).abs() < 1.0, "{window} {still}");
+}

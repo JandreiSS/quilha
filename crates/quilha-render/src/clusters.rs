@@ -165,7 +165,8 @@ pub(crate) fn everywhere(lights: &[Light]) -> Clusters {
     }
 }
 
-fn is_valid(light: &Light) -> bool {
+/// The others are not drawn: their numbers make no sense.
+pub(crate) fn is_valid(light: &Light) -> bool {
     let kind = match light.kind {
         LightKind::Point => true,
         LightKind::Spot {

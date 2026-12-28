@@ -36,20 +36,6 @@ fn cube_direction(face: u32, place: vec2f) -> vec3f {
     }
 }
 
-// The direction of a pixel in the square of a probe. The border repeats what is
-// across the edge, for the linear filter.
-fn square_direction(position: vec2f, tile: i32) -> vec3f {
-    let inner = tile - 2;
-    var cell = vec2i(position) % tile - 1;
-    if cell.x < 0 || cell.x >= inner {
-        cell = vec2i(clamp(cell.x, 0, inner - 1), inner - 1 - cell.y);
-    }
-    if cell.y < 0 || cell.y >= inner {
-        cell = vec2i(inner - 1 - cell.x, clamp(cell.y, 0, inner - 1));
-    }
-    return unpack_direction((vec2f(cell) + 0.5) / f32(inner) * 2.0 - 1.0);
-}
-
 @fragment
 fn fs_irradiance(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let normal = square_direction(position.xy, IRRADIANCE_TILE);

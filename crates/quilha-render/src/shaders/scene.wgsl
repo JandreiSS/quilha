@@ -1,10 +1,6 @@
-// Meshes, lit by the sun, the lamps and what is around them: the baked light
-// or the sky. `prepass.wgsl` draws them
+// Meshes, lit by the sun, the lamps and what is around them, which is up to
+// `indirect_baked.wgsl` or `indirect_traced.wgsl`. `prepass.wgsl` draws them
 // first: only what it left closest to the camera is lit.
-
-// The tables of `environment.wgsl`.
-@group(0) @binding(4) var sky_table: texture_2d<f32>;
-@group(0) @binding(5) var brdf_table: texture_2d<f32>;
 
 // What `occlusion.wgsl` found, or a single white texel.
 @group(2) @binding(0) var occlusion: texture_2d<f32>;
@@ -63,28 +59,6 @@ fn grid_lines(point: vec2f, spacing: f32, width: f32) -> f32 {
     return max(visible.x, visible.y);
 }
 
-// Reads a table whose first and last texels are the ends of each axis.
-fn read_table(table: texture_2d<f32>, size: vec2f, position: vec2f) -> vec3f {
-    let uv = (position * (size - 1.0) + 0.5) / size;
-    return textureSampleLevel(table, table_sampler, uv, 0.0).rgb;
-}
-
-// Light of the sky around `direction`, wider the rougher the surface.
-fn sky_light(direction: vec3f, roughness: f32) -> vec3f {
-    let height = clamp(direction.y, -1.0, 1.0);
-    let side = sign(height) * sqrt(abs(height));
-    return read_table(sky_table, SKY_TABLE_SIZE, vec2f(side * 0.5 + 0.5, roughness));
-}
-
-// Light of half of the sky, divided by pi.
-fn sky_irradiance(normal: vec3f) -> vec3f {
-    let y = normal.y;
-    let light = globals.irradiance[0].rgb
-        + globals.irradiance[1].rgb * y
-        + globals.irradiance[2].rgb * (1.5 * y * y - 0.5);
-    return max(light, vec3f(0.0));
-}
-
 // Turns `normal`, which points out of the front of the mesh, by the normal
 // texture. Its axes come from how position and UV change across the pixel, so
 // meshes do not need tangents.
@@ -131,27 +105,6 @@ fn seen_roughness(own: f32, normal: vec3f) -> f32 {
     return sqrt(min(sqrt(pow(roughness, 4.0) + turn), 1.0));
 }
 
-struct AroundLight {
-    // On a matte surface, divided by pi.
-    normal: vec3f,
-    // In a reflection.
-    mirrored: vec3f,
-}
-
-// Light that is not from the sun or the lamps. Inside the baked volume, that of
-// the sky never counts: it would shine through walls. `facing` is the normal of
-// the mesh.
-fn light_around(world: vec3f, facing: vec3f, to_camera: vec3f, normal: vec3f, roughness: f32) -> AroundLight {
-    let direction = reflect(-to_camera, normal);
-    let seen = box_light(world, direction, roughness);
-    let volume = volume_light(world, facing, to_camera, normal, direction, seen.a < 1.0);
-    let beyond = mix(sky_light(direction, roughness), volume.mirrored, volume.part);
-    return AroundLight(
-        mix(sky_irradiance(normal), volume.normal, volume.part),
-        seen.rgb + beyond * (1.0 - seen.a),
-    );
-}
-
 // Part of the light from around that reaches a pixel.
 fn open_part(position: vec2f) -> f32 {
     let last = textureDimensions(occlusion) - 1;
@@ -181,15 +134,6 @@ fn reflected_part(open: f32, n_v: f32, roughness: f32) -> f32 {
     return saturate(pow(n_v + open, exp2(-16.0 * roughness - 1.0)) - 1.0 + open);
 }
 
-// What a surface is made of at a pixel.
-struct Paint {
-    color: vec3f,
-    roughness: f32,
-    emissive: vec3f,
-    metallic: f32,
-    normal: vec3f,
-}
-
 // Leaves out the pixels in the holes of the material.
 fn painted(in: Varyings, front: bool) -> Paint {
     let instance = instances[in.instance];
@@ -212,34 +156,6 @@ fn painted(in: Varyings, front: bool) -> Paint {
     return Paint(color, roughness, emissive, metallic, normal);
 }
 
-// What a surface does with light, seen at an angle.
-struct Response {
-    // Reflection seen straight on and at a grazing angle.
-    f0: vec3f,
-    f90: f32,
-    // Gain from light that bounces between microfacets.
-    bounces: vec3f,
-    // Part of an even light that is reflected, and that comes out after going
-    // inside.
-    specular: vec3f,
-    diffuse: vec3f,
-}
-
-fn response(paint: Paint, n_v: f32) -> Response {
-    // Reflection seen straight on and at a grazing angle. Anything darker than
-    // 2% is not a real material but a way to remove the reflection.
-    let f0 = mix(vec3f(0.04), paint.color, paint.metallic);
-    let f90 = clamp(dot(f0, vec3f(16.5)), 0.0, 1.0);
-    let reflected = read_table(brdf_table, BRDF_TABLE_SIZE, vec2f(n_v, paint.roughness)).rg;
-    // Rough surfaces bounce light more than once between their microfacets,
-    // which the BRDF alone would lose. From Fdez-Aguera 2019.
-    let bounces = 1.0 + f0 * (1.0 / (reflected.x + reflected.y) - 1.0);
-    let specular = (f0 * reflected.x + f90 * reflected.y) * bounces;
-    // Only what is not reflected gets inside the surface.
-    let diffuse = paint.color * (1.0 - paint.metallic) * max(1.0 - specular, vec3f(0.0));
-    return Response(f0, f90, bounces, specular, diffuse);
-}
-
 @fragment
 fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     let paint = painted(in, front);
@@ -253,14 +169,8 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
 
     let mesh_normal = normalize(in.normal);
     let own_normal = select(-mesh_normal, mesh_normal, front);
-    let around = light_around(in.world, own_normal, to_camera, normal, roughness);
-    let open = open_part(in.position.xy);
-    // The picture knows by itself what is in the way of its light.
-    let seen = picture_light(in.position.xy);
-    let mirrored = mix(around.mirrored * reflected_part(open, n_v, roughness), seen.rgb, seen.a);
-    var lit = paint.emissive
-        + response.diffuse * around.normal * bounced_part(open, paint.color)
-        + response.specular * mirrored;
+    let indirect = indirect_light(in, own_normal, to_camera, paint, n_v, response);
+    var lit = paint.emissive + indirect.matte + indirect.mirrored;
 
     let point = Surface(
         normal,

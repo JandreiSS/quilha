@@ -26,7 +26,7 @@ use crate::pipelines::{
 };
 use crate::profiler::Profiler;
 use crate::rays::pipelines::RayPipelines;
-use crate::rays::{Rays, World};
+use crate::rays::{Frame, Rays, World};
 use crate::reflections;
 use crate::screen::Screen;
 use crate::shaders::{ShaderSources, ShaderWatch};
@@ -426,7 +426,7 @@ impl Renderer {
     }
 
     /// Sends the scene to where rays look for it. Returns whether it worked.
-    fn prepare_rays(&mut self, gpu: &Gpu) -> bool {
+    fn prepare_rays(&mut self, gpu: &Gpu, scene: &Scene, is_still: bool) -> bool {
         if self.ray_pipelines.is_none() {
             match self.make_ray_pipelines(gpu) {
                 Ok(pipelines) => self.ray_pipelines = Some(pipelines),
@@ -447,9 +447,27 @@ impl Renderer {
             draws: &self.draws,
             influences: &self.influence_buffer,
             joints: &self.instances.joints,
+            lights: &scene.lights,
+            volume: scene.volume,
+        };
+        let bind_scene = |baked: &Baked| {
+            let inputs = fixed_inputs(
+                &self.globals,
+                &self.environment,
+                &self.lights,
+                &self.shadow_maps,
+                baked,
+            );
+            self.instances.bind(&gpu.device, &self.layouts, &inputs)
+        };
+        let frame = Frame {
+            scene: &self.instances.bind_group,
+            bind_scene: &bind_scene,
+            is_still,
+            is_first: self.temporal.is_first(),
         };
         let rays = self.rays.get_or_insert_with(|| Rays::new(gpu));
-        let sent = rays.prepare(gpu, pipelines, world);
+        let sent = rays.prepare(gpu, pipelines, world, &frame);
         sent.inspect_err(|error| self.report_no_rays(error)).is_ok()
     }
 
@@ -457,7 +475,7 @@ impl Renderer {
     /// shows here, from the embedded ones.
     fn make_ray_pipelines(&self, gpu: &Gpu) -> Result<RayPipelines, String> {
         let make = |sources: &ShaderSources| {
-            gpu.checked(|| RayPipelines::new(&gpu.device, sources))
+            gpu.checked(|| RayPipelines::new(&gpu.device, &self.layouts, sources))
                 .map_err(|error| format!("{error}\n{}", sources.line_guide()))
         };
         make(self.pipelines.sources()).or_else(|error| {
@@ -495,7 +513,7 @@ impl Renderer {
                 BakePipelines::new(&gpu.device, &self.layouts, &pipelines);
                 // The rest only if in use, as this GPU may not take it.
                 let rays = self.ray_pipelines.as_ref();
-                let rays = rays.map(|_| RayPipelines::new(&gpu.device, &sources));
+                let rays = rays.map(|_| RayPipelines::new(&gpu.device, &self.layouts, &sources));
                 (pipelines, rays)
             })
             .map_err(|error| format!("{error}\n{}", sources.line_guide()))
@@ -607,7 +625,7 @@ impl Renderer {
                 self.temporal.begin(&gpu.device, &viewpoint, is_still);
                 self.overlay.prepare(gpu, &scene.overlay, size);
                 let globals = self.upload(gpu, scene, &viewpoint);
-                self.is_traced = traces && self.prepare_rays(gpu);
+                self.is_traced = traces && self.prepare_rays(gpu, scene, is_still);
                 Some((globals, viewpoint))
             }
         };
@@ -722,11 +740,15 @@ impl Renderer {
                 } else {
                     Vec::new()
                 };
+                let traced = self.traced();
                 if order.is_first
-                    && let Some((rays, pipelines)) = self.traced()
+                    && let Some((rays, pipelines)) = traced
                 {
                     rays.build(&mut graph, pipelines);
                 }
+                // The rest of the scene, with the light of the rays or the baked one.
+                let lit = traced.and_then(|(rays, _)| rays.scene());
+                let lit = lit.unwrap_or(&self.instances.bind_group);
                 let in_view = |draw: &Draw| draw.in_view;
                 let [depth, normals, motion, hdr] = [
                     ("depth", DEPTH_FORMAT),
@@ -802,14 +824,16 @@ impl Renderer {
                                 resource: found[index].clone(),
                             }),
                         });
-                        pass.set_bind_group(0, &self.instances.bind_group, &[]);
+                        pass.set_bind_group(0, lit, &[]);
                         pass.set_bind_group(2, &found, &[]);
-                        let mesh = |faces| pipelines.mesh(faces);
+                        let mesh = |faces| match traced {
+                            Some((_, pipelines)) => pipelines.meshes.get(faces),
+                            None => pipelines.mesh(faces),
+                        };
                         self.draw_scene(pass, in_view, mesh, &pipelines.sky);
                     },
                 );
                 if scene.fog.is_some_and(|fog| fog.density > 0.0) {
-                    let lit = &self.instances.bind_group;
                     fog::passes(&mut graph, screen, lit, pipelines, size, [depth, hdr]);
                 }
                 let inputs = [hdr, history, depth, motion];
@@ -1457,6 +1481,16 @@ mod tests {
                 ("rays_enable.wgsl", include_str!("shaders/rays_enable.wgsl")),
                 ("rays.wgsl", include_str!("shaders/rays.wgsl")),
                 ("bend.wgsl", include_str!("shaders/bend.wgsl")),
+                ("surface.wgsl", include_str!("shaders/surface.wgsl")),
+                (
+                    "indirect_baked.wgsl",
+                    include_str!("shaders/indirect_baked.wgsl"),
+                ),
+                (
+                    "indirect_traced.wgsl",
+                    include_str!("shaders/indirect_traced.wgsl"),
+                ),
+                ("ray_probes.wgsl", include_str!("shaders/ray_probes.wgsl")),
             ] {
                 folder.write(name, contents);
             }
@@ -1898,6 +1932,51 @@ mod tests {
     }
 
     /// The names must not depend on what the GPU can measure.
+    #[test]
+    fn shaders_that_trace_reload_and_survive_mistakes() {
+        let Some(gpu) = open_gpu().filter(|gpu| gpu.no_ray_tracing().is_none()) else {
+            eprintln!("SKIPPED: no GPU that traces rays");
+            return;
+        };
+        let scene = Scene {
+            objects: vec![Object {
+                shape: Shape::Plane,
+                transform: Mat4::from_scale(Vec3::splat(20.0)),
+                ..Default::default()
+            }],
+            volume: Some(crate::LightVolume {
+                transform: Mat4::from_scale(Vec3::splat(8.0)),
+                spacing: 2.0,
+            }),
+            ..Default::default()
+        };
+        let view = View::Scene(&scene);
+        let right = include_str!("shaders/ray_probes.wgsl");
+        let folder = ShaderFolder::new("rays");
+        folder.write("ray_probes.wgsl", "not a shader");
+        let mut renderer =
+            Renderer::with_shader_folder(&gpu, OffscreenTarget::FORMAT, Some(folder.0.clone()));
+        renderer.set_lighting(Lighting::Traced);
+        // Nobody knew of the mistake until now.
+        let expected = draw(&gpu, &mut renderer, view);
+        assert!(renderer.rays.is_some(), "traced with the embedded shaders");
+
+        let red = "return vec4f(9.0, 0.0, 0.0, 1.0);";
+        folder.write(
+            "ray_probes.wgsl",
+            edited(right, "return vec4f(light.rgb, 1.0);", red),
+        );
+        wait_for_next_look();
+        let changed = draw(&gpu, &mut renderer, view);
+        assert!(changed != expected);
+        folder.write("ray_probes.wgsl", "not a shader");
+        wait_for_next_look();
+        assert!(draw(&gpu, &mut renderer, view) == changed);
+        folder.write("ray_probes.wgsl", right);
+        wait_for_next_look();
+        assert!(draw(&gpu, &mut renderer, view) == expected);
+    }
+
     #[test]
     fn frames_are_measured_with_and_without_timestamps() {
         let Some(gpu) = open_gpu() else { return };

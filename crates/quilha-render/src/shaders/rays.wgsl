@@ -1,4 +1,5 @@
-// Finds what a ray meets in the whole scene, in view or not.
+// Finds what a ray meets in the whole scene, in view or not, and the light of the
+// sun and the lamps there.
 
 struct RayVertex {
     position: array<f32, 3>,
@@ -31,14 +32,25 @@ struct RayMaterial {
 
 const NO_TEXTURE = 0xffffffffu;
 
+// The lamps of the whole scene. Those with shadows have a layer of 0.
+struct RayLamps {
+    // x: how many
+    count: vec4u,
+    all: array<Light>,
+}
+
 @group(2) @binding(0) var world_rays: acceleration_structure;
 @group(2) @binding(1) var<storage, read> ray_vertices: array<RayVertex>;
 @group(2) @binding(2) var<storage, read> ray_indices: array<u32>;
 @group(2) @binding(3) var<storage, read> ray_draws: array<RayDraw>;
 @group(2) @binding(4) var<storage, read> ray_materials: array<RayMaterial>;
+@group(2) @binding(5) var<storage, read> ray_lamps: RayLamps;
 // A texture and its sampler have the same place.
 @group(2) @binding(6) var ray_textures: binding_array<texture_2d<f32>>;
 @group(2) @binding(7) var ray_samplers: binding_array<sampler>;
+
+// Meters. Nothing is farther.
+const FARTHEST = 1e5;
 
 // The closest thing on the way of a ray.
 struct Hit {
@@ -195,4 +207,105 @@ fn is_blocked(origin: vec3f, direction: vec3f, reach: f32) -> bool {
         }
     }
     return rayQueryGetCommittedIntersection(&query).kind != RAY_QUERY_INTERSECTION_NONE;
+}
+
+// What the thing at a place is made of. Grids and bumps are left out: they are
+// smaller than what rays look for.
+fn paint_at(hit: Hit, place: Place) -> Paint {
+    let instance = &instances[hit.draw];
+    let material = &ray_materials[ray_draws[hit.draw].material];
+    let textures = (*material).textures;
+    let color = (*material).base_color.rgb * read_ray_texture(textures.x, place.uv, place.covered).rgb;
+    let surface = read_ray_texture(textures.y, place.uv, place.covered);
+    let emissive = (*material).emissive * read_ray_texture(textures.w, place.uv, place.covered).rgb;
+    return Paint(
+        (*instance).color.rgb * color,
+        max((*instance).color.a * (*material).roughness * surface.g, MIN_ROUGHNESS),
+        (*instance).emissive.rgb + emissive,
+        (*instance).options.y * (*material).metallic * surface.b,
+        place.normal,
+    );
+}
+
+// Lamps that get a ray of their own at each place. With more of them in reach,
+// this many are picked, the brightest more often.
+const MOST_LAMPS = 4u;
+// Shadows start this far from a lamp, or closer in small ranges. Must match
+// `shadows.rs`.
+const NEAREST_CASTER = vec2f(1e-3, 0.01);
+
+// Without shadows.
+fn lamp_at(index: u32, surface: Surface, position: vec3f, closest: f32) -> vec3f {
+    let light = ray_lamps.all[index];
+    let offset = light.position - position;
+    let strength = lamp_strength(light, offset, closest);
+    if strength <= 0.0 {
+        return vec3f(0.0);
+    }
+    let to_light = offset * inverseSqrt(max(dot(offset, offset), 1e-12));
+    return light.color * strength * respond(surface, to_light);
+}
+
+// `dice`, from 0 to 1, picks lamps. For `closest`, see `lamp_strength`.
+fn lamps_at(surface: Surface, position: vec3f, closest: f32, dice: f32) -> vec3f {
+    var count = 0u;
+    var total = 0.0;
+    for (var index = 0u; index < ray_lamps.count.x; index++) {
+        let arriving = lamp_at(index, surface, position, closest);
+        let weight = arriving.r + arriving.g + arriving.b;
+        if weight > 0.0 {
+            count++;
+            total += weight;
+        }
+    }
+    var sum = vec3f(0.0);
+    if count == 0u {
+        return sum;
+    }
+    let start = off_surface(position, surface.own_normal);
+    // Picks are evenly spaced along the sum of all.
+    let step = total / f32(MOST_LAMPS);
+    var passed = 0.0;
+    for (var index = 0u; index < ray_lamps.count.x; index++) {
+        let arriving = lamp_at(index, surface, position, closest);
+        let weight = arriving.r + arriving.g + arriving.b;
+        if weight <= 0.0 {
+            continue;
+        }
+        var share = 1.0;
+        if count > MOST_LAMPS {
+            let picks = ceil((passed + weight) / step - dice) - ceil(passed / step - dice);
+            passed += weight;
+            if picks <= 0.0 {
+                continue;
+            }
+            share = picks * step / weight;
+        }
+        let light = &ray_lamps.all[index];
+        if (*light).shadow_layer >= 0 {
+            let offset = (*light).position - start;
+            let distance = length(offset);
+            let reach = distance - min((*light).range * NEAREST_CASTER.x, NEAREST_CASTER.y);
+            if reach > 0.0 && is_blocked(start, offset / distance, reach) {
+                continue;
+            }
+        }
+        sum += arriving * share;
+    }
+    return sum;
+}
+
+// Light of the sun and the lamps that a surface sends to where it is seen from.
+fn direct_light(surface: Surface, position: vec3f, closest: f32, dice: f32) -> vec3f {
+    var light = lamps_at(surface, position, closest, dice);
+    let to_sun = globals.to_sun.xyz;
+    let sun = globals.sun_color.rgb * respond(surface, to_sun);
+    if any(sun > vec3f(0.0)) {
+        // The scene turns the shadows of the sun off.
+        let has_shadows = globals.sun_color.a > 0.0;
+        if !has_shadows || !is_blocked(off_surface(position, surface.own_normal), to_sun, FARTHEST) {
+            light += sun;
+        }
+    }
+    return light;
 }

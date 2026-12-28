@@ -2,19 +2,24 @@
 //! renderer. It only exists while in use.
 
 pub(crate) mod geometry;
+mod lamps;
 pub(crate) mod materials;
 pub(crate) mod pipelines;
+mod probes;
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::Gpu;
+use crate::baked::{Baked, Grid};
 use crate::graph::Graph;
 use crate::material::Material;
 use crate::mesh::Mesh;
 use crate::renderer::Draw;
 use crate::texture::Texture;
+use crate::{Gpu, Light, LightVolume};
 use geometry::Geometry;
+use lamps::Lamps;
 use pipelines::RayPipelines;
+use probes::Probes;
 
 /// Matches `RayDraw` in `rays.wgsl`.
 #[repr(C)]
@@ -35,6 +40,20 @@ pub(crate) struct World<'a> {
     pub draws: &'a [Draw],
     pub influences: &'a wgpu::Buffer,
     pub joints: &'a wgpu::Buffer,
+    pub lights: &'a [Light],
+    pub volume: Option<LightVolume>,
+}
+
+/// What the renderer is about to draw.
+pub(crate) struct Frame<'a> {
+    /// Group 0 of the scene shaders, with the baked light.
+    pub scene: &'a wgpu::BindGroup,
+    /// Makes the same group with other light.
+    pub bind_scene: &'a dyn Fn(&Baked) -> wgpu::BindGroup,
+    /// See [`Renderer::render_still`](crate::Renderer::render_still).
+    pub is_still: bool,
+    /// Nothing was drawn right before that it continues.
+    pub is_first: bool,
 }
 
 pub(crate) struct Rays {
@@ -42,11 +61,15 @@ pub(crate) struct Rays {
     /// One [`RayDraw`] for each thing.
     draws: wgpu::Buffer,
     materials: Option<wgpu::Buffer>,
+    lamps: Lamps,
+    /// `None` before the first [`Rays::prepare`].
+    probes: Option<Probes>,
     /// How many materials and textures the shaders can see.
     known: [usize; 2],
     /// Group 2 of the shaders that trace rays.
     bind_group: Option<wgpu::BindGroup>,
     excess_reported: bool,
+    volume_reported: bool,
 }
 
 impl Rays {
@@ -55,9 +78,12 @@ impl Rays {
             geometry: Geometry::new(&gpu.device),
             draws: draw_buffer(&gpu.device, 64),
             materials: None,
+            lamps: Lamps::new(&gpu.device, 16),
+            probes: None,
             known: [0; 2],
             bind_group: None,
             excess_reported: false,
+            volume_reported: false,
         }
     }
 
@@ -68,6 +94,7 @@ impl Rays {
         gpu: &Gpu,
         pipelines: &RayPipelines,
         world: World<'_>,
+        frame: &Frame<'_>,
     ) -> Result<(), String> {
         let (places, mut is_new) = self.geometry.prepare(
             gpu,
@@ -94,6 +121,7 @@ impl Rays {
             is_new = true;
         }
         gpu.queue.write_buffer(&self.draws, 0, draws);
+        is_new |= self.lamps.send(gpu, world.lights);
         // They are never removed.
         let known = [world.materials.len(), world.textures.len()];
         if known != self.known {
@@ -115,7 +143,26 @@ impl Rays {
             let bound = self.bind(&gpu.device, pipelines, materials, world.textures);
             self.bind_group = Some(bound);
         }
+        let grid = self.grid(world.volume);
+        let probes = match self.probes.take() {
+            Some(probes) if probes.grid() == grid => probes,
+            _ => Probes::new(gpu, &pipelines.probes, grid, frame),
+        };
+        self.probes.insert(probes).prepare(frame);
         Ok(())
+    }
+
+    fn grid(&mut self, volume: Option<LightVolume>) -> Option<Grid> {
+        match volume?.grid() {
+            Ok(grid) => Some(grid),
+            Err(error) => {
+                if !self.volume_reported {
+                    self.volume_reported = true;
+                    tracing::error!("the light volume is left out: {error}");
+                }
+                None
+            }
+        }
     }
 
     fn bind(
@@ -139,6 +186,7 @@ impl Rays {
                 entry(2, indices),
                 entry(3, self.draws.as_entire_binding()),
                 entry(4, materials.as_entire_binding()),
+                entry(5, self.lamps.buffer.as_entire_binding()),
                 entry(6, wgpu::BindingResource::TextureViewArray(&views)),
                 entry(7, wgpu::BindingResource::SamplerArray(&samplers)),
             ],
@@ -151,7 +199,13 @@ impl Rays {
         self.bind_group.as_ref()
     }
 
-    /// Adds what the rays need before the first is traced.
+    /// Group 0 of the scene shaders, with the light that the rays found.
+    pub fn scene(&self) -> Option<&wgpu::BindGroup> {
+        self.probes.as_ref().map(Probes::scene)
+    }
+
+    /// Adds what the rays need before the first is traced, and then finds the
+    /// light of the probes.
     pub fn build<'f>(&'f self, graph: &mut Graph<'f>, pipelines: &'f RayPipelines) {
         let geometry = &self.geometry;
         if geometry.bends() {
@@ -160,6 +214,9 @@ impl Rays {
             });
         }
         graph.work("structures", |encoder| geometry.build(encoder));
+        if let Some((probes, world)) = self.probes.as_ref().zip(self.bind_group.as_ref()) {
+            probes.rounds(graph, pipelines, world);
+        }
     }
 }
 

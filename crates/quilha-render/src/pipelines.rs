@@ -409,32 +409,20 @@ impl Pipelines {
             DepthUse::CLOSEST,
             &[NORMAL_FORMAT, MOTION_FORMAT][..],
         );
-        let mesh = |label, entry, (layout, depth, formats), mirrored, double_sided: bool| {
-            PipelineSpec {
+        let meshes = |label, entry, (layout, depth, formats)| {
+            let spec = PipelineSpec {
                 label,
                 layout,
                 shader: &scene,
                 entries: ("vs_main", Some(entry)),
                 buffers: &buffers,
-                primitive: wgpu::PrimitiveState {
-                    front_face: if mirrored {
-                        wgpu::FrontFace::Cw
-                    } else {
-                        wgpu::FrontFace::Ccw
-                    },
-                    cull_mode: (!double_sided).then_some(wgpu::Face::Back),
-                    ..Default::default()
-                },
+                primitive: Default::default(),
                 depth: Some(depth),
                 samples: 1,
                 formats,
                 blend: None,
-            }
-            .build(device)
-        };
-        let meshes = |label, entry, output| {
-            [(false, false), (true, false), (false, true), (true, true)]
-                .map(|(mirrored, double_sided)| mesh(label, entry, output, mirrored, double_sided))
+            };
+            spec.build_for_faces(device)
         };
         // Triangles made by the vertex shader alone.
         let generated = PipelineSpec {
@@ -681,6 +669,32 @@ impl BakePipelines {
     }
 }
 
+/// Lit meshes for [`Lighting::Traced`](crate::Lighting::Traced), indexed by
+/// [`Faces`].
+pub(crate) struct TracedMeshes([wgpu::RenderPipeline; 4]);
+
+impl TracedMeshes {
+    pub fn new(device: &wgpu::Device, layouts: &Layouts, sources: &ShaderSources) -> Self {
+        let spec = PipelineSpec {
+            label: "traced meshes",
+            layout: &layouts.scene_pipeline,
+            shader: &sources.traced_scene().compile(device),
+            entries: ("vs_main", Some("fs_main")),
+            buffers: &[Some(VERTEX_LAYOUT)],
+            primitive: Default::default(),
+            depth: Some(DepthUse::EQUAL),
+            samples: 1,
+            formats: &[HDR_FORMAT],
+            blend: None,
+        };
+        Self(spec.build_for_faces(device))
+    }
+
+    pub fn get(&self, faces: Faces) -> &wgpu::RenderPipeline {
+        &self.0[faces.index()]
+    }
+}
+
 #[derive(Clone, Copy)]
 struct PipelineSpec<'a> {
     label: &'a str,
@@ -699,7 +713,49 @@ struct PipelineSpec<'a> {
     blend: Option<wgpu::BlendState>,
 }
 
+/// For a pass that fills a texture of `format`, from the names of the functions of
+/// its shader.
+pub(crate) fn filling_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    entries: (&str, &str),
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    PipelineSpec {
+        label: entries.1,
+        layout,
+        shader,
+        entries: (entries.0, Some(entries.1)),
+        buffers: &[],
+        primitive: Default::default(),
+        depth: None,
+        samples: 1,
+        formats: &[format],
+        blend: None,
+    }
+    .build(device)
+}
+
 impl PipelineSpec<'_> {
+    /// One for each kind of mesh, in the order of [`Faces::index`].
+    fn build_for_faces(&self, device: &wgpu::Device) -> [wgpu::RenderPipeline; 4] {
+        [(false, false), (true, false), (false, true), (true, true)].map(
+            |(mirrored, double_sided)| {
+                let primitive = wgpu::PrimitiveState {
+                    front_face: if mirrored {
+                        wgpu::FrontFace::Cw
+                    } else {
+                        wgpu::FrontFace::Ccw
+                    },
+                    cull_mode: (!double_sided).then_some(wgpu::Face::Back),
+                    ..Default::default()
+                };
+                Self { primitive, ..*self }.build(device)
+            },
+        )
+    }
+
     fn build(&self, device: &wgpu::Device) -> wgpu::RenderPipeline {
         let targets: Vec<_> = self
             .formats

@@ -5,7 +5,8 @@ use glam::{EulerRot, Mat4, Quat, Vec3};
 use super::*;
 use crate::offscreen::extent;
 use crate::{
-    Camera, Material as Paint, Object, OffscreenTarget, Vertex, VertexJoints, baked::create_texture,
+    Camera, LightVolume, Material as Paint, Object, OffscreenTarget, Vertex, VertexJoints,
+    baked::create_texture,
 };
 
 const SIZE: u32 = 256;
@@ -60,6 +61,8 @@ impl Studio {
     fn new() -> Option<Self> {
         let gpu = open_gpu()?;
         let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+        // Or their mistakes would only go to the log.
+        renderer.ray_pipelines = Some(renderer.make_ray_pipelines(&gpu).unwrap());
         renderer.set_lighting(Lighting::Traced);
         let material = renderer.add_material(&gpu, MaterialData::default());
         Some(Self {
@@ -444,4 +447,80 @@ fn rays_find_meshes_in_their_pose() {
         assert_eq!(pass.gpu.is_some(), frame.gpu.is_some(), "{frame:?}");
         assert!(pass.gpu <= frame.gpu, "{frame:?}");
     }
+}
+
+/// A scene with a volume, in the open.
+fn with_volume() -> Scene {
+    Scene {
+        objects: vec![
+            object(Shape::Plane, Mat4::from_scale(Vec3::splat(20.0))),
+            object(Shape::Cube, turned(Vec3::ONE, 0.0)),
+        ],
+        volume: Some(LightVolume {
+            transform: Mat4::from_translation(Vec3::Y) * Mat4::from_scale(Vec3::splat(3.0)),
+            spacing: 0.5,
+        }),
+        ..scene()
+    }
+}
+
+#[test]
+fn a_gpu_without_rays_draws_as_if_nobody_asked() {
+    let Some(_) = open_gpu() else { return };
+    let limited = Gpu::headless_with(wgpu::Features::empty()).unwrap();
+    assert!(limited.no_ray_tracing().is_some());
+    let target = OffscreenTarget::new(&limited, SIZE, SIZE).unwrap();
+    let scene = with_volume();
+    let pictures = [Lighting::Baked, Lighting::Traced].map(|lighting| {
+        let mut renderer = Renderer::new(&limited, OffscreenTarget::FORMAT);
+        renderer.set_lighting(lighting);
+        let view = View::Scene(&scene);
+        let still = target.capture(&limited, &mut renderer, view).unwrap();
+        let frame = target.frame(&limited, &mut renderer, view).unwrap();
+        assert!(renderer.rays.is_none() && renderer.ray_pipelines.is_none());
+        (still, frame)
+    });
+    assert!(pictures[0] == pictures[1]);
+}
+
+#[test]
+fn changing_the_light_back_and_forth_leaves_nothing_behind() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let scene = with_volume();
+    let view = View::Scene(&scene);
+    let Studio { gpu, renderer, .. } = &mut studio;
+    let target = OffscreenTarget::new(gpu, 64, 64).unwrap();
+    let mut first: Option<([RgbaImage; 2], [usize; 5])> = None;
+    for turn in 0..20 {
+        let pictures = [Lighting::Traced, Lighting::Baked].map(|lighting| {
+            renderer.set_lighting(lighting);
+            target.frame(gpu, renderer, view).unwrap();
+            target.capture(gpu, renderer, view).unwrap()
+        });
+        assert!(renderer.rays.is_none());
+        gpu.wait().unwrap();
+        let report = gpu.instance.generate_report().unwrap();
+        let hub = report.hub_report();
+        let counts = [
+            &hub.buffers,
+            &hub.textures,
+            &hub.texture_views,
+            &hub.bind_groups,
+            &hub.render_pipelines,
+        ]
+        .map(|registry| registry.num_allocated);
+        match &first {
+            // What is only made once is there after the first turn.
+            None => first = Some((pictures, counts)),
+            Some((expected, before)) => {
+                assert!(pictures == *expected, "{turn}");
+                let grew = counts.iter().zip(before).any(|(now, before)| now > before);
+                assert!(!grew, "{turn}: {before:?} {counts:?}");
+            }
+        }
+    }
+    let (pictures, _) = first.unwrap();
+    assert!(pictures[0] != pictures[1]);
 }
