@@ -191,9 +191,14 @@ pub enum Problem {
     },
     /// `last` is counted from 0, and `frames` is how many there are.
     #[error(
-        "the sprite reaches frame {last}, but its image has {frames}, counted from 0. Lower the frame, or raise columns or rows"
+        "{kind}.{field} reaches frame {last}, but the image of the Sprite has {frames}, counted from 0. Lower it, or raise Sprite.columns or Sprite.rows"
     )]
-    NoSuchFrame { last: u32, frames: u32 },
+    NoSuchFrame {
+        kind: ComponentKind,
+        field: &'static str,
+        last: u32,
+        frames: u32,
+    },
     #[error(
         "Sprite.image is {path:?}. Use a .png file relative to the scene file and written with /, such as \"images/ball.png\""
     )]

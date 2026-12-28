@@ -319,3 +319,29 @@ fn an_image_of_the_list_of_files_goes_to_the_scene() {
     assert!((x + 5.0).abs() < 0.05 && (y - 2.0).abs() < 0.05, "{x} {y}");
     assert_eq!(z, 0.0);
 }
+
+#[test]
+fn frames_out_of_the_image_are_told_at_the_field_that_asks_for_them() {
+    let scene = r#"(version: 1, entities: [
+        (id: "camera", components: [Transform(), Camera2d()]),
+        (id: "hero", components: [
+            Transform(), Sprite(image: "images/half.png", columns: 2),
+            SpriteAnimation(count: 2)]),
+    ])"#;
+    let folder = project("flat-frames", Some(scene));
+    for (kind, field) in [("SpriteAnimation", "count"), ("Sprite", "frame")] {
+        // Each in an editor of its own, without what the other was told.
+        let Some(mut editor) = open(&folder) else {
+            return;
+        };
+        editor.click("hierarchy/hero").unwrap();
+        let mark = format!("inspector/{kind}/{field}");
+        editor.type_into(&mark, "7").unwrap();
+        editor.settle().unwrap();
+        editor.find(&format!("{mark}/error")).unwrap();
+        for other in ["SpriteAnimation/count", "Sprite/frame"] {
+            let found = editor.find(&format!("inspector/{other}/error"));
+            assert_eq!(found.is_ok(), mark.ends_with(other), "{mark}: {other}");
+        }
+    }
+}

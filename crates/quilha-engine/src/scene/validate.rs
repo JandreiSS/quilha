@@ -587,9 +587,12 @@ fn flat_entity(entity: &EntityRecord, mut issue: impl FnMut(Place, Problem)) {
         issue(place, Problem::TurnedCamera2d);
     }
     let sprite = entity.component(ComponentKind::Sprite);
-    // Not finite, or with a fraction, they are already reported.
+    // Not finite, with a fraction or out of the limits, they are already
+    // reported, and counting frames of them would tell of a false problem.
     let frames = |sprite: &Sprite| {
-        let counted = is_count(sprite.columns) && is_count(sprite.rows);
+        let grid = |side: f32| is_count(side) && (1.0..=256.0).contains(&side);
+        let counted = grid(sprite.columns) && grid(sprite.rows);
+        // At most 65536.
         counted.then(|| sprite.columns as u32 * sprite.rows as u32)
     };
     if let Some(ComponentData::Sprite(sprite)) = sprite {
@@ -603,8 +606,14 @@ fn flat_entity(entity: &EntityRecord, mut issue: impl FnMut(Place, Problem)) {
             && sprite.frame as u32 >= frames
         {
             let last = sprite.frame as u32;
-            let place = Place::Field(ComponentKind::Sprite, "frame");
-            issue(place, Problem::NoSuchFrame { last, frames });
+            let (kind, field) = (ComponentKind::Sprite, "frame");
+            let problem = Problem::NoSuchFrame {
+                kind,
+                field,
+                last,
+                frames,
+            };
+            issue(Place::Field(kind, field), problem);
         }
     }
     for (position, data) in entity.components.iter().enumerate() {
@@ -619,8 +628,14 @@ fn flat_entity(entity: &EntityRecord, mut issue: impl FnMut(Place, Problem)) {
                     }
                     let last = (animation.first as u32 + animation.count as u32).max(1) - 1;
                     if last >= frames {
-                        let place = Place::Field(ComponentKind::SpriteAnimation, "count");
-                        issue(place, Problem::NoSuchFrame { last, frames });
+                        let (kind, field) = (ComponentKind::SpriteAnimation, "count");
+                        let problem = Problem::NoSuchFrame {
+                            kind,
+                            field,
+                            last,
+                            frames,
+                        };
+                        issue(Place::Field(kind, field), problem);
                     }
                 }
                 _ => issue(Place::Component(position), Problem::AnimationWithoutSprite),
@@ -908,9 +923,15 @@ mod tests {
         let frames = 8;
         let sprite = "Sprite(image: \"a.png\", columns: 4, rows: 2, frame: 8)";
         let last = 8;
+        let beyond = |kind, field| Problem::NoSuchFrame {
+            kind,
+            field,
+            last,
+            frames,
+        };
         assert_eq!(
             problems(vec![data(sprite)]),
-            [Problem::NoSuchFrame { last, frames }]
+            [beyond(ComponentKind::Sprite, "frame")]
         );
         let animated = |animation: &str| {
             let sprite = data("Sprite(image: \"a.png\", columns: 4, rows: 2)");
@@ -918,9 +939,22 @@ mod tests {
         };
         assert_eq!(animated("SpriteAnimation(first: 4, count: 4)"), []);
         let found = animated("SpriteAnimation(first: 4, count: 5)");
-        assert_eq!(found, [Problem::NoSuchFrame { last, frames }]);
+        assert_eq!(found, [beyond(ComponentKind::SpriteAnimation, "count")]);
         let alone = problems(vec![data("SpriteAnimation()")]);
         assert_eq!(alone, [Problem::AnimationWithoutSprite]);
+    }
+
+    #[test]
+    fn a_grid_beyond_the_limits_counts_no_frames() {
+        // 2^32 frames would not fit in a `u32`; none would leave every frame out.
+        for grid in [65536.0, 0.0, 257.0] {
+            let sprite = format!("Sprite(image: \"a.png\", columns: {grid}, rows: {grid})");
+            let animation = data("SpriteAnimation(first: 3, count: 2)");
+            let found = problems(vec![data(&sprite), animation]);
+            assert!(!found.is_empty(), "{grid}");
+            let false_alarm = |problem: &Problem| matches!(problem, Problem::NoSuchFrame { .. });
+            assert!(!found.iter().any(false_alarm), "{grid}: {found:?}");
+        }
     }
 
     #[test]

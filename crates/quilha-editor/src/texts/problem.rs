@@ -199,7 +199,7 @@ pub fn field_of(problem: &Problem) -> Option<(ComponentKind, Option<&'static str
         Problem::TurnedOutOf2d { kind, .. } | Problem::FlatScene { kind, .. } => (*kind, None),
         Problem::NotWhole { kind, field, .. } => (*kind, Some(*field)),
         Problem::BadImagePath { .. } | Problem::BadImage(_) => (Kind::Sprite, Some("image")),
-        Problem::NoSuchFrame { .. } => (Kind::Sprite, Some("frame")),
+        Problem::NoSuchFrame { kind, field, .. } => (*kind, Some(*field)),
         Problem::HingeWithoutBody => (Kind::Hinge2d, None),
         Problem::AnimationWithoutSprite => (Kind::SpriteAnimation, None),
         _ => return None,
@@ -486,13 +486,21 @@ pub fn problem(language: Language, problem: &Problem) -> String {
                 "{at} é {value}. Use um número inteiro",
             )
         }
-        Problem::NoSuchFrame { last, frames } => say!(
-            language,
-            "the Sprite reaches frame {last}, but its image has {frames}, counted from 0. Lower \
-             the Frame, or raise the Columns or the Rows",
-            "o Sprite chega ao quadro {last}, mas a imagem tem {frames}, contando de 0. Diminua o \
-             Quadro, ou aumente as Colunas ou as Linhas",
-        ),
+        Problem::NoSuchFrame {
+            kind,
+            field,
+            last,
+            frames,
+        } => {
+            let at = at(*kind, field);
+            say!(
+                language,
+                "{at} reaches frame {last}, but the image of the Sprite has {frames}, counted from \
+                 0. Lower it, or raise the Columns or the Rows",
+                "{at} chega ao quadro {last}, mas a imagem do Sprite tem {frames}, contando de 0. \
+                 Diminua, ou aumente as Colunas ou as Linhas",
+            )
+        }
         Problem::BadImagePath { path } => say!(
             language,
             "the Image of the Sprite is {path:?}. Use a .png file, from the folder of the scene \
@@ -1134,7 +1142,12 @@ mod tests {
                 field: "columns",
                 value: 1.5,
             },
-            Problem::NoSuchFrame { last: 8, frames: 8 },
+            Problem::NoSuchFrame {
+                kind,
+                field: "frame",
+                last: 8,
+                frames: 8,
+            },
             Problem::BadImagePath { path: text() },
             Problem::BadImage("ball.png: not a PNG".to_owned()),
             Problem::FlatScene {
