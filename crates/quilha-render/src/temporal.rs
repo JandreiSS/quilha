@@ -173,11 +173,6 @@ impl Temporal {
         self.poses.clear();
     }
 
-    /// Whether the next picture continues none.
-    pub fn is_first(&self) -> bool {
-        self.last.is_none()
-    }
-
     /// Where the thing with this key was in the last frame. What is new, or has
     /// no key, was where it is now.
     pub fn previous_transform(&mut self, key: u64, current: Mat4) -> Mat4 {

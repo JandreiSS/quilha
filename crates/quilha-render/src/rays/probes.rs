@@ -11,7 +11,7 @@ use crate::offscreen::extent;
 /// These two must match `ray_probes.wgsl`.
 const SETS: u32 = 8;
 const SET_RAYS: u32 = 512;
-/// Rounds of the first frame of a window, for it not to start dark. Light bounces
+/// Rounds of the first frame of a window or of a shot, for it not to start dark. Light bounces
 /// about three times, and the next frames do the rest.
 const FIRST_ROUNDS: u32 = 3 * SETS;
 /// Rounds of a still picture, which must look the same as if it had been in a
@@ -40,6 +40,8 @@ pub(super) struct Probes {
     sets: [Sets; 2],
     /// Rounds done before this frame, and with it.
     rounds: [u32; 2],
+    /// The camera shot of the last picture.
+    shot: Option<u64>,
 }
 
 struct Sets {
@@ -115,11 +117,17 @@ impl Probes {
             found,
             sets,
             rounds: [0; 2],
+            shot: None,
         }
     }
 
     pub fn grid(&self) -> Option<Grid> {
         self.grid
+    }
+
+    #[cfg(test)]
+    pub fn done(&self) -> [u32; 2] {
+        self.rounds
     }
 
     /// Chooses how much to do in the next frame.
@@ -132,10 +140,14 @@ impl Probes {
         }
         // A still picture does not depend on what was drawn before.
         let done = if frame.is_still { 0 } else { self.rounds[1] };
+        // The size of the picture and where the camera is do not matter to them. In
+        // another shot, the scene may be another too.
+        let is_new = done == 0 || self.shot != Some(frame.shot);
+        self.shot = Some(frame.shot);
         let more = match self.grid {
             None => 0,
             Some(_) if frame.is_still => STILL_ROUNDS,
-            Some(_) if frame.is_first || done == 0 => FIRST_ROUNDS,
+            Some(_) if is_new => FIRST_ROUNDS,
             Some(_) => 1,
         };
         // Only the first rounds and the place among the sets matter.

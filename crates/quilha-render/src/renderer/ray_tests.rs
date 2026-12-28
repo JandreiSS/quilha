@@ -465,6 +465,40 @@ fn with_volume() -> Scene {
 }
 
 #[test]
+fn only_what_is_new_to_the_probes_takes_more_rounds() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let Studio { gpu, renderer, .. } = &mut studio;
+    let mut rounds = |scene: &Scene, size: u32, is_still: bool| {
+        let target = OffscreenTarget::new(gpu, size, size).unwrap();
+        let view = View::Scene(scene);
+        if is_still {
+            target.capture(gpu, renderer, view).unwrap();
+        } else {
+            target.frame(gpu, renderer, view).unwrap();
+        }
+        let [before, after] = renderer.rays.as_ref().unwrap().rounds().unwrap();
+        after - before
+    };
+    let mut scene = with_volume();
+    assert!(rounds(&scene, 64, false) > 1, "a new volume");
+    assert_eq!(rounds(&scene, 64, false), 1);
+    assert_eq!(rounds(&scene, 80, false), 1, "another size");
+    scene.camera.projection = crate::Projection::Orthographic {
+        height: 4.0,
+        far: 100.0,
+    };
+    assert_eq!(rounds(&scene, 80, false), 1, "another projection");
+    scene.camera.shot = 1;
+    assert!(rounds(&scene, 80, false) > 1, "another shot");
+    assert_eq!(rounds(&scene, 80, false), 1);
+    // It leaves all of them done.
+    assert!(rounds(&scene, 80, true) > 1);
+    assert_eq!(rounds(&scene, 80, false), 1, "after a still picture");
+}
+
+#[test]
 fn a_gpu_without_rays_draws_as_if_nobody_asked() {
     let Some(_) = open_gpu() else { return };
     let limited = Gpu::headless_with(wgpu::Features::empty()).unwrap();

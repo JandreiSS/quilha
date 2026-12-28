@@ -57,8 +57,8 @@ pub(crate) struct Frame<'a> {
     pub bind_scene: &'a dyn Fn(&Baked) -> wgpu::BindGroup,
     /// See [`Renderer::render_still`](crate::Renderer::render_still).
     pub is_still: bool,
-    /// Nothing was drawn right before that it continues.
-    pub is_first: bool,
+    /// See [`Camera::shot`](crate::Camera::shot).
+    pub shot: u64,
 }
 
 pub(crate) struct Rays {
@@ -220,6 +220,12 @@ impl Rays {
         if let Some(histories) = &mut self.histories {
             histories.advance();
         }
+    }
+
+    /// Rounds of the probes before the current frame, and with it.
+    #[cfg(test)]
+    pub fn rounds(&self) -> Option<[u32; 2]> {
+        self.probes.as_ref().map(Probes::done)
     }
 
     /// What adds the passes that trace rays from the picture.

@@ -532,7 +532,7 @@ impl Renderer {
             size,
             bind_scene: &bind_scene,
             is_still: purpose != Purpose::Frame,
-            is_first: self.temporal.is_first(),
+            shot: scene.camera.shot,
         };
         let rays = self.rays.get_or_insert_with(|| Rays::new(gpu));
         rays.prepare(gpu, pipelines, world, &frame)
