@@ -24,7 +24,12 @@ fn enabled(variable: &str) -> bool {
 
 /// Returns `None`, with a message, when this computer has no usable GPU.
 fn draw(app: &mut dyn App, frames: u32) -> Option<RgbaImage> {
-    match capture(app, CaptureOptions { size: SIZE, frames }) {
+    let options = CaptureOptions {
+        size: SIZE,
+        frames,
+        ..Default::default()
+    };
+    match capture(app, options) {
         Ok(image) => Some(image),
         Err(EngineError::Render(RenderError::NoAdapter { .. }))
             if !enabled("QUILHA_REQUIRE_GPU") =>

@@ -39,7 +39,12 @@ fn the_tour_shows_the_workshop_with_its_baked_light() {
     let text = std::fs::read_to_string(&file).expect("the tour can be read");
     let script = InputScript::from_ron(&text, &file).expect("the tour is valid");
     let mut game = demo_workshop::open(&document).expect("the game starts");
-    let image = match capture_after(&mut game, script.inputs().take(STEP), SIZE) {
+    let image = match capture_after(
+        &mut game,
+        script.inputs().take(STEP),
+        SIZE,
+        Default::default(),
+    ) {
         Ok(image) => image,
         Err(EngineError::Render(RenderError::NoAdapter { .. }))
             if !enabled("QUILHA_REQUIRE_GPU") =>

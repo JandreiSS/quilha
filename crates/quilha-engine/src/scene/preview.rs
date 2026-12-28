@@ -483,7 +483,10 @@ mod tests {
         let size = (320, 180);
         let expected = capture(
             &mut SceneApp::from_document("Test", &document),
-            CaptureOptions { size, frames: 1 },
+            CaptureOptions {
+                size,
+                ..Default::default()
+            },
         )
         .unwrap();
 

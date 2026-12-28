@@ -249,6 +249,14 @@ pub fn extract(world: &mut World, models: &Models, alpha: f32) -> render::Scene 
             density: fog.density,
             anisotropy: fog.anisotropy,
         });
+    // The first one, as `bake_settings` takes it.
+    scene.volume = placed.iter().find_map(|&(entity, matrix)| {
+        let volume = world.get::<LightVolume>(entity)?;
+        Some(render::LightVolume {
+            transform: matrix,
+            spacing: volume.spacing,
+        })
+    });
     if let Some(sun) = placed
         .iter()
         .find_map(|&(entity, _)| world.get::<Sun>(entity))
@@ -784,6 +792,11 @@ pub(super) mod tests {
         );
         let settings = bake_settings(&mut world);
         let volume = settings.volume.unwrap();
+        // The picture has the same one, for the traced light.
+        assert_eq!(
+            extract(&mut world, &Models::new(), 1.0).volume,
+            Some(volume)
+        );
         assert_eq!(volume.spacing, 0.5);
         let center = Vec3::new(10.0, 1.0, 0.0);
         assert_eq!(volume.transform.transform_point3(Vec3::ZERO), center);

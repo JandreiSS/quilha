@@ -25,7 +25,7 @@ pub use app::{App, CursorMode, WindowMode};
 pub use audio::{Audio, Play, Sound, SoundData, Voice};
 pub use bake::bake;
 pub use camera::FlyCamera;
-pub use capture::{CaptureOptions, capture, capture_after, simulate};
+pub use capture::{CaptureLight, CaptureOptions, capture, capture_after, simulate};
 pub use character::{Eye, WalkerState};
 pub use error::EngineError;
 pub use game::{

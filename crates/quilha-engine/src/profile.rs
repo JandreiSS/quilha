@@ -3,9 +3,10 @@
 use std::time::{Duration, Instant};
 
 use quilha_core::FIXED_DT;
-use quilha_render::{FrameTimings, Gpu, OffscreenTarget, Renderer};
-use serde::Serialize;
+use quilha_render::{FrameTimings, Gpu, Lighting, OffscreenTarget, Renderer};
+use serde::{Serialize, Serializer};
 
+use crate::app::follow_lighting;
 use crate::{App, EngineError, Input};
 
 /// How to measure an app.
@@ -18,6 +19,8 @@ pub struct ProfileOptions {
     /// Frames drawn before them and thrown away, so that the GPU reaches its
     /// clock and one-time work is done.
     pub warmup: u32,
+    /// What lights the scene at first. The app may change it.
+    pub lighting: Lighting,
 }
 
 impl Default for ProfileOptions {
@@ -26,6 +29,7 @@ impl Default for ProfileOptions {
             size: (2560, 1440),
             frames: 120,
             warmup: 30,
+            lighting: Lighting::Baked,
         }
     }
 }
@@ -39,6 +43,12 @@ pub struct Profile {
     /// Frames measured.
     pub frames: u32,
     pub warmup: u32,
+    /// The lighting asked for, as of the last frame.
+    #[serde(serialize_with = "by_name")]
+    pub asked_lighting: Lighting,
+    /// The one that drew: a GPU without rays draws `traced` as `baked`.
+    #[serde(serialize_with = "by_name")]
+    pub lighting: Lighting,
     /// The whole frame. Its CPU time goes up to submitting the work, without
     /// waiting for the GPU; its GPU time, from the start of the first pass to
     /// the end of the last.
@@ -47,6 +57,10 @@ pub struct Profile {
     pub update: Spread,
     /// In the order they first run.
     pub passes: Vec<PassProfile>,
+}
+
+fn by_name<S: Serializer>(lighting: &Lighting, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(lighting.name())
 }
 
 /// The GPU that drew the frames.
@@ -105,6 +119,7 @@ pub fn profile_with(
     let (width, height) = options.size;
     let target = OffscreenTarget::new(&gpu, width, height)?;
     let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+    renderer.set_lighting(options.lighting);
     app.load(&gpu, &mut renderer)?;
 
     let mut inputs = inputs.into_iter();
@@ -113,6 +128,7 @@ pub fn profile_with(
         let start = Instant::now();
         app.update(&input, FIXED_DT);
         let update = start.elapsed();
+        follow_lighting(app, &mut renderer);
         let frame = target.profile(&gpu, &mut renderer, app.view())?;
         Ok::<_, EngineError>((update, frame))
     };
@@ -127,6 +143,11 @@ pub fn profile_with(
 
     let (total, passes) = summarize(&measured);
     let info = gpu.info();
+    let asked = renderer.lighting();
+    let used = match gpu.no_ray_tracing() {
+        None => asked,
+        Some(_) => Lighting::Baked,
+    };
     Ok(Profile {
         device: Device {
             name: info.name,
@@ -136,6 +157,8 @@ pub fn profile_with(
         size: [width, height],
         frames: options.frames,
         warmup: options.warmup,
+        asked_lighting: asked,
+        lighting: used,
         total,
         update: spread(updates),
         passes,
@@ -225,6 +248,7 @@ mod tests {
             size: (64, 32),
             frames: 3,
             warmup: 2,
+            ..Default::default()
         };
         let mut app = Triangle::default();
         let profile = match profile(&mut app, options) {
@@ -241,6 +265,36 @@ mod tests {
         assert_eq!((profile.size, profile.frames), ([64, 32], 3));
         let passes: Vec<_> = profile.passes.iter().map(|pass| pass.frames).collect();
         assert_eq!(passes, [3], "{profile:?}");
+        let both = (profile.asked_lighting, profile.lighting);
+        assert_eq!(both, (Lighting::Baked, Lighting::Baked));
+    }
+
+    #[test]
+    fn the_profile_says_what_was_asked_and_what_drew() {
+        let options = ProfileOptions {
+            size: (64, 32),
+            frames: 1,
+            warmup: 0,
+            lighting: Lighting::Traced,
+        };
+        let profile = match profile(&mut Triangle::default(), options) {
+            Ok(profile) => profile,
+            Err(EngineError::Render(RenderError::NoAdapter { .. }))
+                if std::env::var("QUILHA_REQUIRE_GPU").is_err() =>
+            {
+                eprintln!("SKIPPED: no GPU available");
+                return;
+            }
+            Err(error) => panic!("{error}"),
+        };
+        let traces = Gpu::headless().unwrap().no_ray_tracing().is_none();
+        let used = if traces {
+            Lighting::Traced
+        } else {
+            Lighting::Baked
+        };
+        assert_eq!(profile.asked_lighting, Lighting::Traced);
+        assert_eq!(profile.lighting, used);
     }
 
     /// Keeps the steps of the inputs that press something.
@@ -275,6 +329,7 @@ mod tests {
             size: (64, 32),
             frames: 3,
             warmup: 1,
+            ..Default::default()
         };
         let jump = Input::default().with_pressed(Action::Jump);
         let mut app = Presses::default();
