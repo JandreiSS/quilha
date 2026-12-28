@@ -17,12 +17,15 @@ const APART: f64 = 1.0;
 /// Seconds of the clock that [`Harness::settle`] waits.
 const LONGEST: u64 = 120;
 
-/// An editor with invented input and time, which goes on 1/60 s per frame.
+/// An editor with invented input and time, which goes on 1/60 s per frame
+/// unless it is given another [`Harness::pace`].
 pub struct Harness {
     gpu: Gpu,
     bench: Workbench,
     size: (u32, u32),
     time: f64,
+    /// Seconds between two frames.
+    step: f64,
     look: bool,
     modifiers: Modifiers,
 }
@@ -49,6 +52,7 @@ impl Harness {
             bench,
             size,
             time: 0.0,
+            step: STEP,
             look: false,
             modifiers: Modifiers::NONE,
         };
@@ -86,12 +90,12 @@ impl Harness {
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, height))),
             time: Some(self.time),
-            predicted_dt: STEP as f32,
+            predicted_dt: self.step as f32,
             events,
             focused: true,
             ..RawInput::default()
         };
-        self.time += STEP;
+        self.time += self.step;
         self.look = self.bench.update(&self.gpu, input)?.look;
         Ok(())
     }
@@ -295,6 +299,11 @@ impl Harness {
             Event::PointerMoved(pos2(-10.0, -10.0)),
             Event::PointerGone,
         ])
+    }
+
+    /// How many frames there are in a second from now on.
+    pub fn pace(&mut self, frames: f64) {
+        self.step = frames.recip();
     }
 
     /// Changes the size of the window.

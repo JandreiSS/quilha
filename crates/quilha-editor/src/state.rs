@@ -11,12 +11,12 @@ use std::time::SystemTime;
 use quilha_engine::glam::{Mat4, Vec2, Vec3};
 use quilha_engine::render::{self, Camera, Gpu, OffscreenTarget, RenderError, Renderer};
 use quilha_engine::scene::{
-    Command, ComponentData, ComponentKind, DiskState, Document, FieldValue, LightStatus, Model,
-    Preview, Problem, SceneErrors, Shape, Transform, light_path,
+    Command, ComponentData, ComponentKind, DiskState, Document, EntityRecord, FieldValue,
+    LightStatus, Model, Preview, Problem, SceneErrors, Shape, Transform, light_path,
 };
 use quilha_engine::{EngineError, Input, Project};
 
-use crate::gizmo::{Gizmo, Snap, Tool, Turns};
+use crate::gizmo::{Axes, Frame, Gizmo, Snap, Subject, Turns};
 use crate::pt;
 use crate::view::View;
 
@@ -28,6 +28,9 @@ const MAX_BYTES: u64 = (16 << 20) + 1;
 const FLOOR_REACH: f32 = 60.0;
 /// Where a new thing goes when the floor is not in sight.
 const IN_FRONT: f32 = 4.0;
+/// Meters that the place of a new thing is rounded to without a [`Snap`], or its
+/// numbers would be of the mouse and not of a person.
+const NEAT: f64 = 0.01;
 
 /// Something a person does.
 #[derive(Clone, Debug, PartialEq)]
@@ -198,7 +201,8 @@ pub enum Colliders {
 /// How the interface works. It is not part of the scene.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Options {
-    pub tool: Tool,
+    /// Of the handles that move and turn.
+    pub axes: Axes,
     pub snapping: bool,
     pub snap: Snap,
     pub colliders: Colliders,
@@ -209,8 +213,8 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            tool: Tool::Move,
-            snapping: true,
+            axes: Axes::Object,
+            snapping: false,
             snap: Snap::default(),
             colliders: Colliders::Selection,
             grid: false,
@@ -1324,7 +1328,11 @@ impl Editor {
         } else {
             ray.origin + ray.direction * IN_FRONT
         };
-        snap.map_or(point, |snap| snap.place(point))
+        let neat = Snap {
+            meters: NEAT,
+            ..Snap::default()
+        };
+        snap.unwrap_or(neat).place(point)
     }
 
     /// The steps in use now. `inverted` while Ctrl is held.
@@ -1335,21 +1343,73 @@ impl Editor {
     /// The handles of the selection. What they give goes in an [`Edit::Draft`]
     /// of its `Transform`, which it gets if it has none.
     pub fn gizmo(&self, viewport: Vec2) -> Option<Gizmo> {
+        Gizmo::new(self.subject()?, &self.view, viewport)
+    }
+
+    /// The same as the handles do, for the keyboard.
+    pub fn frame_of_selection(&self) -> Option<Frame> {
+        Frame::new(self.subject()?)
+    }
+
+    fn subject(&self) -> Option<Subject> {
         let record = self.document.entity(self.selection.as_deref()?)?;
         let transform = match self.component(&record.id, ComponentKind::Transform) {
             Some(ComponentData::Transform(transform)) => transform.clone(),
             _ => Transform::default(),
         };
-        let parent = record.parent.as_deref();
+        Some(Subject {
+            transform,
+            parent: self.above(&record.id),
+            turns: Turns::of(record),
+            bounds: self.sized_bounds(record),
+            axes: self.options.axes,
+        })
+    }
+
+    /// From the parent of an entity to the world, as shown.
+    pub(crate) fn above(&self, entity: &str) -> Mat4 {
+        let record = self.document.entity(entity);
+        let parent = record.and_then(|record| record.parent.as_deref());
         let parent = parent.and_then(|parent| self.preview.matrix(parent));
-        Gizmo::new(
-            self.options.tool,
-            &transform,
-            parent.unwrap_or(Mat4::IDENTITY),
-            Turns::of(record),
-            &self.view,
-            viewport,
-        )
+        parent.unwrap_or(Mat4::IDENTITY)
+    }
+
+    /// The corners that `scale` moves, before the `Transform` of the entity: of
+    /// what is seen, of a box of light or of a solid box, or of all that is below
+    /// it. A lamp, a camera or a character has no size to change.
+    fn sized_bounds(&self, record: &EntityRecord) -> Option<(Vec3, Vec3)> {
+        let has = |kind| record.component(kind).is_some();
+        if let Some(bounds) = self.preview.bounds(&record.id) {
+            return Some(bounds);
+        }
+        if has(ComponentKind::LightVolume) || has(ComponentKind::ReflectionProbe) {
+            return Some((Vec3::splat(-0.5), Vec3::splat(0.5)));
+        }
+        let unsized_kinds = [
+            ComponentKind::PointLight,
+            ComponentKind::SpotLight,
+            ComponentKind::Camera,
+            ComponentKind::Walker,
+        ];
+        if unsized_kinds.into_iter().any(has) {
+            return None;
+        }
+        if let Some(ComponentData::BoxCollider(solid)) =
+            record.component(ComponentKind::BoxCollider)
+        {
+            let half = Vec3::from_array(solid.size) * 0.5;
+            let center = Vec3::from_array(solid.offset);
+            return Some((center - half, center + half));
+        }
+        let inverse = self.preview.matrix(&record.id)?.inverse();
+        let below = self.below(&record.id);
+        let boxes = below.iter().filter_map(|id| {
+            let bounds = self.preview.bounds(id)?;
+            Some(corners_around(inverse * self.preview.matrix(id)?, bounds))
+        });
+        boxes
+            .reduce(join)
+            .filter(|(low, high)| low.is_finite() && high.is_finite())
     }
 
     /// The colliders that [`Options::colliders`] asks for. They take long to work
@@ -1506,23 +1566,28 @@ fn first_view(document: &Document, preview: &mut Preview) -> View {
 /// The box around entities, in the world. What cannot be seen, or was not loaded
 /// yet, only counts if there is nothing else.
 fn around(preview: &Preview, ids: &[String]) -> Option<(Vec3, Vec3)> {
-    let join = |(low, high): (Vec3, Vec3), (l, h): (Vec3, Vec3)| (low.min(l), high.max(h));
-    let seen = ids.iter().filter_map(|id| {
-        let (low, high) = preview.bounds(id)?;
-        let matrix = preview.matrix(id)?;
-        (0..8)
-            .map(|corner| {
-                let pick = |axis: usize| [low, high][corner >> axis & 1][axis];
-                let point = matrix.transform_point3(Vec3::new(pick(0), pick(1), pick(2)));
-                (point, point)
-            })
-            .reduce(join)
-    });
+    let seen = ids
+        .iter()
+        .filter_map(|id| Some(corners_around(preview.matrix(id)?, preview.bounds(id)?)));
     let places = ids.iter().filter_map(|id| {
         let place = preview.matrix(id)?.w_axis.truncate();
         Some((place - 0.5, place + 0.5))
     });
     seen.reduce(join).or_else(|| places.reduce(join))
+}
+
+fn join((low, high): (Vec3, Vec3), (l, h): (Vec3, Vec3)) -> (Vec3, Vec3) {
+    (low.min(l), high.max(h))
+}
+
+/// The box around another one, after `matrix`.
+fn corners_around(matrix: Mat4, (low, high): (Vec3, Vec3)) -> (Vec3, Vec3) {
+    let nothing = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    (0..8).fold(nothing, |around, corner| {
+        let pick = |axis: usize| [low, high][corner >> axis & 1][axis];
+        let point = matrix.transform_point3(Vec3::new(pick(0), pick(1), pick(2)));
+        join(around, (point, point))
+    })
 }
 
 #[cfg(test)]
@@ -1532,7 +1597,7 @@ mod tests {
     use quilha_engine::scene::Material;
 
     use super::*;
-    use crate::gizmo::Handle;
+    use crate::gizmo::{Handle, Manner};
 
     const VIEW: Vec2 = Vec2::new(1280.0, 720.0);
 
@@ -2250,13 +2315,16 @@ mod tests {
         let middle = place(&editor, None, None);
         assert!(middle.abs_diff_eq(Vec3::new(1.1, 0.0, 1.1), 1e-4));
         assert_eq!(place(&editor, Some(VIEW * 0.5), None), middle);
-        let snapped = place(&editor, None, editor.snap(false));
+        // By itself, in centimeters.
+        assert_eq!(middle, Vec3::new(1.1, 0.0, 1.1));
+        assert_eq!(editor.snap(false), None);
+        editor.options.snap.meters = 0.25;
+        let snapped = place(&editor, None, editor.snap(true));
         assert_eq!(snapped, Vec3::new(1.0, 0.0, 1.0));
-        assert_eq!(editor.snap(true), None);
         // Up there is no floor.
         editor.view.camera.pitch = 0.5;
         let front = place(&editor, None, None) - editor.view.camera.position;
-        assert!(front.abs_diff_eq(editor.view.camera.forward() * 4.0, 1e-4));
+        assert!(front.abs_diff_eq(editor.view.camera.forward() * 4.0, 0.006));
     }
 
     #[test]
@@ -2281,9 +2349,10 @@ mod tests {
             editor.view.ray(at, VIEW)
         };
         // Z of the parent is X of the world.
-        let mut drag = gizmo.grab(Handle::Axis(2), ray(Vec3::X)).unwrap();
-        let still = drag.update(ray(Vec3::X), editor.snap(false)).unwrap();
-        let moved = drag.update(ray(Vec3::X * 2.0), editor.snap(false)).unwrap();
+        let mut drag = gizmo.grab(Handle::Move(2), ray(Vec3::X)).unwrap();
+        let mut pulled = |point| drag.update(ray(point), Manner::default());
+        let still = pulled(Vec3::X).unwrap().transform;
+        let moved = pulled(Vec3::X * 2.0).unwrap().transform;
         assert_eq!(moved.position, [0.0, 0.0, 0.5]);
 
         editor.perform(draft("cup", ComponentData::Transform(still)));
@@ -2292,7 +2361,9 @@ mod tests {
         editor.perform(draft("cup", ComponentData::Transform(moved)));
         assert!((shown_x(&editor, "cup") - 2.0).abs() < 1e-5);
         // The handles go along with what is shown.
-        assert!(editor.gizmo(VIEW).unwrap().handles()[3].1[0][0].x > 1.9);
+        let center = editor.view.project(Vec3::X * 2.0, VIEW).unwrap();
+        let shown = editor.gizmo(VIEW).unwrap().center().unwrap();
+        assert!(shown.distance(center) < 0.01, "{shown} {center}");
         editor.perform(Edit::Commit);
         let record = editor.document.entity("cup").unwrap();
         assert!(record.component(ComponentKind::Transform).is_some());

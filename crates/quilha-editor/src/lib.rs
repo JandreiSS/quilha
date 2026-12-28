@@ -18,7 +18,9 @@ mod ui;
 mod view;
 mod window;
 
-pub use gizmo::{Drag, Gizmo, Handle, Snap, Tool, Turns};
+pub use gizmo::{
+    Axes, Drag, Form, Frame, Gizmo, Handle, Manner, Part, Pulled, Ring, Snap, Subject, Turns,
+};
 pub use headless::Harness;
 pub use jobs::Jobs;
 pub use paint::{EditorError, Update, Workbench};

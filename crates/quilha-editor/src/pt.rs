@@ -17,7 +17,7 @@ use quilha_engine::scene::{
 };
 use quilha_engine::{AssetKind, EngineError, ProjectError};
 
-use crate::gizmo::{Snap, Tool};
+use crate::gizmo::{Axes, Handle};
 use crate::state::{Colliders, Question, Template};
 use crate::ui::Act;
 
@@ -137,7 +137,6 @@ pub mod text {
     pub const PLAYING_MORE: &str = "A cena fica parada aqui até o teste terminar";
     pub const FLY_HINT: &str = "Botão direito + W A S D para voar";
     pub const FLYING_HINT: &str = "W A S D voa, Q desce, E sobe, Shift acelera";
-    pub const DRAG_HINT: &str = "Ctrl inverte o encaixe, Esc cancela";
     pub const LOADING: &str = "Carregando modelos...";
     pub const LIGHT_OLD: &str = "Luz desatualizada";
     pub const LIGHT_MISSING: &str = "Luz não calculada";
@@ -163,10 +162,43 @@ pub mod text {
     pub const SEARCH_OR_TYPE: &str = "Busque pelo nome, ou digite o caminho";
     pub const OR: &str = " ou ";
     pub const GRID_HELP: &str = "Mostra o chão em quadrados de 1 metro";
+
+    // Handles and keyboard, with the English next to each.
+    // "Move"
+    pub const MOVE: &str = "Mover";
+    // "Move X", "Move Y", "Move Z"
+    pub const MOVES: [&str; 3] = ["Mover X", "Mover Y", "Mover Z"];
+    // "Move Y and Z", "Move X and Z", "Move X and Y"
+    pub const PLANES: [&str; 3] = ["Mover Y e Z", "Mover X e Z", "Mover X e Y"];
+    // "Width", "Height", "Depth"
+    pub const SIZES: [&str; 3] = ["Largura", "Altura", "Profundidade"];
+    // "Turn X", "Turn Y", "Turn Z"
+    pub const TURNS: [&str; 3] = ["Girar X", "Girar Y", "Girar Z"];
+    // "Whole size"
+    pub const WHOLE: &str = "Tamanho todo";
+    // "Axes: object"
+    pub const OBJECT_AXES: &str = "Eixos: objeto";
+    // "Axes: world"
+    pub const WORLD_AXES: &str = "Eixos: mundo";
+    // "Use the axes of the object or of the world to move and turn"
+    pub const AXES_HELP: &str = "Usar os eixos do objeto ou do mundo para mover e girar";
+    // "Moves, sizes and turns in these steps. Ctrl turns it on or off during a drag"
+    pub const SNAP_HELP: &str = "Move, redimensiona e gira nestes passos. Ctrl liga ou desliga \
+        durante o arrasto";
+    // "Click to type the exact value"
+    pub const EXACT_VALUE_HELP: &str = "Clique para digitar o valor exato";
+    // "Type the exact value, Ctrl inverts the snap, Esc cancels"
+    pub const PULL_HINT: &str = "Digite o valor exato, Ctrl inverte o encaixe, Esc cancela";
+    // "Type the exact value, Shift keeps the proportions, Alt sizes from the center, Ctrl
+    // inverts the snap, Esc cancels"
+    pub const SIZE_HINT: &str = "Digite o valor exato, Shift mantém a proporção, Alt usa o \
+        centro, Ctrl inverte o encaixe, Esc cancela";
+    // "Shift: larger step, Ctrl: smaller step, Esc cancels"
+    pub const NUDGE_HINT: &str = "Shift: passo maior, Ctrl: passo menor, Esc cancela";
 }
 
 /// What the mouse and the keys do over the picture.
-pub(crate) const VIEW_KEYS: [(&str, &str); 7] = [
+pub(crate) const VIEW_KEYS: [(&str, &str); 16] = [
     ("Clique", "Selecionar"),
     ("Botão direito + mouse", "Olhar em volta"),
     ("Botão direito + W A S D", "Voar"),
@@ -174,6 +206,24 @@ pub(crate) const VIEW_KEYS: [(&str, &str); 7] = [
     ("Shift ao voar", "Ir mais rápido"),
     ("Roda do mouse", "Aproximar ou afastar"),
     ("Ctrl ao arrastar", "Inverter o encaixe"),
+    // "Shift while sizing", "Keep the proportions"
+    ("Shift ao redimensionar", "Manter a proporção"),
+    // "Alt while sizing", "Size from the center"
+    ("Alt ao redimensionar", "Redimensionar pelo centro"),
+    // "Numbers while dragging", "Type the exact value"
+    ("Números ao arrastar", "Digitar o valor exato"),
+    // "Arrows", "Move by 1 cm"
+    ("Setas", "Mover 1 cm"),
+    // "Page Up or Page Down", "Raise or lower by 1 cm"
+    ("Page Up ou Page Down", "Subir ou descer 1 cm"),
+    // "Shift or Ctrl + arrows", "Move by 10 cm or 1 mm"
+    ("Shift ou Ctrl + setas", "Mover 10 cm ou 1 mm"),
+    // "Alt + arrows", "Turn by 5 degrees"
+    ("Alt + setas", "Girar 5 graus"),
+    // "Alt + Page Up or Page Down", "Turn by 5 degrees around Z"
+    ("Alt + Page Up ou Page Down", "Girar 5 graus em Z"),
+    // "Alt + Shift or Ctrl + arrows", "Turn by 45 degrees or 1 degree"
+    ("Alt + Shift ou Ctrl + setas", "Girar 45 graus ou 1 grau"),
 ];
 
 pub(crate) fn template_help(template: Template) -> &'static str {
@@ -203,9 +253,7 @@ pub(crate) fn act(act: Act) -> &'static str {
         Act::Delete => "Apagar a seleção, com o que está abaixo dela",
         Act::Rename => "Renomear a seleção",
         Act::Frame => "Enquadrar a seleção, ou a cena toda",
-        Act::Tool(Tool::Move) => "Mover a seleção",
-        Act::Tool(Tool::Turn) => "Girar a seleção",
-        Act::Tool(Tool::Scale) => "Escalar a seleção",
+        Act::Axes => text::AXES_HELP,
         Act::Play => "Testar o jogo com a cena como está agora",
         Act::Escape => "Cancelar o arrasto, ou tirar a seleção",
         Act::Shortcuts => "Mostrar os atalhos",
@@ -217,11 +265,28 @@ pub fn future_id(id: &str) -> String {
     format!("Id: {id}")
 }
 
-pub fn snap(snap: Snap) -> String {
-    format!(
-        "Arredonda ao arrastar na vista: {} m, {} graus e {} na escala. Ctrl inverte",
-        snap.meters, snap.degrees, snap.scale
-    )
+/// What a handle does, in a word or two.
+pub fn handle(handle: Handle) -> &'static str {
+    match handle {
+        Handle::Move(axis) => text::MOVES[axis],
+        Handle::Plane(axis) => text::PLANES[axis],
+        Handle::Size(axis) => text::SIZES[axis],
+        Handle::Turn(axis) => text::TURNS[axis],
+        Handle::All => text::WHOLE,
+    }
+}
+
+/// Meters, in the unit that needs no zeros.
+pub fn distance(meters: f64) -> String {
+    match meters {
+        ..0.01 => format!("{} mm", (meters * 1000.0).round()),
+        ..1.0 => format!("{} cm", (meters * 100.0).round()),
+        _ => format!("{meters} m"),
+    }
+}
+
+pub fn angle(degrees: f64) -> String {
+    format!("{degrees}°")
 }
 
 pub fn remove_component(name: &str) -> String {
@@ -241,11 +306,10 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
-pub fn tool(tool: Tool) -> &'static str {
-    match tool {
-        Tool::Move => "Mover",
-        Tool::Turn => "Girar",
-        Tool::Scale => "Escalar",
+pub fn axes(axes: Axes) -> &'static str {
+    match axes {
+        Axes::Object => text::OBJECT_AXES,
+        Axes::World => text::WORLD_AXES,
     }
 }
 

@@ -2,14 +2,16 @@
 //!
 //! It reads the [`Editor`] and gives back the edits a person asks for. The only
 //! things it changes by itself are the camera, the options and what is being
-//! dragged in the picture, so that the lines over the picture never lag behind
-//! the mouse.
+//! dragged or typed, so that the lines over the picture and the picture itself are
+//! always of the same moment.
 
 mod assets;
 mod dialogs;
+mod handles;
 mod hierarchy;
 mod inspector;
 mod notices;
+mod nudge;
 mod theme;
 mod toolbar;
 mod viewport;
@@ -20,7 +22,7 @@ use std::collections::BTreeMap;
 use egui::{Align, Context, Id, Key, Rect, Response, TextureId, Ui};
 use quilha_engine::scene::{Command, LightStatus};
 
-use crate::gizmo::Tool;
+use crate::gizmo::Axes;
 use crate::pt;
 use crate::state::{Edit, Editor};
 
@@ -111,6 +113,8 @@ pub(crate) struct Pass<'a> {
     pub text_field: Option<Id>,
     pub no_file: bool,
     pub light: LightStatus,
+    /// The keys are for the scene, and not for a field, a dialog or a menu.
+    pub keys: bool,
 }
 
 impl Pass<'_> {
@@ -152,7 +156,8 @@ pub(crate) enum Act {
     Delete,
     Rename,
     Frame,
-    Tool(Tool),
+    /// The other axes for the handles.
+    Axes,
     Play,
     Escape,
     Shortcuts,
@@ -178,7 +183,7 @@ const fn shortcut(act: Act, key: Key, ctrl: bool, shift: bool, text: &'static st
 }
 
 /// The first of each act is the one to teach.
-const SHORTCUTS: [Shortcut; 18] = [
+const SHORTCUTS: [Shortcut; 16] = [
     shortcut(Act::New, Key::N, true, false, "Ctrl+N"),
     shortcut(Act::Open, Key::O, true, false, "Ctrl+O"),
     shortcut(Act::Save, Key::S, true, false, "Ctrl+S"),
@@ -190,9 +195,7 @@ const SHORTCUTS: [Shortcut; 18] = [
     shortcut(Act::Delete, Key::Delete, false, false, "Delete"),
     shortcut(Act::Rename, Key::F2, false, false, "F2"),
     shortcut(Act::Frame, Key::F, false, false, "F"),
-    shortcut(Act::Tool(Tool::Move), Key::W, false, false, "W"),
-    shortcut(Act::Tool(Tool::Turn), Key::E, false, false, "E"),
-    shortcut(Act::Tool(Tool::Scale), Key::R, false, false, "R"),
+    shortcut(Act::Axes, Key::X, false, false, "X"),
     shortcut(Act::Escape, Key::Escape, false, false, "Esc"),
     shortcut(Act::Play, Key::F5, false, false, "F5"),
     shortcut(Act::Shortcuts, Key::F1, false, false, "F1"),
@@ -297,6 +300,7 @@ impl Interface {
             text_field: self.text_field,
             no_file: self.seen.no_file,
             light: self.seen.light.unwrap_or(LightStatus::NotUsed),
+            keys: false,
         };
         let panels = &mut self.panels;
         let asking = panels.dialog.is_some() || pass.editor.question().is_some();
@@ -305,6 +309,7 @@ impl Interface {
         let dragging = ui.ctx().dragged_id().is_some() || panels.viewport.is_pulling();
         if !(asking || menu || panels.viewport.is_flying()) {
             let typing = self.typing;
+            pass.keys = !typing && !dragging;
             pass.acts
                 .extend(pressed(ui.ctx()).into_iter().filter(|act| {
                     (!typing || act.while_typing()) && (!dragging || *act == Act::Escape)
@@ -345,6 +350,18 @@ impl Interface {
             .show(ui, |ui| {
                 panels.inspector.show(ui, &mut pass, &panels.assets)
             });
+        let small = |edit: &Edit| matches!(edit, Edit::Draft { .. } | Edit::Commit | Edit::Cancel);
+        if panels.viewport.is_pulling() {
+            // A field that lost the focus to the handle has nothing to say about it.
+            pass.edits.retain(|edit| !small(edit));
+        } else if !pass.edits.is_empty() && pass.edits.iter().all(small) {
+            // Now, or the lines over the picture would be a frame behind it.
+            panels.viewport.settle(pass.editor);
+            for edit in std::mem::take(&mut pass.edits) {
+                pass.editor.perform(edit);
+            }
+            ui.ctx().request_repaint();
+        }
         let mut output = UiOutput::default();
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::new().fill(theme::DEEP))
@@ -436,17 +453,25 @@ impl Panels {
                 let size = self.viewport.size();
                 pass.editor.frame(size.x / size.y);
             }
-            Act::Tool(tool) => pass.editor.options.tool = tool,
+            Act::Axes => {
+                let axes = &mut pass.editor.options.axes;
+                *axes = match axes {
+                    Axes::Object => Axes::World,
+                    Axes::World => Axes::Object,
+                };
+            }
             Act::Play => pass.edits.push(Edit::Play),
             Act::Escape => {
-                let pulling = self.viewport.cancel();
+                if self.viewport.take_escape() {
+                    return;
+                }
                 let editor = &pass.editor;
-                let dragging = pulling || editor.draft().is_some() || editor.typed().is_some();
-                pass.edits.push(if dragging {
-                    Edit::Cancel
-                } else {
-                    Edit::Select(None)
-                });
+                pass.edits
+                    .push(if editor.draft().is_some() || editor.typed().is_some() {
+                        Edit::Cancel
+                    } else {
+                        Edit::Select(None)
+                    });
             }
             Act::Shortcuts => self.dialog = Some(Dialog::Shortcuts),
         }
