@@ -89,7 +89,7 @@ impl Texture {
             },
             extent(width, height),
         );
-        mipmaps.generate(gpu, &texture, data.color_space);
+        mipmaps.generate(gpu, &texture, 0, data.color_space);
         Self {
             view: texture.create_view(&Default::default()),
             sampler: create_sampler(&gpu.device, data.sampling),
@@ -201,11 +201,21 @@ impl MipmapGenerator {
         }
     }
 
-    fn generate(&self, gpu: &Gpu, texture: &wgpu::Texture, color_space: ColorSpace) {
+    /// Fills the mipmaps of one layer.
+    pub fn generate(
+        &self,
+        gpu: &Gpu,
+        texture: &wgpu::Texture,
+        layer: u32,
+        color_space: ColorSpace,
+    ) {
         let level = |base_mip_level| {
             texture.create_view(&wgpu::TextureViewDescriptor {
                 base_mip_level,
                 mip_level_count: Some(1),
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: layer,
+                array_layer_count: Some(1),
                 ..Default::default()
             })
         };

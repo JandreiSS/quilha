@@ -8,6 +8,7 @@ use crate::material::create_material_layout;
 use crate::mesh::{Influence, Vertex};
 use crate::overlay::SHAPE_LAYOUT;
 use crate::shaders::ShaderSources;
+use crate::sprites::SQUARE_LAYOUT;
 use crate::texture::texture_binding;
 use crate::uniforms::{Globals, GpuLight, Instance};
 
@@ -46,6 +47,9 @@ pub(crate) struct Layouts {
     bloom_down_pipeline: wgpu::PipelineLayout,
     bloom_up_pipeline: wgpu::PipelineLayout,
     tonemap_pipeline: wgpu::PipelineLayout,
+    /// The frames of a sprite image and their sampler.
+    pub sprite: wgpu::BindGroupLayout,
+    sprites_pipeline: wgpu::PipelineLayout,
     overlay_pipeline: wgpu::PipelineLayout,
     shadow_pipeline: wgpu::PipelineLayout,
     /// A [`ProbeTask`], and the colors and depths of the six sides of a probe.
@@ -228,6 +232,19 @@ impl Layouts {
                 fragment(2, sides(wgpu::TextureSampleType::Depth)),
             ],
         });
+        let sprite = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("sprite image"),
+            entries: &[
+                fragment(
+                    0,
+                    sides(wgpu::TextureSampleType::Float { filterable: true }),
+                ),
+                fragment(
+                    1,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
+            ],
+        });
         let picture = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("picture"),
             entries: &[
@@ -264,6 +281,8 @@ impl Layouts {
             bloom_down_pipeline: screen("bloom down", &[color]),
             bloom_up_pipeline: screen("bloom up", &[color, color]),
             tonemap_pipeline: screen("tonemap", &[color, color]),
+            sprites_pipeline: pipeline_layout(&[Some(&sprite)]),
+            sprite,
             overlay_pipeline: screen("overlay", &[color]),
             environment_pipeline: pipeline_layout(&[Some(&globals)]),
             scene,
@@ -349,6 +368,7 @@ pub(crate) struct Pipelines {
     pub bloom_down: wgpu::RenderPipeline,
     pub bloom_up: wgpu::RenderPipeline,
     pub tonemap: wgpu::RenderPipeline,
+    pub sprites: wgpu::RenderPipeline,
     pub overlay: wgpu::RenderPipeline,
     pub brdf_table: wgpu::RenderPipeline,
     pub sky_table: wgpu::RenderPipeline,
@@ -376,6 +396,15 @@ const OVER: wgpu::BlendState = wgpu::BlendState {
     },
 };
 
+/// The same, for colors that come with how much they hide, 0 for pure light.
+const HIDING: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        ..OVER.color
+    },
+    ..OVER
+};
+
 const VERTEX_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
     array_stride: size_of::<Vertex>() as u64,
     step_mode: wgpu::VertexStepMode::Vertex,
@@ -399,6 +428,7 @@ impl Pipelines {
         let temporal = sources.temporal().compile(device);
         let bloom = sources.bloom().compile(device);
         let tonemap = sources.tonemap().compile(device);
+        let sprites = sources.sprites().compile(device);
         let overlay = sources.overlay().compile(device);
         let environment = sources.environment().compile(device);
         let buffers = [Some(VERTEX_LAYOUT)];
@@ -545,6 +575,20 @@ impl Pipelines {
                 (&layouts.tonemap_pipeline, &tonemap, "fs_main"),
                 format,
             ),
+            sprites: PipelineSpec {
+                label: "sprites",
+                layout: &layouts.sprites_pipeline,
+                shader: &sprites,
+                buffers: &[Some(SQUARE_LAYOUT)],
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                samples: 1,
+                blend: Some(HIDING),
+                ..generated
+            }
+            .build(device),
             overlay: PipelineSpec {
                 label: "overlay",
                 layout: &layouts.overlay_pipeline,

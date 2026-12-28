@@ -148,6 +148,15 @@ impl Globals {
         }
     }
 
+    /// Of a picture without anything in 3D: only its size matters.
+    pub fn flat((width, height): (u32, u32)) -> Self {
+        let screen = Vec2::new(width as f32, height as f32);
+        Self {
+            screen: Vec4::from((screen, screen.recip())),
+            ..Self::zeroed()
+        }
+    }
+
     /// The same scene in one of the pictures drawn of it.
     pub fn at(&self, moment: &Moment) -> Self {
         let jitter = moment.jitter.extend(0.0);

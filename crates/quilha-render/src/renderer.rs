@@ -5,7 +5,7 @@ mod ray_tests;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 use image::{Rgba, RgbaImage};
 
 use crate::baked::Baked;
@@ -35,13 +35,14 @@ use crate::shaders::{ShaderSources, ShaderWatch};
 use crate::shadows::{
     CASCADES, LOCAL_MAPS, MapArray, ShadowMaps, ShadowView, cascades, local_views,
 };
+use crate::sprites::SpritePainter;
 use crate::temporal::{STILL_SAMPLES, Step, TRACED_WARM_UP, Temporal, Viewpoint, WARM_UP};
 use crate::texture::{MipmapGenerator, Texture};
 use crate::uniforms::{Globals, GpuLight, Instance, is_mirrored};
 use crate::{
     BakedLight, ColorSpace, Effects, FrameTimings, Gpu, Light, LightHandle, Lighting, MaterialData,
     MaterialHandle, MeshData, MeshHandle, MeshInstance, Pose, RenderError, Sampling, Scene, Shape,
-    Sky, TextureData, TextureHandle, VertexJoints, View,
+    Sky, SpriteImageId, SpriteSheet, TextureData, TextureHandle, VertexJoints, View,
 };
 
 const TRIANGLE_BACKGROUND: wgpu::Color = wgpu::Color {
@@ -79,6 +80,7 @@ pub struct Renderer {
     /// The globals, for passes that draw no mesh.
     globals_bind_group: wgpu::BindGroup,
     temporal: Temporal,
+    sprites: SpritePainter,
     overlay: OverlayPainter,
     lights: LightBuffers,
     shadow_maps: ShadowMaps,
@@ -303,6 +305,7 @@ impl Renderer {
             environment,
             globals_bind_group,
             temporal: Temporal::new(device),
+            sprites: SpritePainter::new(device),
             overlay: OverlayPainter::default(),
             lights,
             shadow_maps,
@@ -395,6 +398,19 @@ impl Renderer {
         self.textures
             .push(gpu.checked(|| Texture::new(gpu, &self.mipmaps, data))?);
         Ok(TextureHandle(self.id.handle(self.textures.len() - 1)))
+    }
+
+    /// Cuts an image into frames and sends it to the GPU, with mipmaps. It takes 4/3
+    /// of the memory of the image.
+    pub fn add_sprite_image(
+        &mut self,
+        gpu: &Gpu,
+        image: &RgbaImage,
+        sheet: SpriteSheet,
+    ) -> Result<SpriteImageId, RenderError> {
+        let layout = &self.layouts.sprite;
+        let index = self.sprites.add(gpu, layout, &self.mipmaps, image, sheet)?;
+        Ok(SpriteImageId(self.id.handle(index)))
     }
 
     /// Creates a material from textures already added to this renderer.
@@ -737,6 +753,8 @@ impl Renderer {
         let is_still = purpose != Purpose::Frame;
         let traces = match purpose {
             Purpose::Reference(_) => true,
+            // Nothing in it takes light.
+            _ if is_flat(view) => false,
             _ => self.traces(gpu),
         };
         self.is_traced = false;
@@ -745,10 +763,18 @@ impl Renderer {
                 self.temporal.cut();
                 None
             }
+            View::Scene(scene) if scene.backdrop.is_some() => {
+                self.temporal.cut();
+                self.upload_flat(gpu, scene, &Viewpoint::new(&scene.camera, size));
+                let globals = Globals::flat(size);
+                gpu.queue
+                    .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+                None
+            }
             View::Scene(scene) => {
                 let viewpoint = Viewpoint::new(&scene.camera, size);
                 self.temporal.begin(&gpu.device, &viewpoint, is_still);
-                self.overlay.prepare(gpu, &scene.overlay, size);
+                self.upload_flat(gpu, scene, &viewpoint);
                 let globals = self.upload(gpu, scene, &viewpoint);
                 self.is_traced = match purpose {
                     Purpose::Reference(samples) => {
@@ -797,7 +823,9 @@ impl Renderer {
             self.pool = pool;
             recorded.map_err(|error: GraphError| RenderError::Passes(error.to_string()))?;
             gpu.queue.submit([encoder.finish()]);
-            if let View::Scene(scene) = view {
+            if let View::Scene(scene) = view
+                && prepared.is_some()
+            {
                 self.environment.set_drawn(&scene.sky);
             }
             if let Some(reference) = &mut self.reference {
@@ -856,6 +884,7 @@ impl Renderer {
         self.environment.forget();
         self.shadow_maps.forget();
         self.temporal.forget();
+        self.sprites.forget();
         self.overlay.forget();
         // They are bound along with the instances.
         self.instances.capacity = 0;
@@ -896,6 +925,13 @@ impl Renderer {
                         pass.draw(0..3, 0..1);
                     },
                 );
+            }
+            View::Scene(Scene {
+                backdrop: Some(color),
+                ..
+            }) => {
+                self.sprite_pass(&mut graph, target, *color);
+                self.overlay_pass(&mut graph, self.screen(gpu), target);
             }
             View::Scene(scene) => {
                 // Nothing moves between the pictures of a still one, so its
@@ -949,11 +985,7 @@ impl Renderer {
                         self.draw_scene(pass, is_in_view, mesh, &pipelines.sky_prepass);
                     },
                 );
-                let screen = Screen {
-                    gpu,
-                    globals: &self.globals_bind_group,
-                    sampler: self.environment.sampler(),
-                };
+                let screen = self.screen(gpu);
                 let pipelines = &self.pipelines;
                 let [history, joined] = self.temporal.textures();
                 let history = graph.import_filled("history", history);
@@ -996,24 +1028,63 @@ impl Renderer {
                     // Without bloom, its part is 0 and any picture will do.
                     let inputs = [joined, spread.unwrap_or(joined)];
                     screen.pass(&mut graph, "tonemap", &pipelines.tonemap, &inputs, target);
-                    if let Some((letters, shapes, count)) = self.overlay.prepared() {
-                        let label = "overlay";
-                        let spec = PassSpec {
-                            label,
-                            colors: vec![ColorOutput::new(target)],
-                            depth: None,
-                            reads: Vec::new(),
-                        };
-                        graph.pass(spec, move |pass, _| {
-                            screen.bind(pass, label, &pipelines.overlay, &[letters]);
-                            pass.set_vertex_buffer(0, shapes.slice(..));
-                            pass.draw(0..4, 0..count);
-                        });
+                    if !self.sprites.is_empty() {
+                        self.sprite_pass(&mut graph, target, Vec3::ZERO);
                     }
+                    self.overlay_pass(&mut graph, screen, target);
                 }
             }
         }
         graph
+    }
+
+    fn screen<'f>(&'f self, gpu: &'f Gpu) -> Screen<'f> {
+        Screen {
+            gpu,
+            globals: &self.globals_bind_group,
+            sampler: self.environment.sampler(),
+        }
+    }
+
+    /// `backdrop` is what is behind if no pass drew before.
+    fn sprite_pass<'f>(&'f self, graph: &mut Graph<'f>, target: TextureId, backdrop: Vec3) {
+        let [r, g, b] = backdrop.to_array().map(|channel| match channel {
+            // The GPU could make anything of it.
+            channel if channel.is_nan() => 0.0,
+            channel => f64::from(channel.clamp(0.0, 1.0)),
+        });
+        let spec = PassSpec {
+            label: "sprites",
+            colors: vec![ColorOutput {
+                target,
+                resolve: None,
+                clear: wgpu::Color { r, g, b, a: 1.0 },
+            }],
+            depth: None,
+            reads: Vec::new(),
+        };
+        graph.pass(spec, |pass, _| {
+            self.sprites.draw(pass, &self.pipelines.sprites);
+        });
+    }
+
+    /// Only if there is something in it.
+    fn overlay_pass<'f>(&'f self, graph: &mut Graph<'f>, screen: Screen<'f>, target: TextureId) {
+        let Some((letters, shapes, count)) = self.overlay.prepared() else {
+            return;
+        };
+        let label = "overlay";
+        let spec = PassSpec {
+            label,
+            colors: vec![ColorOutput::new(target)],
+            depth: None,
+            reads: Vec::new(),
+        };
+        graph.pass(spec, move |pass, _| {
+            screen.bind(pass, label, &self.pipelines.overlay, &[letters]);
+            pass.set_vertex_buffer(0, shapes.slice(..));
+            pass.draw(0..4, 0..count);
+        });
     }
 
     /// Lights the surfaces that the prepass left, and draws the sky.
@@ -1185,7 +1256,23 @@ impl Renderer {
         written
     }
 
-    /// Sends everything about the scene but the globals, which it returns.
+    /// Sends what goes over the finished picture.
+    fn upload_flat(&mut self, gpu: &Gpu, scene: &Scene, viewpoint: &Viewpoint) {
+        let mut has_foreign = false;
+        let index = |image: SpriteImageId| {
+            let index = self.id.index(image.0);
+            has_foreign |= index.is_none();
+            index
+        };
+        let matrix = &viewpoint.view_projection;
+        self.sprites.prepare(gpu, &scene.sprites, matrix, index);
+        if has_foreign {
+            self.report_foreign_handle();
+        }
+        self.overlay.prepare(gpu, &scene.overlay, viewpoint.size);
+    }
+
+    /// Sends everything about the 3D scene but the globals, which it returns.
     fn upload(&mut self, gpu: &Gpu, scene: &Scene, viewpoint: &Viewpoint) -> Globals {
         let aspect = viewpoint.size.0 as f32 / viewpoint.size.1 as f32;
         let clusters = clusters::assign(&scene.camera, aspect, &scene.lights);
@@ -1441,8 +1528,8 @@ impl Renderer {
         if !self.foreign_handle_reported {
             self.foreign_handle_reported = true;
             tracing::error!(
-                "the scene has meshes, materials or baked light made by another renderer, which \
-                 are left out. Add them to the renderer that draws the scene"
+                "the scene has meshes, materials, sprite images or baked light made by another \
+                 renderer, which are left out. Add them to the renderer that draws the scene"
             );
         }
     }
@@ -1519,6 +1606,11 @@ impl Renderer {
     }
 }
 
+/// Whether nothing in 3D is drawn.
+fn is_flat(view: View<'_>) -> bool {
+    matches!(view, View::Scene(scene) if scene.backdrop.is_some())
+}
+
 /// What is drawn, one after the other, for a single picture of `size`.
 fn pictures_of(
     view: View<'_>,
@@ -1528,6 +1620,8 @@ fn pictures_of(
 ) -> Vec<(Step, Order)> {
     let still = |sample, has_last| Step::Still { sample, has_last };
     let steps: Vec<_> = match (view, purpose) {
+        // The pictures of a still one would all be the same.
+        _ if is_flat(view) => vec![(Step::Frame, None)],
         (View::Triangle, _) | (_, Purpose::Frame) => vec![(Step::Frame, None)],
         (View::Scene(scene), Purpose::Still) => {
             let effects = scene.effects;
@@ -1792,6 +1886,7 @@ mod tests {
                 ("temporal.wgsl", TEMPORAL),
                 ("bloom.wgsl", BLOOM),
                 ("tonemap.wgsl", TONEMAP),
+                ("sprites.wgsl", SPRITES),
                 ("overlay.wgsl", OVERLAY),
                 ("triangle.wgsl", include_str!("shaders/triangle.wgsl")),
                 ("rays_enable.wgsl", include_str!("shaders/rays_enable.wgsl")),
@@ -1848,6 +1943,7 @@ mod tests {
     const CAPTURE: &str = include_str!("shaders/capture.wgsl");
     const PROBES: &str = include_str!("shaders/probes.wgsl");
     const TONEMAP: &str = include_str!("shaders/tonemap.wgsl");
+    const SPRITES: &str = include_str!("shaders/sprites.wgsl");
     const OVERLAY: &str = include_str!("shaders/overlay.wgsl");
 
     /// A shader with a replaced part, which must exist.
@@ -2021,6 +2117,13 @@ mod tests {
                         "    box_count: vec4u, more: vec4f,",
                     )
                     .into_bytes(),
+                ),
+            ),
+            (
+                "sprites input",
+                (
+                    "sprites.wgsl",
+                    edited(SPRITES, "@location(4) detail", "@location(5) detail").into_bytes(),
                 ),
             ),
             (
