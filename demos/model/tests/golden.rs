@@ -5,10 +5,10 @@
 use std::path::Path;
 
 use demo_model::ModelDemo;
-use quilha_engine::render::{Gpu, OffscreenTarget, Renderer, View};
+use quilha_engine::render::{Gpu, Lighting, OffscreenTarget, Renderer, View};
 use quilha_engine::render::{RenderError, RgbaImage};
 use quilha_engine::scene::{Document, LightStatus, Model, SceneApp, check_light, check_models};
-use quilha_engine::{App, CaptureOptions, EngineError, Input, capture};
+use quilha_engine::{App, CaptureLight, CaptureOptions, EngineError, Input, capture};
 
 const SIZE: (u32, u32) = (480, 270);
 /// Highest accepted average difference per channel (0 to 255).
@@ -24,12 +24,16 @@ fn enabled(variable: &str) -> bool {
 
 /// Returns `None`, with a message, when this computer has no usable GPU.
 fn draw(app: &mut dyn App) -> Option<RgbaImage> {
+    draw_with(app, Lighting::Baked)
+}
+
+fn draw_with(app: &mut dyn App, lighting: Lighting) -> Option<RgbaImage> {
     match capture(
         app,
         CaptureOptions {
             size: SIZE,
             frames: 1,
-            ..Default::default()
+            light: CaptureLight::Mode(lighting),
         },
     ) {
         Ok(image) => Some(image),
@@ -41,6 +45,21 @@ fn draw(app: &mut dyn App) -> Option<RgbaImage> {
         }
         Err(error) => panic!("{error}"),
     }
+}
+
+/// Says why when this computer cannot trace rays.
+fn traces_rays() -> bool {
+    let reason = match Gpu::headless() {
+        Ok(gpu) => gpu.no_ray_tracing().map(str::to_owned),
+        Err(RenderError::NoAdapter { .. }) if !enabled("QUILHA_REQUIRE_GPU") => {
+            Some("no GPU available".to_owned())
+        }
+        Err(error) => panic!("{error}"),
+    };
+    if let Some(reason) = &reason {
+        eprintln!("SKIPPED: {reason}");
+    }
+    reason.is_none()
 }
 
 fn assert_golden(name: &str, image: &RgbaImage) {
@@ -152,6 +171,24 @@ fn the_room_shows_its_baked_light() {
         return;
     };
     assert_golden("room", &image);
+}
+
+/// A room with probes and an open place without them. No file has their light.
+#[test]
+fn rays_light_scenes_the_same_every_time() {
+    if !traces_rays() {
+        return;
+    }
+    for name in ["room", "reference"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("scenes/{name}.ron"));
+        let document = Document::open(&path).expect("the scene is valid");
+        let [first, second] = [(); 2].map(|()| {
+            let mut app = SceneApp::from_document(name, &document);
+            draw_with(&mut app, Lighting::Traced).expect("there is a GPU")
+        });
+        assert!(first == second, "{name} changes from one shot to the next");
+        assert_golden(&format!("{name}-traced"), &first);
+    }
 }
 
 #[test]
