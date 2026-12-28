@@ -8,9 +8,10 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use egui::{Key, Modifiers};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2, vec2};
 use quilha_editor::{Edit, Harness, Language, SMALLEST};
 use quilha_engine::glam::Vec3;
+use quilha_engine::render::RgbaImage;
 use quilha_engine::scene::{Command, ComponentKind};
 
 const WORKSHOP: &str = "demos/workshop/scenes/workshop.ron";
@@ -129,7 +130,7 @@ fn photograph(language: Language) {
         model: boat,
         at: Vec3::ZERO,
     });
-    editor.click("tools/turn").unwrap();
+    editor.click("tools/axes").unwrap();
     save(&mut editor, "boat");
 }
 
@@ -160,4 +161,119 @@ fn conflict(language: Language) {
     editor.editor_mut().poll_disk();
     editor.leave().unwrap();
     save(&mut editor, "conflict");
+}
+
+/// The handles from many sides, near and far, and in the hand.
+#[test]
+#[ignore = "only a person can judge the pictures"]
+fn the_handles() {
+    let folder = common::Folder::new("handles", "models");
+    let scene = r#"(version: 1, entities: [
+        (id: "sun", name: "Sun", components: [Sun()]),
+        (id: "floor", name: "Floor", components: [Transform(scale: (12.0, 1.0, 12.0)), Shape(Plane),
+            Material(color: (0.35, 0.36, 0.38), roughness: 0.9)]),
+        (id: "box", name: "Box", components: [Transform(position: (0.0, 0.5, 0.0),
+            rotation: (0.0, 25.0, 0.0)), Shape(Cube), Material(color: (0.45, 0.28, 0.12))]),
+        (id: "white", name: "White", components: [Transform(position: (2.5, 0.4, -0.5),
+            scale: (0.8, 0.8, 0.8)), Shape(Sphere), Material(color: (0.9, 0.9, 0.9))]),
+        (id: "tilted", name: "Tilted", components: [Transform(position: (-2.5, 0.8, 0.0),
+            rotation: (30.0, 40.0, 20.0), scale: (1.2, 0.4, 0.8)), Shape(Cube),
+            Material(color: (0.1, 0.2, 0.45))]),
+        (id: "lamp", name: "Lamp", components: [Transform(position: (0.0, 2.2, -1.5)),
+            PointLight(color: (3.0, 2.6, 2.0))]),
+    ])"#;
+    fs::write(folder.0.join("a.ron"), scene).unwrap();
+    let mut editor = common::harness(&folder.0, Some("a.ron"), (1600, 900)).unwrap();
+    let look = |editor: &mut Harness, from: [f32; 3], to: [f32; 3]| {
+        let view = &mut editor.editor_mut().view;
+        view.camera.position = Vec3::from_array(from);
+        view.camera = view.camera.look_at(Vec3::from_array(to));
+        view.jumped();
+        editor.leave().unwrap();
+        editor.settle().unwrap();
+    };
+    let crop = |editor: &mut Harness, name: &str| {
+        editor.settle().unwrap();
+        let area = editor.bench().marks().get("viewport").unwrap().rect;
+        let image = editor.image().unwrap();
+        let [x, y] = [area.left() as u32, area.top() as u32];
+        let (width, height) = (area.width() as u32, area.height() as u32);
+        let part = RgbaImage::from_fn(width, height, |i, j| *image.get_pixel(x + i, y + j));
+        let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out");
+        fs::create_dir_all(&out).unwrap();
+        part.save(out.join(format!("gizmo-{name}.png"))).unwrap();
+    };
+    for (entity, name, from, to) in [
+        ("box", "box", [3.0, 2.6, 4.2], [0.0, 0.5, 0.0]),
+        ("box", "near", [1.0, 1.3, 1.5], [0.0, 0.5, 0.0]),
+        ("box", "far", [9.0, 7.0, 14.0], [0.0, 0.5, 0.0]),
+        ("box", "front", [0.3, 0.9, 5.0], [0.0, 0.6, 0.0]),
+        ("box", "above", [0.2, 6.0, 1.0], [0.0, 0.5, 0.0]),
+        ("box", "behind", [-3.0, 1.8, -4.0], [0.0, 0.5, 0.0]),
+        ("white", "white", [4.5, 2.0, 3.5], [2.5, 0.4, -0.5]),
+        ("tilted", "tilted", [-0.5, 2.6, 4.2], [-2.5, 0.8, 0.0]),
+        ("lamp", "lamp", [2.0, 3.0, 2.5], [0.0, 2.0, -1.5]),
+    ] {
+        editor.click(&format!("hierarchy/{entity}")).unwrap();
+        look(&mut editor, from, to);
+        crop(&mut editor, name);
+        if name == "tilted" {
+            editor.press(Key::X, Modifiers::NONE).unwrap();
+            crop(&mut editor, "tilted-world");
+            editor.press(Key::X, Modifiers::NONE).unwrap();
+        }
+    }
+
+    editor.click("hierarchy/box").unwrap();
+    look(&mut editor, [3.0, 2.6, 4.2], [0.0, 0.5, 0.0]);
+    let at = |editor: &mut Harness, handle: &str| -> Pos2 {
+        editor
+            .find(&format!("viewport/handle/{handle}"))
+            .unwrap()
+            .center()
+    };
+    for handle in ["x", "size-y", "turn-y", "xz", "all"] {
+        let from = at(&mut editor, handle);
+        editor.frame(vec![Event::PointerMoved(from)]).unwrap();
+        crop(&mut editor, &format!("over-{handle}"));
+    }
+    for (handle, by, typed) in [
+        ("x", vec2(70.0, 25.0), ""),
+        ("xz", vec2(60.0, 40.0), ""),
+        ("size-y", vec2(0.0, -60.0), ""),
+        ("size-x", vec2(40.0, 10.0), "1,2.5"),
+        ("turn-y", vec2(90.0, -10.0), ""),
+        ("turn-z", vec2(20.0, 60.0), "4,5,"),
+        ("all", vec2(60.0, -40.0), ""),
+    ] {
+        let from = at(&mut editor, handle);
+        editor.frame(vec![Event::PointerMoved(from)]).unwrap();
+        editor.button(from, PointerButton::Primary, true).unwrap();
+        editor.slide(from, from + by, 6).unwrap();
+        editor.write(typed).unwrap();
+        crop(&mut editor, &format!("held-{handle}"));
+        if handle == "x" {
+            editor
+                .button(from + by, PointerButton::Primary, false)
+                .unwrap();
+            editor
+                .frame(vec![Event::PointerMoved(pos2(400.0, 400.0))])
+                .unwrap();
+            crop(&mut editor, "after-x");
+            editor.click("viewport/value").unwrap();
+            crop(&mut editor, "typing-x");
+            editor.press(Key::Escape, Modifiers::NONE).unwrap();
+        } else {
+            editor.press(Key::Escape, Modifiers::NONE).unwrap();
+            editor
+                .button(from + by, PointerButton::Primary, false)
+                .unwrap();
+        }
+        editor.leave().unwrap();
+    }
+    editor.press(Key::ArrowRight, Modifiers::NONE).unwrap();
+    editor.press(Key::ArrowUp, Modifiers::SHIFT).unwrap();
+    let image = editor.image().unwrap();
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out");
+    image.save(out.join("gizmo-keys.png")).unwrap();
 }

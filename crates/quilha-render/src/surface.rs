@@ -57,6 +57,13 @@ impl WindowSurface {
         self.view_format
     }
 
+    /// How many frames may wait for the screen, 2 by default. With 1 what follows
+    /// the mouse is closer to it, but a frame that takes too long is noticed.
+    pub fn set_latency(&mut self, gpu: &Gpu, frames: u32) {
+        self.config.desired_maximum_frame_latency = frames;
+        self.configure(gpu);
+    }
+
     /// Follows the window size. Zero, reported when minimized, pauses drawing
     /// until another size arrives.
     pub fn resize(&mut self, gpu: &Gpu, width: u32, height: u32) {

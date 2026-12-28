@@ -9,7 +9,7 @@ use std::fs;
 
 use common::{Folder, harness, root};
 use egui::{Key, Modifiers, PointerButton, Pos2, Rect, vec2};
-use quilha_editor::{Harness, Language, Tool};
+use quilha_editor::{Harness, Language};
 use quilha_engine::glam::Vec2;
 use quilha_engine::scene::{ComponentKind, FieldValue, LightStatus};
 
@@ -146,6 +146,47 @@ impl Person {
         assert!(done(self), "{handle}: {}", self.told());
     }
 
+    /// With the arrows, by what one sees, in steps of 1 and of 10 cm.
+    fn keys_to(&mut self, end: [f32; 3]) {
+        for step in [0.1, 0.01] {
+            let keys = if step == 0.1 { Modifiers::SHIFT } else { NONE };
+            for key in [
+                Key::ArrowLeft,
+                Key::ArrowRight,
+                Key::ArrowUp,
+                Key::ArrowDown,
+            ] {
+                let away = |person: &Self| {
+                    let now = person.vec3("position");
+                    now.iter().zip(end).map(|(a, b)| (a - b).abs()).sum::<f32>()
+                };
+                loop {
+                    let before = away(self);
+                    if before < step - 1e-4 {
+                        break;
+                    }
+                    self.press(key, keys);
+                    if away(self) > before {
+                        // The other way, then.
+                        let back = match key {
+                            Key::ArrowLeft => Key::ArrowRight,
+                            Key::ArrowRight => Key::ArrowLeft,
+                            Key::ArrowUp => Key::ArrowDown,
+                            _ => Key::ArrowUp,
+                        };
+                        self.press(back, keys);
+                        break;
+                    }
+                }
+            }
+        }
+        for _ in 0..60 {
+            self.0.frame(Vec::new()).unwrap();
+        }
+        assert_eq!(self.vec3("position"), end);
+        assert!(self.0.editor().draft().is_none());
+    }
+
     /// Of the selection, on the screen.
     fn center(&self, view: Rect) -> Pos2 {
         let editor = self.0.editor();
@@ -221,8 +262,11 @@ impl Person {
         self.pull(
             "z",
             |center, handle| handle - center,
-            |person| person.vec3("position")[2] == 1.75,
+            |person| person.vec3("position")[2] > 1.0,
         );
+        // Close to it, and then exactly there, from where it was.
+        self.0.type_into("viewport/value", "3,5").unwrap();
+        assert_eq!(self.vec3("position"), [-3.1, 1.6, 1.75]);
 
         self.create("cube", "Window sill", Some("room"));
         self.position([-3.0, 1.0, 0.0]);
@@ -320,22 +364,25 @@ impl Person {
 
     fn crates(&mut self) {
         self.loose("Crate", 15.0);
-        // Turned and scaled by its handles.
+        // Turned and sized by its handles, in steps.
         self.press(Key::F, NONE);
-        self.press(Key::E, NONE);
-        assert_eq!(self.0.editor().options.tool, Tool::Turn);
+        self.click("tools/snap");
         self.pull(
-            "y",
+            "turn-y",
             |_, _| vec2(1.0, 0.0),
             |person| person.vec3("rotation") == [0.0, 15.0, 0.0],
         );
-        self.press(Key::R, NONE);
         self.pull(
             "all",
             |_, _| vec2(-1.0, 1.0),
             |person| person.vec3("scale") == [0.6; 3],
         );
-        self.position([1.5, 0.3, -1.5]);
+        self.click("tools/snap");
+        // And the last centimeters with the keys.
+        self.position([1.48, 0.3, -1.4]);
+        self.press(Key::PageUp, NONE);
+        self.press(Key::PageDown, NONE);
+        self.keys_to([1.5, 0.3, -1.5]);
 
         self.loose("Small crate", 5.0);
         self.position([1.5, 0.8, -1.5]);

@@ -19,7 +19,7 @@ use quilha_engine::AssetKind;
 use quilha_engine::scene::LightStatus;
 use serde::{Deserialize, Serialize};
 
-use crate::gizmo::{Snap, Tool};
+use crate::gizmo::{Axes, Handle};
 use crate::state::{Colliders, Question, Template};
 use crate::ui::Act;
 
@@ -238,6 +238,31 @@ pub mod label {
     pub const KINEMATIC: Text = text("Kinematic", "Cinemático");
     pub const SENSOR: Text = text("Sensor", "Sensor");
     pub const WALKER: Text = text("Character", "Personagem");
+
+    // What the handles and the keys do.
+    pub const MOVE: Text = text("Move", "Mover");
+    pub const MOVES: [Text; 3] = [
+        text("Move X", "Mover X"),
+        text("Move Y", "Mover Y"),
+        text("Move Z", "Mover Z"),
+    ];
+    /// By the axis that stays.
+    pub const PLANES: [Text; 3] = [
+        text("Move Y and Z", "Mover Y e Z"),
+        text("Move X and Z", "Mover X e Z"),
+        text("Move X and Y", "Mover X e Y"),
+    ];
+    pub const SIZES: [Text; 3] = [
+        text("Width", "Largura"),
+        text("Height", "Altura"),
+        text("Depth", "Profundidade"),
+    ];
+    pub const TURNS: [Text; 3] = [
+        text("Turn X", "Girar X"),
+        text("Turn Y", "Girar Y"),
+        text("Turn Z", "Girar Z"),
+    ];
+    pub const WHOLE: Text = text("Whole size", "Tamanho todo");
 }
 
 /// What the editor tells about itself.
@@ -313,9 +338,27 @@ pub mod note {
         "W A S D flies, Q goes down, E goes up, Shift is faster",
         "W A S D voa, Q desce, E sobe, Shift acelera",
     );
-    pub const DRAG_HINT: Text = text(
-        "Ctrl inverts the snap, Esc cancels",
-        "Ctrl inverte o encaixe, Esc cancela",
+    pub const SNAP_HELP: Text = text(
+        "Moves, sizes and turns in these steps. Ctrl turns it on or off during a drag",
+        "Move, redimensiona e gira nestes passos. Ctrl liga ou desliga durante o arrasto",
+    );
+    pub const EXACT_VALUE_HELP: Text = text(
+        "Click to type the exact value",
+        "Clique para digitar o valor exato",
+    );
+    pub const PULL_HINT: Text = text(
+        "Type the exact value, Ctrl inverts the snap, Esc cancels",
+        "Digite o valor exato, Ctrl inverte o encaixe, Esc cancela",
+    );
+    pub const SIZE_HINT: Text = text(
+        "Type the exact value, Shift keeps the proportions, Alt sizes from the center, Ctrl \
+         inverts the snap, Esc cancels",
+        "Digite o valor exato, Shift mantém a proporção, Alt usa o centro, Ctrl inverte o \
+         encaixe, Esc cancela",
+    );
+    pub const NUDGE_HINT: Text = text(
+        "Shift: larger step, Ctrl: smaller step, Esc cancels",
+        "Shift: passo maior, Ctrl: passo menor, Esc cancela",
     );
     pub const LOADING: Text = text("Loading models...", "Carregando modelos...");
     pub const LIGHT_OLD: Text = text("The light is out of date", "Luz desatualizada");
@@ -483,7 +526,7 @@ pub(crate) const RECOVERED: Text = text("recovered", "recuperada");
 pub const ERROR_MARK: Text = text("error: ", "erro: ");
 
 /// What the mouse and the keys do over the picture.
-pub(crate) const VIEW_KEYS: [(Text, Text); 7] = [
+pub(crate) const VIEW_KEYS: [(Text, Text); 16] = [
     (text("Click", "Clique"), text("Select", "Selecionar")),
     (
         text("Right button + mouse", "Botão direito + mouse"),
@@ -508,6 +551,42 @@ pub(crate) const VIEW_KEYS: [(Text, Text); 7] = [
     (
         text("Ctrl while dragging", "Ctrl ao arrastar"),
         text("Invert the snap", "Inverter o encaixe"),
+    ),
+    (
+        text("Shift while sizing", "Shift ao redimensionar"),
+        text("Keep the proportions", "Manter a proporção"),
+    ),
+    (
+        text("Alt while sizing", "Alt ao redimensionar"),
+        text("Size from the center", "Redimensionar pelo centro"),
+    ),
+    (
+        text("Numbers while dragging", "Números ao arrastar"),
+        text("Type the exact value", "Digitar o valor exato"),
+    ),
+    (text("Arrows", "Setas"), text("Move by 1 cm", "Mover 1 cm")),
+    (
+        text("Page Up or Page Down", "Page Up ou Page Down"),
+        text("Raise or lower by 1 cm", "Subir ou descer 1 cm"),
+    ),
+    (
+        text("Shift or Ctrl + arrows", "Shift ou Ctrl + setas"),
+        text("Move by 10 cm or 1 mm", "Mover 10 cm ou 1 mm"),
+    ),
+    (
+        text("Alt + arrows", "Alt + setas"),
+        text("Turn by 5 degrees", "Girar 5 graus"),
+    ),
+    (
+        text("Alt + Page Up or Page Down", "Alt + Page Up ou Page Down"),
+        text("Turn by 5 degrees around Z", "Girar 5 graus em Z"),
+    ),
+    (
+        text(
+            "Alt + Shift or Ctrl + arrows",
+            "Alt + Shift ou Ctrl + setas",
+        ),
+        text("Turn by 45 degrees or 1 degree", "Girar 45 graus ou 1 grau"),
     ),
 ];
 
@@ -574,9 +653,10 @@ pub(crate) fn act(act: Act) -> Text {
             "Frame the selection, or the whole scene",
             "Enquadrar a seleção, ou a cena toda",
         ),
-        Act::Tool(Tool::Move) => text("Move the selection", "Mover a seleção"),
-        Act::Tool(Tool::Turn) => text("Turn the selection", "Girar a seleção"),
-        Act::Tool(Tool::Scale) => text("Scale the selection", "Escalar a seleção"),
+        Act::Axes => text(
+            "Use the axes of the object or of the world to move and turn",
+            "Usar os eixos do objeto ou do mundo para mover e girar",
+        ),
         Act::Play => text(
             "Play the game with the scene as it is now",
             "Testar o jogo com a cena como está agora",
@@ -594,19 +674,28 @@ pub fn future_id(language: Language, id: &str) -> String {
     say!(language, "Id: {id}", "Id: {id}")
 }
 
-pub fn snap(language: Language, snap: Snap) -> String {
-    let Snap {
-        meters,
-        degrees,
-        scale,
-    } = snap;
-    say!(
-        language,
-        "Rounds what is dragged in the view: {meters} m, {degrees} degrees and {scale} in scale. \
-         Ctrl inverts it",
-        "Arredonda ao arrastar na vista: {meters} m, {degrees} graus e {scale} na escala. Ctrl \
-         inverte",
-    )
+/// What a handle does, in a word or two.
+pub fn handle(handle: Handle) -> Text {
+    match handle {
+        Handle::Move(axis) => label::MOVES[axis],
+        Handle::Plane(axis) => label::PLANES[axis],
+        Handle::Size(axis) => label::SIZES[axis],
+        Handle::Turn(axis) => label::TURNS[axis],
+        Handle::All => label::WHOLE,
+    }
+}
+
+/// Meters, in the unit that needs no zeros.
+pub fn distance(meters: f64) -> String {
+    match meters {
+        ..0.01 => format!("{} mm", (meters * 1000.0).round()),
+        ..1.0 => format!("{} cm", (meters * 100.0).round()),
+        _ => format!("{meters} m"),
+    }
+}
+
+pub fn angle(degrees: f64) -> String {
+    format!("{degrees}°")
 }
 
 pub fn remove_component(language: Language, name: &str) -> String {
@@ -637,11 +726,10 @@ pub fn size(language: Language, bytes: u64) -> String {
     }
 }
 
-pub fn tool(tool: Tool) -> Text {
-    match tool {
-        Tool::Move => text("Move", "Mover"),
-        Tool::Turn => text("Turn", "Girar"),
-        Tool::Scale => text("Scale", "Escalar"),
+pub fn axes(axes: Axes) -> Text {
+    match axes {
+        Axes::Object => text("Axes: object", "Eixos: objeto"),
+        Axes::World => text("Axes: world", "Eixos: mundo"),
     }
 }
 

@@ -1,16 +1,18 @@
 //! The picture of the scene in the middle, and all that is drawn over it.
 
 use egui::{
-    Align, Color32, ComboBox, CursorIcon, FontId, Key, Layout, Painter, PointerButton, Pos2, Rect,
-    Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2,
+    Align, Color32, ComboBox, FontId, Key, Layout, Painter, PointerButton, Pos2, Rect, Response,
+    RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 use quilha_engine::glam::{Vec2, Vec3};
 use quilha_engine::scene::{ComponentData, ComponentKind, EntityRecord, FieldValue, LightStatus};
 use quilha_engine::{Action, Input};
 
 use super::assets::DraggedModel;
+use super::handles::{Handles, tag};
+use super::nudge::Nudge;
 use super::{Act, Pass, Picture, UiOutput, salted, theme, toolbar};
-use crate::gizmo::{Drag, Gizmo, Handle, Tool};
+use crate::gizmo::{Gizmo, Handle, Snap};
 use crate::state::{Colliders, Edit, Editor};
 use crate::texts::{self, Text, label, note};
 
@@ -26,15 +28,10 @@ pub struct Viewport {
     /// In points.
     size: Vec2,
     flying: bool,
-    pull: Option<Pull>,
-}
-
-/// A handle in the hand.
-struct Pull {
-    /// Only this one is moved, whatever is selected meanwhile.
-    entity: String,
-    handle: Handle,
-    drag: Drag,
+    handles: Handles,
+    nudge: Nudge,
+    /// Esc was already used in this frame.
+    escaped: bool,
 }
 
 /// Between the world and the screen.
@@ -48,11 +45,6 @@ struct Lens<'a> {
 impl Lens<'_> {
     fn on_screen(&self, at: Vec2) -> Pos2 {
         self.rect.min + vec2(at.x, at.y)
-    }
-
-    fn point(&self, point: Vec3) -> Option<Pos2> {
-        let at = self.editor.view.project(point, self.size)?;
-        Some(self.on_screen(at))
     }
 
     fn line(&self, line: [Vec3; 2], stroke: impl Into<Stroke>) {
@@ -73,13 +65,18 @@ impl Viewport {
         self.flying
     }
 
-    /// Lets go of a handle. Returns whether one was being pulled.
-    pub fn cancel(&mut self) -> bool {
-        self.pull.take().is_some()
+    /// Whether Esc already gave up on something in this frame, such as a handle.
+    pub fn take_escape(&mut self) -> bool {
+        std::mem::take(&mut self.escaped)
     }
 
     pub fn is_pulling(&self) -> bool {
-        self.pull.is_some()
+        self.handles.is_pulling()
+    }
+
+    /// Someone else goes on from here: what the keys did is done.
+    pub fn settle(&mut self, editor: &mut Editor) {
+        self.nudge.settle(editor);
     }
 
     pub fn show(
@@ -117,10 +114,22 @@ impl Viewport {
         let playing = pass.editor.is_playing();
         if playing {
             self.flying = false;
-            self.pull = None;
+            self.nudge.settle(pass.editor);
+            self.handles.forget();
         } else {
+            // All of it before anything is drawn: the lines over the picture and
+            // the picture itself are then of the same moment.
             self.navigate(ui, pass.editor, &response);
-            self.pull(ui, pass, &response);
+            let listens = pass.keys
+                && !self.flying
+                && !self.handles.is_pulling()
+                // A handle may be taken in this very frame.
+                && !ui.input(|input| input.pointer.any_pressed())
+                && ui.memory(|memory| memory.focused().is_none());
+            self.escaped = self.nudge.update(ui, pass.editor, listens);
+            self.handles.update(ui, pass, &response, self.size);
+            self.escaped |= self.handles.take_escape();
+            self.select(ui, pass, &response);
             self.place(ui, pass, &response);
         }
         output.look = self.flying;
@@ -150,9 +159,25 @@ impl Viewport {
             }
         }
         selection(&lens);
-        self.markers(ui, pass, &painter, rect, &response);
+        let gizmo = pass.editor.gizmo(self.size).filter(|_| !playing);
+        let hot = self.hot(ui, gizmo.as_ref(), &response);
+        self.markers(ui, pass, &painter, rect, &response, (gizmo.as_ref(), hot));
         if !playing {
-            self.handles(ui, pass, &painter, rect, &response);
+            self.handles.draw(ui, pass, rect, gizmo.as_ref(), hot);
+        }
+        if let Some((caption, value)) = self.nudge.told()
+            && let Some(center) = gizmo.as_ref().and_then(Gizmo::center)
+        {
+            let at = rect.min + vec2(center.x + 20.0, center.y - 44.0);
+            let area = tag(
+                &painter,
+                rect,
+                at,
+                caption.get(pass.language),
+                &value,
+                theme::EDGE,
+            );
+            pass.mark_rect(ui, "viewport/value", area, false);
         }
 
         self.notes(ui, pass, rect, &mut kinds);
@@ -167,7 +192,7 @@ impl Viewport {
         let pressed = ui.input(|input| input.pointer.button_pressed(PointerButton::Secondary));
         if !held {
             self.flying = false;
-        } else if pressed && response.contains_pointer() && self.pull.is_none() {
+        } else if pressed && response.contains_pointer() && !self.handles.is_pulling() {
             self.flying = true;
             // The keys are for the camera now, not for a field.
             if let Some(id) = ui.memory(|memory| memory.focused()) {
@@ -217,71 +242,24 @@ impl Viewport {
         Some(Vec2::new(at.x, at.y))
     }
 
-    /// Selects with a click, and changes the selection with its handles.
-    fn pull(&mut self, ui: &Ui, pass: &mut Pass<'_>, response: &Response) {
-        let editor = &mut *pass.editor;
-        let (origin, now, ctrl, down) = ui.input(|input| {
-            let pointer = &input.pointer;
-            (
-                pointer.press_origin(),
-                pointer.interact_pos(),
-                input.modifiers.command,
-                pointer.primary_down(),
-            )
-        });
-        let now = self.cursor(response, now);
-        let lost = self.pull.take_if(|pull| {
-            let selected = editor.selection() == Some(pull.entity.as_str());
-            !selected || !(down || response.drag_stopped())
-        });
-        if let Some(lost) = lost
-            && editor
-                .draft()
-                .is_some_and(|draft| draft.entity == lost.entity)
+    /// Selects with a click on anything but a handle.
+    fn select(&self, ui: &Ui, pass: &mut Pass<'_>, response: &Response) {
+        let now = ui.input(|input| input.pointer.interact_pos());
+        if response.clicked_by(PointerButton::Primary)
+            && !self.handles.took()
+            && let Some(now) = self.cursor(response, now)
         {
-            editor.perform(Edit::Cancel);
+            let found = pass.editor.pick(now, self.size);
+            pass.edits.push(Edit::Select(found));
         }
-        if response.drag_started_by(PointerButton::Primary)
-            && let Some(entity) = editor.selection().map(str::to_owned)
-            && let Some(origin) = self.cursor(response, origin)
-            && let Some(gizmo) = editor.gizmo(self.size)
-            && let Some(handle) = gizmo.handle_at(&editor.view, self.size, origin)
-        {
-            let ray = editor.view.ray(origin, self.size);
-            self.pull = gizmo.grab(handle, ray).map(|drag| Pull {
-                entity,
-                handle,
-                drag,
-            });
-        }
-        if let Some(pull) = &mut self.pull
-            && let Some(now) = now
-        {
-            let ray = editor.view.ray(now, self.size);
-            if let Some(transform) = pull.drag.update(ray, editor.snap(ctrl)) {
-                // At once, or the handles would stay a frame behind the picture.
-                editor.perform(Edit::Draft {
-                    entity: pull.entity.clone(),
-                    component: ComponentData::Transform(transform),
-                });
-            }
-            // Esc ends a drag of egui too, but it is to drop what was done.
-            let dropped = ui.input(|input| input.key_pressed(Key::Escape));
-            if response.drag_stopped() && !dropped {
-                self.pull = None;
-                pass.edits.push(Edit::Commit);
-            }
-        } else if response.clicked_by(PointerButton::Primary)
-            && let Some(now) = now
-        {
-            let gizmo = editor.gizmo(self.size);
-            let on_handle =
-                gizmo.is_some_and(|gizmo| gizmo.handle_at(&editor.view, self.size, now).is_some());
-            if !on_handle {
-                let found = editor.pick(now, self.size);
-                pass.edits.push(Edit::Select(found));
-            }
-        }
+    }
+
+    /// The handle under the mouse, if it would take it.
+    fn hot(&self, ui: &Ui, gizmo: Option<&Gizmo>, response: &Response) -> Option<Handle> {
+        let hover = ui.input(|input| input.pointer.hover_pos());
+        let hover = self.cursor(response, hover.filter(|_| response.contains_pointer()))?;
+        let free = !self.flying && !self.handles.is_pulling();
+        gizmo.filter(|_| free)?.handle_at(hover)
     }
 
     /// Puts a model that was dropped here or chosen in the list.
@@ -307,6 +285,7 @@ impl Viewport {
         painter: &Painter,
         rect: Rect,
         view: &Response,
+        (gizmo, hot): (Option<&Gizmo>, Option<Handle>),
     ) {
         let selection = pass.editor.selection().map(str::to_owned);
         let markers: Vec<(String, Pos2)> = pass
@@ -324,7 +303,7 @@ impl Viewport {
             let area = Rect::from_center_size(at, vec2(24.0, 24.0));
             let mark = format!("viewport/marker/{id}");
             let mut hovered = false;
-            if selected || self.flying || self.pull.is_some() || !view.enabled() {
+            if selected || self.flying || hot.is_some() || self.is_pulling() || !view.enabled() {
                 // The handles are there.
                 pass.mark_rect(ui, &mark, area, false);
             } else {
@@ -343,6 +322,11 @@ impl Viewport {
             } else {
                 theme::TEXT
             };
+            // The handle that sizes everything is there.
+            let parts = gizmo.filter(|_| selected).map(Gizmo::parts);
+            if parts.is_some_and(|parts| parts.iter().any(|part| part.handle == Handle::All)) {
+                continue;
+            }
             painter.circle(at, 12.0, VEIL, Stroke::new(1.0, color));
             sign(painter, at, record, color);
             if selected || hovered {
@@ -353,46 +337,6 @@ impl Viewport {
                 painter.rect_filled(back, theme::RADIUS, VEIL);
                 painter.galley(back.min + vec2(6.0, 2.0), galley, theme::BRIGHT);
             }
-        }
-    }
-
-    fn handles(
-        &self,
-        ui: &Ui,
-        pass: &mut Pass<'_>,
-        painter: &Painter,
-        rect: Rect,
-        response: &Response,
-    ) {
-        let Some(gizmo) = pass.editor.gizmo(self.size) else {
-            return;
-        };
-        let hover = ui.input(|input| input.pointer.hover_pos());
-        let hover = self.cursor(response, hover.filter(|_| response.contains_pointer()));
-        let held = self.pull.as_ref().map(|pull| pull.handle);
-        let hot = held.or_else(|| {
-            let cursor = hover.filter(|_| !self.flying)?;
-            gizmo.handle_at(&pass.editor.view, self.size, cursor)
-        });
-        if hot.is_some() {
-            ui.ctx().set_cursor_icon(CursorIcon::Grab);
-        }
-        let lens = Lens {
-            editor: pass.editor,
-            painter: painter.clone(),
-            rect,
-            size: self.size,
-        };
-        let tool = lens.editor.options.tool;
-        let drawn = draw_handles(&lens, &gizmo, tool, hot);
-        for (handle, at) in drawn {
-            let name = match handle {
-                Handle::Axis(axis) => ["x", "y", "z"][axis],
-                Handle::Plane(axis) => ["yz", "xz", "xy"][axis],
-                Handle::All => "all",
-            };
-            let area = Rect::from_center_size(at, vec2(8.0, 8.0));
-            pass.mark_rect(ui, &format!("viewport/handle/{name}"), area, true);
         }
     }
 
@@ -432,9 +376,10 @@ impl Viewport {
         }
         let hint = if self.flying {
             note::FLYING_HINT.get(language).to_owned()
-        } else if self.pull.is_some() {
-            let values = dragged_values(pass.editor);
-            format!("{values}   {}", note::DRAG_HINT.get(language))
+        } else if let Some(hint) = self.handles.hint() {
+            hint.get(language).to_owned()
+        } else if self.nudge.told().is_some() {
+            note::NUDGE_HINT.get(language).to_owned()
         } else {
             note::FLY_HINT.get(language).to_owned()
         };
@@ -453,26 +398,21 @@ impl Viewport {
 fn tools(ui: &mut Ui, pass: &mut Pass<'_>) {
     let language = pass.language;
     ui.horizontal_wrapped(|ui| {
-        for (name, tool) in [
-            ("move", Tool::Move),
-            ("turn", Tool::Turn),
-            ("scale", Tool::Scale),
-        ] {
-            let selected = pass.editor.options.tool == tool;
-            let act = Act::Tool(tool);
-            let button = egui::Button::new(texts::tool(tool).get(language)).selected(selected);
-            let response = ui.add(button).on_hover_text(act.tip(language));
-            pass.mark(ui, &format!("tools/{name}"), &response);
-            if response.clicked() {
-                pass.acts.push(act);
-            }
+        let axes = pass.editor.options.axes;
+        let button = egui::Button::new(texts::axes(axes).get(language));
+        let button = button.min_size(vec2(130.0, theme::ROW));
+        let response = ui.add(button).on_hover_text(Act::Axes.tip(language));
+        pass.mark(ui, "tools/axes", &response);
+        if response.clicked() {
+            pass.acts.push(Act::Axes);
         }
         toolbar::gap(ui);
-        let tip = texts::snap(language, pass.editor.options.snap);
         let response = ui
             .checkbox(&mut pass.editor.options.snapping, label::SNAP.get(language))
-            .on_hover_text(tip);
+            .on_hover_text(note::SNAP_HELP.get(language));
         pass.mark(ui, "tools/snap", &response);
+        steps(ui, pass);
+        toolbar::gap(ui);
         let response = ui
             .checkbox(&mut pass.editor.options.grid, label::GRID.get(language))
             .on_hover_text(note::GRID_HELP.get(language));
@@ -508,6 +448,44 @@ fn tools(ui: &mut Ui, pass: &mut Pass<'_>) {
         toolbar::gap(ui);
         toolbar::act(ui, pass, "tools/frame", label::FRAME, Act::Frame);
     });
+}
+
+/// How far apart what is snapped to is. To choose one is to want it.
+fn steps(ui: &mut Ui, pass: &mut Pass<'_>) {
+    let snap = pass.editor.options.snap;
+    let lists = [
+        ("meters", &Snap::METERS[..], snap.meters),
+        ("degrees", &Snap::DEGREES[..], snap.degrees),
+    ];
+    for (name, choices, now) in lists {
+        let text = |step| match name {
+            "meters" => texts::distance(step),
+            _ => texts::angle(step),
+        };
+        let mark = format!("tools/snap/{name}");
+        let combo = ComboBox::from_id_salt(&mark)
+            .selected_text(text(now))
+            .width(78.0)
+            .show_ui(ui, |ui| {
+                for &choice in choices {
+                    let response = ui.selectable_label(choice == now, text(choice));
+                    pass.mark(ui, &format!("{mark}/{choice}"), &response);
+                    if response.clicked() {
+                        let options = &mut pass.editor.options;
+                        options.snapping = true;
+                        if name == "meters" {
+                            options.snap.meters = choice;
+                        } else {
+                            options.snap.degrees = choice;
+                        }
+                    }
+                }
+            });
+        let combo = combo
+            .response
+            .on_hover_text(note::SNAP_HELP.get(pass.language));
+        pass.mark(ui, &mark, &combo);
+    }
 }
 
 /// With the scale of the lines over it, even while the panels are being resized
@@ -598,83 +576,6 @@ fn selection(lens: &Lens<'_>) {
             }
         }
     }
-}
-
-/// Draws the handles, and returns where to take each of them.
-fn draw_handles(
-    lens: &Lens<'_>,
-    gizmo: &Gizmo,
-    tool: Tool,
-    hot: Option<Handle>,
-) -> Vec<(Handle, Pos2)> {
-    let mut places = Vec::new();
-    for (handle, lines) in gizmo.handles() {
-        let is_hot = hot == Some(handle);
-        let color = match handle {
-            _ if is_hot => Color32::from_rgb(0xff, 0xe0, 0x66),
-            Handle::Axis(axis) | Handle::Plane(axis) => theme::AXES[axis],
-            Handle::All => theme::TEXT,
-        };
-        let points: Vec<[Pos2; 2]> = lines
-            .iter()
-            .filter_map(|&line| lens.editor.view.line(line, lens.size))
-            .map(|ends| ends.map(|end| lens.on_screen(end)))
-            .collect();
-        let Some(last) = points.last() else {
-            continue;
-        };
-        if let Handle::Axis(_) = handle {
-            // A dark edge keeps it apart from a picture of any color.
-            for ends in &points {
-                let edge = Stroke::new(5.0, Color32::from_black_alpha(90));
-                lens.painter.line_segment(*ends, edge);
-            }
-            let width = if is_hot { 3.5 } else { 2.5 };
-            for ends in &points {
-                lens.painter.line_segment(*ends, Stroke::new(width, color));
-            }
-            let [from, to] = *last;
-            match tool {
-                Tool::Move => {
-                    let along = (to - from).normalized();
-                    let side = along.rot90() * 5.5;
-                    let head = vec![
-                        to + along * 9.0,
-                        to - along * 5.0 + side,
-                        to - along * 5.0 - side,
-                    ];
-                    let head = Shape::convex_polygon(head, color, Stroke::NONE);
-                    lens.painter.add(head);
-                    places.push((handle, to));
-                }
-                Tool::Scale => {
-                    let head = Rect::from_center_size(to, vec2(10.0, 10.0));
-                    lens.painter.rect_filled(head, 1.0, color);
-                    places.push((handle, to));
-                }
-                Tool::Turn => {
-                    // The side of the ring that is closest to the camera.
-                    let eye = lens.editor.view.camera.position;
-                    let near = lines.iter().map(|line| line[0]);
-                    let near = near.min_by(|a, b| a.distance(eye).total_cmp(&b.distance(eye)));
-                    if let Some(at) = near.and_then(|point| lens.point(point)) {
-                        places.push((handle, at));
-                    }
-                }
-            }
-        } else {
-            let corners: Vec<Pos2> = points.iter().map(|ends| ends[0]).collect();
-            let sum = corners
-                .iter()
-                .fold(egui::Vec2::ZERO, |sum, at| sum + at.to_vec2());
-            let center = (sum / corners.len() as f32).to_pos2();
-            let fill = color.gamma_multiply(if is_hot { 0.55 } else { 0.3 });
-            let edge = Stroke::new(1.5, color);
-            lens.painter.add(Shape::convex_polygon(corners, fill, edge));
-            places.push((handle, center));
-        }
-    }
-    places
 }
 
 /// How physics takes a collider.
@@ -821,22 +722,6 @@ fn veil(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) -> Response {
             ui.with_layout(Layout::left_to_right(Align::Center), contents);
         })
         .response
-}
-
-/// What the drag has given so far, as it will be in the file.
-fn dragged_values(editor: &Editor) -> String {
-    let Some(ComponentData::Transform(transform)) = editor.draft().map(|draft| &draft.component)
-    else {
-        return String::new();
-    };
-    let (name, value) = match editor.options.tool {
-        Tool::Move => ("position", transform.position),
-        Tool::Turn => ("rotation", transform.rotation),
-        Tool::Scale => ("scale", transform.scale),
-    };
-    let name = texts::field(editor.language, "Transform", name);
-    let [x, y, z] = value.map(super::widgets::shown);
-    format!("{name}  {x}  {y}  {z}")
 }
 
 /// What an entity without a shape is, in a few lines around `at`.

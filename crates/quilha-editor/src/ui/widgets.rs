@@ -181,7 +181,7 @@ pub fn shown(value: f32) -> String {
 }
 
 /// With a comma or a point, as people write.
-fn parse(text: &str) -> Option<f32> {
+pub fn parse(text: &str) -> Option<f32> {
     let text = text.trim().replace(',', ".");
     let value: f32 = text.parse().ok()?;
     // Adding zero turns -0 into 0.

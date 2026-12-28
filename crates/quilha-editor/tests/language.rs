@@ -80,6 +80,52 @@ fn the_same_clicks_do_the_same_in_each_language() {
     assert!(english.0.contains("Lamp") && english.0.contains("Sphere"));
 }
 
+/// Takes a handle, types while it is held and lets it go.
+fn pull(editor: &mut Harness, handle: &str, typed: &str) {
+    let mark = format!("viewport/handle/{handle}");
+    let from = editor.find(&mark).unwrap().center();
+    let to = from + egui::vec2(20.0, 9.0);
+    let left = egui::PointerButton::Primary;
+    editor.frame(vec![egui::Event::PointerMoved(from)]).unwrap();
+    editor.button(from, left, true).unwrap();
+    editor.slide(from, to, 4).unwrap();
+    editor.write(typed).unwrap();
+    editor.button(to, left, false).unwrap();
+    editor.frame(Vec::new()).unwrap();
+}
+
+#[test]
+fn handles_and_values_are_the_same_in_each_language() {
+    let make = |language: Language| {
+        let folder = Folder::new(&format!("values-{}", language.code()), "models");
+        let mut editor = open(&folder, language)?;
+        editor.click("hierarchy/box").unwrap();
+        editor.press(Key::F, NONE).unwrap();
+        // The opposite face stays: it grows by 0.5 m to one side.
+        pull(&mut editor, "size-x", "1,5");
+        let sized = editor.editor().document().to_ron().unwrap();
+        assert!(sized.contains("(0.25, 0.0, 0.0)") && sized.contains("(1.5, 1.0, 1.0)"));
+        editor.type_into("viewport/value", "2.0").unwrap();
+        pull(&mut editor, "turn-y", "-7.5");
+        editor.type_into("viewport/value", "-22,5").unwrap();
+        editor.press(Key::PageUp, NONE).unwrap();
+        assert!(has(&editor, "viewport/value"));
+        let marks = editor.bench().marks().names().map(str::to_owned);
+        let marks: Vec<String> = marks.collect();
+        for _ in 0..60 {
+            editor.frame(Vec::new()).unwrap();
+        }
+        Some((editor.editor().document().to_ron().unwrap(), marks))
+    };
+    let (Some(english), Some(portuguese)) = (make(EN), make(PT)) else {
+        return;
+    };
+    assert_eq!(english, portuguese);
+    for part in ["(0.5, 0.01, 0.0)", "(0.0, -22.5, 0.0)", "(2.0, 1.0, 1.0)"] {
+        assert!(english.0.contains(part), "{part}: {}", english.0);
+    }
+}
+
 #[test]
 fn the_name_of_a_new_entity_is_in_the_language() {
     let folder = Folder::new("names", "models");
@@ -109,6 +155,7 @@ fn everything_in_sight_changes_at_once() {
         Create,
         SaveAs,
         Question,
+        Value,
     }
     let show = |what: Open, first: Language, then: Language| {
         let folder = Folder::new("change", "models");
@@ -131,6 +178,12 @@ fn everything_in_sight_changes_at_once() {
                 fs::write(folder.0.join("a.ron"), text.replace("Beam", "Ray")).unwrap();
                 editor.editor_mut().poll_disk();
                 assert!(editor.editor().conflict());
+            }
+            Open::Value => {
+                editor.click("hierarchy/box").unwrap();
+                editor.press(Key::F, NONE).unwrap();
+                pull(&mut editor, "x", "");
+                assert!(has(&editor, "viewport/value"));
             }
             Open::Create => editor.press(Key::A, Modifiers::SHIFT).unwrap(),
             Open::SaveAs => {
@@ -166,6 +219,7 @@ fn everything_in_sight_changes_at_once() {
         Open::Create,
         Open::SaveAs,
         Open::Question,
+        Open::Value,
     ] {
         let (Some(always), Some(changed)) = (show(what, EN, EN), show(what, PT, EN)) else {
             return;

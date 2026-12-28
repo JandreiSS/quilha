@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::gizmo::Snap;
+use crate::gizmo::{Axes, Snap};
 use crate::state::{Colliders, Editor, Options};
 use crate::texts::Language;
 
@@ -27,9 +27,10 @@ pub struct Preferences {
     version: u32,
     /// `None` until one is chosen: then it is the one of the system.
     pub language: Option<Language>,
+    pub axes: Axes,
     pub snapping: bool,
-    /// Meters, degrees and scale.
-    pub snap: [f64; 3],
+    /// Meters and degrees.
+    pub snap: [f64; 2],
     pub colliders: Colliders,
     pub grid: bool,
     pub panels: PanelSizes,
@@ -52,8 +53,9 @@ impl Default for Preferences {
         let mut new = Self {
             version: VERSION,
             language: None,
+            axes: Axes::default(),
             snapping: false,
-            snap: [0.0; 3],
+            snap: [0.0; 2],
             colliders: Colliders::default(),
             grid: false,
             panels: PanelSizes::default(),
@@ -66,13 +68,10 @@ impl Default for Preferences {
 
 impl Preferences {
     fn take(&mut self, options: &Options) {
-        let Snap {
-            meters,
-            degrees,
-            scale,
-        } = options.snap;
+        let Snap { meters, degrees } = options.snap;
+        self.axes = options.axes;
         self.snapping = options.snapping;
-        self.snap = [meters, degrees, scale];
+        self.snap = [meters, degrees];
         self.colliders = options.colliders;
         self.grid = options.grid;
     }
@@ -150,17 +149,13 @@ impl Store {
         self.language = language.unwrap_or(self.language);
         editor.language = self.language;
         let chosen = &self.preferences;
-        let [meters, degrees, scale] = chosen.snap;
+        let [meters, degrees] = chosen.snap;
         editor.options = Options {
+            axes: chosen.axes,
             snapping: chosen.snapping,
-            snap: Snap {
-                meters,
-                degrees,
-                scale,
-            },
+            snap: Snap { meters, degrees },
             colliders: chosen.colliders,
             grid: chosen.grid,
-            ..editor.options
         };
     }
 
@@ -318,7 +313,11 @@ mod tests {
         editor.language = other(first);
         editor.options.grid = true;
         editor.options.colliders = Colliders::All;
-        editor.options.snap.meters = 0.5;
+        assert!(!editor.options.snapping, "free until it is wanted");
+        editor.options.axes = Axes::World;
+        editor.options.snapping = true;
+        editor.options.snap.meters = 0.05;
+        editor.options.snap.degrees = 22.5;
         editor.perform(Edit::New {
             path: "a.ron".to_owned(),
             discard: true,
@@ -391,7 +390,7 @@ mod tests {
     fn what_makes_no_sense_is_not_taken() {
         let folder = Folder::new("odd");
         folder.write(
-            "(version: 1, grid: true, more: [1], snap: (0.0, inf, 1.0), \
+            "(version: 1, grid: true, more: [1], snap: (0.0, inf), \
              panels: (hierarchy: Some(NaN), bottom: Some(-3.0), inspector: Some(400.0)))",
         );
         let store = folder.store();
