@@ -38,6 +38,14 @@ pub enum EngineError {
     )]
     NothingToBake { path: PathBuf },
 
+    /// The file where the light would go is something else.
+    #[error(
+        "{} is not a light file of Quilha, so it was not replaced. Move it away, or save the \
+         scene under another name",
+        path.display()
+    )]
+    NotOurLight { path: PathBuf },
+
     #[error(transparent)]
     Light(#[from] LightFileError),
 
