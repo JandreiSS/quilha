@@ -35,12 +35,12 @@ enum Command {
         #[arg(long)]
         frames: Option<u64>,
         /// Play a scene file with rules: walk with its Walker and simulate its
-        /// physics, or the rules of the workshop for its scene. Esc pauses, and
+        /// physics, or the rules of the workshop or grove for their scenes. Esc pauses, and
         /// the window closes it
         #[arg(long)]
         game: bool,
         /// Save what the player does as a script for `play`, when it closes.
-        /// Only for a game: workshop, or a file.ron with --game
+        /// Only for a game: workshop, grove, or a file.ron with --game
         #[arg(long, value_name = "SCRIPT", value_parser = parse_ron)]
         record: Option<PathBuf>,
     },
@@ -193,10 +193,11 @@ struct ViewArgs {
 
 impl ViewArgs {
     /// The scene with rules, for `run --game` and `run --record`. `flag` is
-    /// whether --game was given: the workshop needs none.
+    /// whether --game was given: the workshop and the grove need none.
     fn game(&self, flag: bool) -> Result<AnyGame, CliError> {
         let source = match &self.scene {
             SceneSource::Named(SceneName::Workshop) => GameSource::Named(GameName::Workshop),
+            SceneSource::Named(SceneName::Grove) => GameSource::Named(GameName::Grove),
             SceneSource::File(path) if flag => GameSource::File(path.clone()),
             _ if flag => return Err(CliError::GameWithoutFile),
             _ => return Err(CliError::RecordWithoutGame),
@@ -224,6 +225,7 @@ impl ViewArgs {
             SceneName::Demo => Box::new(BasicDemo::default()),
             SceneName::Triangle => Box::new(TriangleDemo),
             SceneName::Workshop => Box::new(open_workshop(Path::new(demo_workshop::SCENE))?),
+            SceneName::Grove => Box::new(open_grove()?),
         })
     }
 }
@@ -233,6 +235,16 @@ type AnyGame = GameApp<Box<dyn Game>>;
 fn open_workshop(scene: &Path) -> Result<AnyGame, CliError> {
     if !scene.is_file() {
         return Err(CliError::NoWorkshop {
+            path: scene.to_owned(),
+        });
+    }
+    open_game(scene)
+}
+
+fn open_grove() -> Result<AnyGame, CliError> {
+    let scene = Path::new(demo_catalog::GROVE);
+    if !scene.is_file() {
+        return Err(CliError::NoGrove {
             path: scene.to_owned(),
         });
     }
@@ -262,6 +274,8 @@ enum SceneName {
     ModelOrtho,
     /// A game: a workshop with a door and things to push and carry
     Workshop,
+    /// A 2D game: crossing a grove at dusk and lighting its lanterns
+    Grove,
 }
 
 /// The scenes with rules of their own.
@@ -269,6 +283,8 @@ enum SceneName {
 enum GameName {
     /// A workshop with a door and things to push and carry
     Workshop,
+    /// A 2D game: crossing a grove at dusk and lighting its lanterns
+    Grove,
 }
 
 #[derive(Clone)]
@@ -281,6 +297,7 @@ impl GameSource {
     fn open(&self) -> Result<AnyGame, CliError> {
         match self {
             Self::Named(GameName::Workshop) => open_workshop(Path::new(demo_workshop::SCENE)),
+            Self::Named(GameName::Grove) => open_grove(),
             Self::File(path) => open_game(path),
         }
     }
@@ -395,6 +412,12 @@ enum CliError {
         path.display()
     )]
     NoWorkshop { path: PathBuf },
+    #[error(
+        "the grove is not in {}. Its scene and images are read from the repository: run this \
+         from its root folder",
+        path.display()
+    )]
+    NoGrove { path: PathBuf },
     #[error(
         "--record only works with a game, for example: run workshop --record out/tour.ron, or \
          run scene.ron --game --record out/tour.ron"

@@ -5,18 +5,25 @@ mod walkabout;
 use std::ffi::OsStr;
 use std::path::Path;
 
+use demo_grove::Grove;
 use demo_workshop::Workshop;
 use quilha_engine::scene::Document;
 use quilha_engine::{EngineError, Game, GameApp};
 
 pub use walkabout::Walkabout;
 
+/// The scene of the grove, from the root of the repository.
+pub use demo_grove::SCENE as GROVE;
+
 /// Starts the game of the scene: the one it belongs to, or [`Walkabout`] for any
-/// other. The workshop is known by its file, so a copy saved under another name
-/// is just a scene.
+/// other. The workshop and the grove are known by their files, so a copy saved
+/// under another name is just a scene.
 pub fn open_game(document: &Document) -> Result<GameApp<Box<dyn Game>>, EngineError> {
-    let (title, game): (String, Box<dyn Game>) = if document.path().is_some_and(is_workshop) {
+    let is = |scene| document.path().is_some_and(|path| ends_in(path, scene));
+    let (title, game): (String, Box<dyn Game>) = if is(demo_workshop::SCENE) {
         ("Quilha - oficina".to_owned(), Box::new(Workshop::default()))
+    } else if is(GROVE) {
+        ("Quilha - bosque".to_owned(), Box::new(Grove::default()))
     } else {
         let file = document.path().and_then(Path::file_name);
         let title = file.map_or_else(
@@ -28,14 +35,14 @@ pub fn open_game(document: &Document) -> Result<GameApp<Box<dyn Game>>, EngineEr
     GameApp::open(title, document, game)
 }
 
-/// Whether `path`, absolute or from the folder of the process, ends in
-/// [`demo_workshop::SCENE`]. Compared part by part, so either slash will do.
-fn is_workshop(path: &Path) -> bool {
+/// Whether `path`, absolute or from the folder of the process, ends in `scene`.
+/// Compared part by part, so either slash will do.
+fn ends_in(path: &Path, scene: &str) -> bool {
     let Ok(path) = std::path::absolute(path) else {
         return false;
     };
     let mut own = path.components().rev();
-    let mut wanted = Path::new(demo_workshop::SCENE).components().rev();
+    let mut wanted = Path::new(scene).components().rev();
     wanted.all(|wanted| {
         own.next()
             .is_some_and(|own| same_name(own.as_os_str(), wanted.as_os_str()))
@@ -61,6 +68,22 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join(demo_workshop::SCENE)
+    }
+
+    fn is_workshop(path: &Path) -> bool {
+        ends_in(path, demo_workshop::SCENE)
+    }
+
+    #[test]
+    fn the_grove_gets_its_rules() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(GROVE);
+        let document = Document::open(path).unwrap();
+        let game = open_game(&document).unwrap();
+        assert_eq!(quilha_engine::App::title(&game), "Quilha - bosque");
+        // The keys at the bottom, which `Walkabout` does not show.
+        assert!(!game.game().overlay().items.is_empty());
     }
 
     #[test]
