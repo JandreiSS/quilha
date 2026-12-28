@@ -176,9 +176,26 @@ impl Project {
 
     /// `Model.path` for a model of the project used in `scene`.
     pub fn model_path(&self, scene: &Path, model: &str) -> Result<String, ProjectError> {
-        self.existing(model)?;
-        if !has_extension(Path::new(model), &["gltf", "glb"]) {
-            return Err(refused(model, "is not a model. Use a .gltf or .glb file"));
+        let refusal = "is not a model. Use a .gltf or .glb file";
+        self.path_from(scene, model, &["gltf", "glb"], refusal)
+    }
+
+    /// `Sprite.image` for an image of the project used in `scene`.
+    pub fn image_path(&self, scene: &Path, image: &str) -> Result<String, ProjectError> {
+        self.path_from(scene, image, &["png"], "is not an image. Use a .png file")
+    }
+
+    /// The way from the folder of `scene` to a file of the project.
+    fn path_from(
+        &self,
+        scene: &Path,
+        file: &str,
+        extensions: &[&str],
+        refusal: &str,
+    ) -> Result<String, ProjectError> {
+        self.existing(file)?;
+        if !has_extension(Path::new(file), extensions) {
+            return Err(refused(file, refusal));
         }
         let folder = self.folder_of(scene).ok_or_else(|| {
             let name = scene.file_name().unwrap_or_default().to_string_lossy();
@@ -187,7 +204,7 @@ impl Project {
                 "is a scene outside the project. Save it inside first",
             )
         })?;
-        let target: Vec<&str> = model.split(['/', '\\']).collect();
+        let target: Vec<&str> = file.split(['/', '\\']).collect();
         // The file name stays, even where a folder has the same one.
         let common = folder
             .iter()

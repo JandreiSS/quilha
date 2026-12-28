@@ -250,6 +250,20 @@ impl Document {
         Ok(outcomes)
     }
 
+    /// As [`Self::apply_all`], for edits of entities that are one step to undo,
+    /// such as a component that only comes along with another.
+    pub fn apply_as_one(&mut self, commands: Vec<Command>) -> Result<(), BatchError> {
+        let (before, undo) = (self.entities.clone(), self.undo.clone());
+        self.apply_all(commands)?;
+        self.undo = undo;
+        let change = Change::between(&before, &self.entities);
+        if !change.is_empty() {
+            let back = Step::new(&self.entities, &before, change.reversed());
+            remember(&mut self.undo, back);
+        }
+        Ok(())
+    }
+
     fn load(&mut self, path: &Path, discard_changes: bool) -> Result<Vec<String>, SceneErrors> {
         if self.is_modified() && !discard_changes {
             return Err(Problem::UnsavedChanges.into());
