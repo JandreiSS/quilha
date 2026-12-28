@@ -25,12 +25,23 @@ const PATIENCE: u32 = 8;
 /// What stops the editor.
 #[derive(Debug, thiserror::Error)]
 pub enum EditorError {
-    #[error(transparent)]
+    #[error("{}", crate::pt::engine_error(.0))]
     Engine(#[from] EngineError),
-    #[error(transparent)]
+    #[error("{}", crate::pt::render_error(.0))]
     Render(#[from] RenderError),
     #[error("{}", crate::pt::project_error(.0))]
     Project(#[from] ProjectError),
+    /// The editor had to end. Both are whole sentences.
+    #[error("{cause}\n{kept}")]
+    Stopped { cause: String, kept: String },
+    /// Already in Portuguese.
+    #[error("{0}")]
+    Scene(String),
+    #[error(
+        "a cena a testar não chegou: {0}. A opção --play é usada pelo próprio editor, que manda a \
+         cena pela entrada padrão. Abra a cena no editor e use Testar"
+    )]
+    NoScene(String),
     #[error("não há um controle {name:?} na tela. Parecidos: {close}")]
     NoMark { name: String, close: String },
     #[error("{0:?} está fora da tela. Use uma imagem maior, ou abra o painel dele")]

@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
-use quilha_editor::{Edit, EditorError, Harness, Level};
+use quilha_editor::{ERROR_MARK, Edit, Editor, EditorError, Harness, Level, open_window, play};
+use quilha_engine::Project;
 
 /// Editor visual de cenas da Quilha
 #[derive(Parser)]
@@ -25,6 +26,15 @@ struct Cli {
     /// Seleciona esta entidade antes da imagem
     #[arg(long, value_name = "ID", requires = "shot")]
     select: Option<String>,
+    /// Abre a janela sem tomar o foco, para quem só vai olhar
+    #[arg(long, hide = true, conflicts_with_all = ["shot", "play"])]
+    inactive: bool,
+    /// Joga a cena que vem pela entrada padrão. O editor usa em Testar
+    #[arg(long, hide = true, conflicts_with = "shot")]
+    play: bool,
+    /// Em vez de abrir a janela do jogo, dá esta quantidade de passos
+    #[arg(long, hide = true, value_name = "PASSOS", requires = "play")]
+    steps: Option<u64>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -42,10 +52,6 @@ enum CliError {
     NoEntity { id: String, known: String },
     #[error("não foi possível salvar {path}: {error}. Confira a pasta e as permissões")]
     Save { path: PathBuf, error: String },
-    #[error(
-        "a janela do editor ainda não existe. Use --shot editor.png para ver a cena em uma imagem"
-    )]
-    NoWindow,
 }
 
 fn main() -> ExitCode {
@@ -54,23 +60,48 @@ fn main() -> ExitCode {
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("erro: {error}");
+            eprintln!("{ERROR_MARK}{error}");
             ExitCode::FAILURE
         }
     }
 }
 
 fn run(cli: Cli) -> Result<(), CliError> {
-    let shot = cli.shot.as_deref().ok_or(CliError::NoWindow)?;
     let folder = |path: &Path| {
         let path = path.to_owned();
         move |error| CliError::Folder { path, error }
     };
     // It is given from here, and not from the project.
-    let shot = std::path::absolute(shot).map_err(folder(shot))?;
+    let shot = match &cli.shot {
+        Some(shot) => Some(std::path::absolute(shot).map_err(folder(shot))?),
+        None => None,
+    };
     // From inside of it every path is short, in the documents and in what is told.
     std::env::set_current_dir(&cli.project).map_err(folder(&cli.project))?;
 
+    if cli.play {
+        return Ok(play(cli.scene.as_deref().map(Path::new), cli.steps)?);
+    }
+    match shot {
+        Some(shot) => save_shot(&cli, &shot),
+        None => edit(&cli),
+    }
+}
+
+/// A scene that does not open is told in the window, where another can be chosen.
+fn edit(cli: &Cli) -> Result<(), CliError> {
+    let project = Project::open(Path::new(".")).map_err(EditorError::from)?;
+    let mut editor = Editor::new(project);
+    if let Some(path) = &cli.scene {
+        editor.perform(Edit::Open {
+            path: path.clone(),
+            discard: false,
+        });
+    }
+    Ok(open_window(editor, !cli.inactive)?)
+}
+
+fn save_shot(cli: &Cli, shot: &Path) -> Result<(), CliError> {
     let mut editor = Harness::open(Path::new("."), cli.scene.as_deref(), cli.size)?;
     let notices = editor.editor().notices().iter();
     let errors = notices.filter(|notice| notice.level == Level::Error);
@@ -78,7 +109,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
     if !errors.is_empty() {
         return Err(CliError::Scene(errors.join("\n")));
     }
-    if let Some(id) = cli.select {
+    if let Some(id) = cli.select.clone() {
         let document = editor.editor().document();
         if document.entity(&id).is_none() {
             let known = document.entities().iter().map(|record| record.id.as_str());
@@ -91,14 +122,14 @@ fn run(cli: Cli) -> Result<(), CliError> {
     editor.settle()?;
     let image = editor.image()?;
     let failed = |error: String| CliError::Save {
-        path: shot.clone(),
+        path: shot.to_owned(),
         error,
     };
     if let Some(folder) = shot.parent() {
         std::fs::create_dir_all(folder).map_err(|error| failed(error.to_string()))?;
     }
     image
-        .save(&shot)
+        .save(shot)
         .map_err(|error| failed(error.to_string()))?;
     println!("{}", shot.display());
     Ok(())

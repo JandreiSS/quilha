@@ -7,8 +7,9 @@
 
 use std::fmt::Write;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use quilha_engine::render::RenderError;
 use quilha_engine::scene::{
     ComponentKind, ComponentSchema, FieldSchema, LightStatus, Problem, SceneError, SceneErrors,
     VariantSchema,
@@ -126,7 +127,8 @@ pub mod text {
     pub const NOTHING_TO_BAKE: &str = "Esta cena não usa luz pré-calculada. Acrescente um \
         LightVolume a uma entidade, com Transform.scale do tamanho da sala";
     pub const NO_WALKER: &str = "Esta cena não tem um Walker, então o teste abre com a câmera \
-        livre e sem física. Acrescente um Walker para andar por ela";
+        livre e sem física. Voe com o botão direito e W A S D, e saia com Esc. Acrescente um \
+        Walker para andar por ela";
 
     pub const PLAYING: &str = "Jogo em andamento";
     pub const PLAYING_MORE: &str = "A cena fica parada aqui até o teste terminar";
@@ -336,6 +338,139 @@ pub(crate) fn model_left_behind(path: &str, users: usize) -> String {
 /// Of [`Preview::model_errors`](quilha_engine::scene::Preview::model_errors).
 pub fn model_error(path: &str, error: &str) -> String {
     format!("O modelo {path:?} não abriu. Corrija o arquivo e use Tentar de novo. Detalhe: {error}")
+}
+
+/// What stops the editor, the game or the bake. What only a programmer could
+/// cause is shown in English.
+pub fn engine_error(error: &EngineError) -> String {
+    match error {
+        EngineError::Render(error) => render_error(error),
+        EngineError::Asset(error) => {
+            format!("Um modelo da cena não abriu. Corrija o arquivo ou o caminho. Detalhe: {error}")
+        }
+        EngineError::Model { path, source } => format!(
+            "A placa de vídeo não aceitou o modelo {}. Use um modelo mais simples. Detalhe: {}",
+            path.display(),
+            render_error(source)
+        ),
+        EngineError::EventLoop(error) => format!(
+            "O sistema de janelas falhou. É preciso uma sessão com tela para abrir uma janela. \
+             Detalhe: {error}"
+        ),
+        EngineError::Window(error) => format!(
+            "Não foi possível criar a janela. Feche outros programas e tente de novo. Detalhe: \
+             {error}"
+        ),
+        EngineError::NoSceneFile => text::NO_PATH.to_owned(),
+        EngineError::NothingToBake { .. } => text::NOTHING_TO_BAKE.to_owned(),
+        EngineError::NoEntity { id } => format!(
+            "A cena não tem uma entidade com o id {id:?}, de que o jogo precisa. Acrescente uma \
+             com esse id"
+        ),
+        EngineError::SaveLight { path, source } => format!(
+            "Não foi possível gravar a luz em {} ({source}). Confira a pasta e as permissões",
+            path.display()
+        ),
+        _ => error.to_string(),
+    }
+}
+
+pub fn render_error(error: &RenderError) -> String {
+    match error {
+        RenderError::NoAdapter { tried } => format!(
+            "Nenhuma placa de vídeo compatível foi encontrada (tentativas: {tried}). Atualize o \
+             driver, ou escolha outra API com a variável WGPU_BACKEND (vulkan, dx12, metal ou gl)"
+        ),
+        RenderError::Device(error) => {
+            format!("A placa de vídeo recusou a conexão. Atualize o driver dela. Detalhe: {error}")
+        }
+        RenderError::Surface(_) | RenderError::SurfaceUnsupported => format!(
+            "A placa de vídeo não consegue desenhar nesta janela. Atualize o driver, ou escolha \
+             outra API com a variável WGPU_BACKEND. Detalhe: {error}"
+        ),
+        RenderError::ViewFormatsUnsupported(_) => format!(
+            "A placa de vídeo não consegue mostrar a cena dentro da janela. Use WGPU_BACKEND com \
+             vulkan, dx12 ou metal, ou atualize o driver. Detalhe: {error}"
+        ),
+        RenderError::UnknownBackend(name) => format!(
+            "WGPU_BACKEND={name} não é uma API conhecida. Use vulkan, dx12, metal ou gl, ou \
+             remova a variável"
+        ),
+        RenderError::DeviceLost(reason) => format!(
+            "A placa de vídeo parou de responder, ou o driver dela foi reiniciado. Abra o \
+             programa de novo e, se repetir, atualize o driver. Detalhe: {reason}"
+        ),
+        RenderError::OutOfMemory => "A memória da placa de vídeo acabou. Feche outros programas \
+             ou diminua a janela"
+            .to_owned(),
+        RenderError::InvalidBake(reason) => {
+            format!("Esta cena não pode ter a luz calculada como está. Detalhe: {reason}")
+        }
+        RenderError::Validation(reason) => format!(
+            "A placa de vídeo recusou o trabalho. Abra o programa de novo e, se repetir, atualize o \
+             driver ou relate com este detalhe: {reason}"
+        ),
+        _ => error.to_string(),
+    }
+}
+
+pub(crate) fn bake_failed(error: &EngineError) -> String {
+    format!("A luz não foi refeita. {}", engine_error(error))
+}
+
+/// Of a panic.
+pub(crate) fn broken(detail: &str) -> String {
+    format!("Algo quebrou por um defeito da Quilha. Relate com este detalhe: {detail}")
+}
+
+pub(crate) fn cannot_play(error: &io::Error) -> String {
+    format!(
+        "O teste não abriu ({error}). Confira se o programa quilha-editor ainda está onde foi \
+         aberto e tente de novo"
+    )
+}
+
+pub(crate) fn play_failed(text: &str) -> String {
+    format!("O teste parou: {text}")
+}
+
+pub(crate) fn play_crashed(code: Option<i32>, text: &str) -> String {
+    let code = code.map_or_else(|| "nenhum".to_owned(), |code| format!("{code:#x}"));
+    let mut said = format!(
+        "O teste fechou por um defeito (código {code}). A cena do editor não mudou. Relate como \
+         repetir"
+    );
+    if !text.is_empty() {
+        let _ = write!(said, ". Detalhe: {text}");
+    }
+    said
+}
+
+/// Of a game without rules. The frame rate comes after it.
+pub(crate) fn free_camera_title(file: Option<&str>) -> String {
+    let file = file.unwrap_or("cena nova");
+    format!("Quilha - {file} | Botão direito + W A S D voa, Esc fecha")
+}
+
+pub(crate) fn window_title(path: Option<&Path>, unsaved: bool) -> String {
+    // As in the list of files, on any system.
+    let scene = path.map(|path| path.display().to_string().replace('\\', "/"));
+    let scene = scene.unwrap_or_else(|| "cena nova".to_owned());
+    let mark = if unsaved { " (não salva)" } else { "" };
+    format!("{scene}{mark} - Editor da Quilha")
+}
+
+/// How [`recover`](crate::recover::recover) went.
+pub(crate) fn recovered(kept: Option<Result<PathBuf, String>>) -> String {
+    match kept {
+        None => "Não havia mudanças por salvar.".to_owned(),
+        Some(Ok(path)) => format!(
+            "As mudanças que não estavam salvas ficaram em {}. Abra esse arquivo no editor e use \
+             Salvar como para continuar.",
+            std::path::absolute(&path).unwrap_or(path).display()
+        ),
+        Some(Err(error)) => format!("As mudanças que não estavam salvas se perderam: {error}."),
+    }
 }
 
 pub(crate) fn bad_light(error: &EngineError) -> String {

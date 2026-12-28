@@ -11,7 +11,7 @@ use std::time::SystemTime;
 use quilha_engine::glam::{Mat4, Vec2, Vec3};
 use quilha_engine::render::{self, Camera, Gpu, OffscreenTarget, RenderError, Renderer};
 use quilha_engine::scene::{
-    self, Command, ComponentData, ComponentKind, DiskState, Document, LightStatus, Model, Preview,
+    Command, ComponentData, ComponentKind, DiskState, Document, LightStatus, Model, Preview,
     Problem, SceneErrors, Shape, Transform, light_path,
 };
 use quilha_engine::{EngineError, Input, Project};
@@ -948,8 +948,25 @@ impl Editor {
 
     /// Looks at the disk, for about once per second: takes what someone else
     /// wrote, or reports a conflict if there are changes here. Waits while
-    /// something is being changed or asked.
-    pub fn poll_disk(&mut self) {
+    /// something is being changed or asked. Returns whether there is something new
+    /// to show.
+    pub fn poll_disk(&mut self) -> bool {
+        let shown = |editor: &Self| {
+            (
+                editor.revision,
+                editor.next_notice,
+                editor.notices.len(),
+                editor.conflict.is_some(),
+                editor.has_unsaved(),
+                editor.light_stale,
+            )
+        };
+        let before = shown(self);
+        self.look_at_disk();
+        shown(self) != before
+    }
+
+    fn look_at_disk(&mut self) {
         if self.draft.is_some() || self.question.is_some() {
             return;
         }
@@ -1017,11 +1034,7 @@ impl Editor {
         if self.playing {
             return;
         }
-        let has_walker = |record: &scene::EntityRecord| {
-            let walker = record.component(ComponentKind::Walker);
-            walker.is_some()
-        };
-        if !self.document.entities().iter().any(has_walker) {
+        if !has_walker(&self.document) {
             self.tell(Level::Info, pt::text::NO_WALKER);
         }
         self.playing = true;
@@ -1262,6 +1275,12 @@ impl Version {
 fn light_stamp(document: &Document) -> Option<(u64, SystemTime)> {
     let found = fs::metadata(light_path(document.path()?)).ok()?;
     Some((found.len(), found.modified().ok()?))
+}
+
+/// Whether there is someone to walk with when the scene is played.
+pub(crate) fn has_walker(document: &Document) -> bool {
+    let mut records = document.entities().iter();
+    records.any(|record| record.component(ComponentKind::Walker).is_some())
 }
 
 pub(crate) fn with_extension(path: String) -> String {
