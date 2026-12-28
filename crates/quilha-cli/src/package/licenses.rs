@@ -31,6 +31,10 @@ const ACCEPTED: &[&str] = &[
     "Zlib",
 ];
 
+/// Crates that declare no license, each with the version and the license that
+/// reading its files showed. Say here how it was found. None is needed today.
+const UNDECLARED: &[(&str, &str, &str)] = &[];
+
 /// The crate whose fonts are in the program, and their licenses.
 const FONTS_CRATE: &str = "epaint_default_fonts";
 const FONT_LICENSES: &[&str] = &["OFL-1.1", "Ubuntu-font-1.0"];
@@ -159,6 +163,17 @@ fn one(tokens: &mut Tokens, has: &dyn Fn(&str) -> bool) -> Option<bool> {
     }
 }
 
+/// What the manifest of `package` declares, or what `known` found for it. A file
+/// called `LICENSE` can say anything, so it is not enough on its own.
+fn declared<'a>(package: &'a Package, known: &[(&str, &str, &'a str)]) -> Option<&'a str> {
+    package.license.as_deref().or_else(|| {
+        known
+            .iter()
+            .find(|(name, version, _)| (*name, *version) == (&package.name, &package.version))
+            .map(|&(_, _, license)| license)
+    })
+}
+
 /// The license texts in the folder of a crate, and whether any is a license and
 /// not only a notice.
 fn files_in(folder: &Path, license_file: Option<&Path>) -> Result<(Vec<PathBuf>, bool), CliError> {
@@ -245,11 +260,12 @@ fn collect(crates: &[Package]) -> Result<Licenses, CliError> {
                  its license"
             ))
         };
-        if let Some(expression) = &package.license {
-            let accepted = |license: &str| ACCEPTED.contains(&license) || extra.contains(&license);
-            if satisfied(expression, &accepted) != Some(true) {
-                return Err(unknown(&format!("it declares {expression:?}")));
-            }
+        let Some(expression) = declared(package, UNDECLARED) else {
+            return Err(unknown("its manifest declares none"));
+        };
+        let accepted = |license: &str| ACCEPTED.contains(&license) || extra.contains(&license);
+        if satisfied(expression, &accepted) != Some(true) {
+            return Err(unknown(&format!("it declares {expression:?}")));
         }
         let (files, licensed) = files_in(folder, package.license_file.as_deref())?;
         let mut texts = Vec::new();
@@ -267,11 +283,7 @@ fn collect(crates: &[Package]) -> Result<Licenses, CliError> {
             let text = text.replace("\r\n", "\n").trim().to_owned();
             licenses.texts.entry(text).or_default().insert(name.clone());
         }
-        if package
-            .license
-            .as_deref()
-            .is_some_and(|l| l.contains("MPL-2.0"))
-        {
+        if expression.contains("MPL-2.0") {
             licenses.notes.push(format!(
                 "{name} está sob a Mozilla Public License 2.0. O código-fonte desta versão exata \
                  está em https://crates.io/crates/{}/{}",
@@ -405,6 +417,7 @@ mod tests {
         let folder = TestFolder::new("unknown");
         for (license, file) in [
             (None, None),
+            (None, Some("LICENSE")),
             (Some("BSD-3-Clause"), None),
             (Some("Zlib"), None),
             (Some("GPL-3.0"), Some("LICENSE")),
@@ -419,6 +432,16 @@ mod tests {
             assert!(error.contains("strange 1.0.0"), "{license:?}: {error}");
             fs::remove_dir_all(folder.0.join("strange")).unwrap();
         }
+    }
+
+    #[test]
+    fn an_undeclared_license_is_known_only_by_name_and_version() {
+        let folder = TestFolder::new("undeclared");
+        let package = package(&folder, "quiet", None);
+        let known = |name, version| declared(&package, &[(name, version, "MIT")]);
+        assert_eq!(known("quiet", "1.0.0"), Some("MIT"));
+        assert_eq!(known("quiet", "2.0.0"), None);
+        assert_eq!(known("loud", "1.0.0"), None);
     }
 
     #[test]
