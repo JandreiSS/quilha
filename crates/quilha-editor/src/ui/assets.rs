@@ -7,8 +7,8 @@ use egui::{Align, Align2, FontId, Layout, Rect, RichText, ScrollArea, Sense, Ui,
 use quilha_engine::{Asset, AssetKind, Project};
 
 use super::{Pass, hierarchy, salted, theme, toolbar, widgets};
-use crate::pt;
 use crate::state::Edit;
+use crate::texts::{self, fold, label, note};
 
 /// Seconds between two looks at the folder.
 const REST: f64 = 5.0;
@@ -79,15 +79,24 @@ impl Assets {
     }
 
     pub fn show(&mut self, ui: &mut Ui, pass: &mut Pass<'_>) {
+        let language = pass.language;
         let now = ui.input(|input| input.time);
         self.look(pass.editor.project(), now);
         ui.horizontal(|ui| {
-            ui.label(theme::title(pt::label::ASSETS));
+            ui.label(theme::title(label::ASSETS.get(language)));
             ui.add_space(8.0);
             for (name, label, only) in [
-                ("all", pt::label::ALL, None),
-                ("scenes", pt::label::SCENES, Some(AssetKind::Scene)),
-                ("models", pt::label::MODELS, Some(AssetKind::Model)),
+                ("all", label::ALL.get(language), None),
+                (
+                    "scenes",
+                    label::SCENES.get(language),
+                    Some(AssetKind::Scene),
+                ),
+                (
+                    "models",
+                    label::MODELS.get(language),
+                    Some(AssetKind::Model),
+                ),
             ] {
                 let response = ui.selectable_label(self.only == only, label);
                 pass.mark(ui, &format!("assets/{name}"), &response);
@@ -98,28 +107,28 @@ impl Assets {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let width = ui.available_width().min(260.0);
                 let search = widgets::field(&mut self.search, salted(&["assets", "search"]))
-                    .hint_text(pt::label::SEARCH)
+                    .hint_text(label::SEARCH.get(language))
                     .desired_width(width);
                 let search = ui.add(search);
                 pass.mark(ui, "assets/search", &search);
             });
         });
 
-        let search = self.search.trim().to_lowercase();
+        let search = fold(self.search.trim());
         let shown: Vec<Asset> = self
             .found
             .iter()
             .filter(|asset| self.only.is_none_or(|only| asset.kind == only))
-            .filter(|asset| asset.path.to_lowercase().contains(&search))
+            .filter(|asset| fold(&asset.path).contains(&search))
             .cloned()
             .collect();
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             if shown.is_empty() {
                 ui.weak(if self.found.is_empty() {
-                    pt::text::NO_ASSETS
+                    note::NO_ASSETS.get(language)
                 } else {
-                    pt::text::NOTHING_FOUND
+                    note::NOTHING_FOUND.get(language)
                 });
             }
             for asset in &shown {
@@ -132,6 +141,7 @@ impl Assets {
     }
 
     fn row(&mut self, ui: &mut Ui, pass: &mut Pass<'_>, asset: &Asset) {
+        let language = pass.language;
         let is_model = asset.kind == AssetKind::Model;
         let sense = if is_model {
             Sense::click_and_drag()
@@ -181,11 +191,11 @@ impl Assets {
             if selected { theme::BRIGHT } else { theme::TEXT },
         );
         cell(folder, kind, parent, weak);
-        cell(kind, size, pt::asset(asset.kind), weak);
+        cell(kind, size, texts::asset(asset.kind).get(language), weak);
         ui.painter().text(
             pos2(action - 16.0, rect.center().y),
             Align2::RIGHT_CENTER,
-            pt::size(asset.bytes),
+            texts::size(language, asset.bytes),
             FontId::proportional(15.0),
             weak,
         );
@@ -194,9 +204,9 @@ impl Assets {
         let mut act = false;
         ui.scope_builder(egui::UiBuilder::new().max_rect(button), |ui| {
             let (label, tip) = if is_model {
-                (pt::label::PLACE, pt::text::PLACE_HELP)
+                (label::PLACE.get(language), note::PLACE_HELP.get(language))
             } else {
-                (pt::label::OPEN, pt::label::OPEN_SCENE)
+                (label::OPEN.get(language), label::OPEN_SCENE.get(language))
             };
             let mark = format!("assets/{}/use", asset.path);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

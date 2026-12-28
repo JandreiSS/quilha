@@ -17,7 +17,7 @@ use quilha_engine::scene::{
 use quilha_engine::{EngineError, Input, Project};
 
 use crate::gizmo::{Axes, Frame, Gizmo, Snap, Subject, Turns};
-use crate::pt;
+use crate::texts::{self, Language, Message, Text, note};
 use crate::view::View;
 
 /// Older ones are dropped.
@@ -150,16 +150,16 @@ pub enum Level {
     Error,
 }
 
-/// Something to tell, in Portuguese.
+/// Something to tell.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Notice {
     pub id: u64,
     pub level: Level,
-    pub text: String,
+    pub text: Message,
     /// What it is about, if it is a part of the scene.
     pub entity: Option<String>,
-    /// The component, and the field if it is only about one.
-    pub field: Option<(ComponentKind, Option<&'static str>)>,
+    /// What is wrong with it.
+    pub problem: Option<Problem>,
 }
 
 /// A component being changed, before it is in the document.
@@ -189,7 +189,7 @@ pub struct Typed {
     pub problems: Option<SceneErrors>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Colliders {
     None,
     /// Of what is selected, and of what is below it.
@@ -336,6 +336,8 @@ pub struct Editor {
 
     pub view: View,
     pub options: Options,
+    /// Of the interface. What was already told follows it.
+    pub language: Language,
 }
 
 impl Editor {
@@ -373,6 +375,7 @@ impl Editor {
             light_stamp: None,
             view,
             options: Options::default(),
+            language: Language::Portuguese,
         }
     }
 
@@ -404,6 +407,12 @@ impl Editor {
     /// From the oldest to the newest.
     pub fn notices(&self) -> &[Notice] {
         &self.notices
+    }
+
+    /// The texts of the notices, in the language of now.
+    pub fn told(&self) -> Vec<&str> {
+        let texts = self.notices.iter().map(|notice| &notice.text);
+        texts.map(|text| text.get(self.language)).collect()
     }
 
     pub fn question(&self) -> Option<&Question> {
@@ -461,19 +470,19 @@ impl Editor {
     }
 
     /// The end of a [`Request::Bake`]. The error is shown as it is.
-    pub fn bake_ended(&mut self, result: Result<(), String>) {
+    pub fn bake_ended(&mut self, result: Result<(), Message>) {
         self.baking = false;
         match result {
             Ok(()) => {
                 self.light_stale = true;
-                self.tell(Level::Info, pt::text::BAKED);
+                self.tell(Level::Info, note::BAKED);
             }
             Err(error) => self.tell(Level::Error, error),
         }
     }
 
     /// The end of a [`Request::Play`]. The error is shown as it is.
-    pub fn play_ended(&mut self, result: Result<(), String>) {
+    pub fn play_ended(&mut self, result: Result<(), Message>) {
         self.playing = false;
         if let Err(error) = result {
             self.tell(Level::Error, error);
@@ -788,7 +797,7 @@ impl Editor {
 
     fn command(&mut self, command: Command) {
         if matches!(command, Command::Load { .. } | Command::Save { .. }) {
-            return self.tell(Level::Error, pt::text::NOT_A_COMMAND);
+            return self.tell(Level::Error, note::NOT_A_COMMAND);
         }
         let makes = matches!(command, Command::Create { .. } | Command::Duplicate { .. });
         let deletes = matches!(command, Command::Delete { .. });
@@ -844,11 +853,16 @@ impl Editor {
 
     fn place_model(&mut self, model: &str, at: Vec3) {
         let Some(scene) = self.document.path() else {
-            return self.tell(Level::Error, pt::text::MODEL_NEEDS_FILE);
+            return self.tell(Level::Error, note::MODEL_NEEDS_FILE);
         };
         let path = match self.project.model_path(scene, model) {
             Ok(path) => path,
-            Err(error) => return self.tell(Level::Error, pt::project_error(&error)),
+            Err(error) => {
+                return self.tell(
+                    Level::Error,
+                    Message::of(|language| texts::project_error(language, &error)),
+                );
+            }
         };
         let name = Path::new(model).file_stem().unwrap_or_default();
         self.command(Command::Create {
@@ -875,10 +889,18 @@ impl Editor {
         let path = with_extension(path);
         let file = match self.project.writable(&path, "ron") {
             Ok(file) => file,
-            Err(error) => return self.tell(Level::Error, pt::project_error(&error)),
+            Err(error) => {
+                return self.tell(
+                    Level::Error,
+                    Message::of(|language| texts::project_error(language, &error)),
+                );
+            }
         };
         if file.exists() {
-            return self.tell(Level::Error, pt::already_there(&path));
+            return self.tell(
+                Level::Error,
+                Message::of(|language| texts::already_there(language, &path)),
+            );
         }
         let then = Edit::New {
             path,
@@ -892,7 +914,12 @@ impl Editor {
     fn open(&mut self, path: String, discard: bool) {
         let file = match self.project.existing(&path) {
             Ok(file) => file,
-            Err(error) => return self.tell(Level::Error, pt::project_error(&error)),
+            Err(error) => {
+                return self.tell(
+                    Level::Error,
+                    Message::of(|language| texts::project_error(language, &error)),
+                );
+            }
         };
         let then = Edit::Open {
             path,
@@ -937,25 +964,25 @@ impl Editor {
         self.kept = None;
         self.dropped_comments = None;
         self.missing = false;
-        self.forget(&[pt::text::CONFLICT, pt::text::MISSING]);
+        self.forget(&[note::CONFLICT, note::MISSING]);
     }
 
     fn keep_mine(&mut self) {
         if self.conflict.is_some() {
             self.kept = self.conflict.take();
-            self.forget(&[pt::text::CONFLICT]);
+            self.forget(&[note::CONFLICT]);
         }
     }
 
     /// Takes away the notices of what is not so anymore.
-    fn forget(&mut self, texts: &[&str]) {
-        self.notices
-            .retain(|notice| !texts.contains(&notice.text.as_str()));
+    fn forget(&mut self, texts: &[Text]) {
+        let gone: Vec<Message> = texts.iter().map(|&text| text.into()).collect();
+        self.notices.retain(|notice| !gone.contains(&notice.text));
     }
 
     fn reload(&mut self, discard: bool) {
         if self.document.disk_state() == DiskState::NoFile {
-            return self.tell(Level::Error, pt::text::NOTHING_TO_RELOAD);
+            return self.tell(Level::Error, note::NOTHING_TO_RELOAD);
         }
         if discard || !self.ask_unsaved(Edit::Reload { discard: true }) {
             self.take_from_disk();
@@ -975,7 +1002,7 @@ impl Editor {
             return false;
         }
         self.settle();
-        self.tell(Level::Info, pt::text::RELOADED);
+        self.tell(Level::Info, note::RELOADED);
         true
     }
 
@@ -983,7 +1010,7 @@ impl Editor {
     /// a conflict about it.
     fn save(&mut self) -> bool {
         let Some(path) = self.document.path().map(Path::to_owned) else {
-            self.tell(Level::Error, pt::text::NO_PATH);
+            self.tell(Level::Error, note::NO_PATH);
             return false;
         };
         let state = self.document.disk_state();
@@ -992,7 +1019,7 @@ impl Editor {
             DiskState::Missing => return self.write(None, false),
             DiskState::Same if !self.document.is_modified() => {
                 self.settle();
-                self.tell(Level::Info, pt::text::NOTHING_TO_SAVE);
+                self.tell(Level::Info, note::NOTHING_TO_SAVE);
                 return true;
             }
             DiskState::Same | DiskState::Changed => {}
@@ -1000,7 +1027,10 @@ impl Editor {
         let found = match Version::read(&path) {
             Ok(found) => found,
             Err(error) => {
-                self.tell(Level::Error, pt::unreadable(&path, &error));
+                self.tell(
+                    Level::Error,
+                    Message::of(|language| texts::unreadable(language, &path, &error)),
+                );
                 return false;
             }
         };
@@ -1008,7 +1038,7 @@ impl Editor {
         if changed && self.kept.as_ref() != Some(&found) {
             self.kept = None;
             self.conflict = Some(found);
-            self.tell(Level::Warning, pt::text::CONFLICT);
+            self.tell(Level::Warning, note::CONFLICT);
             return false;
         }
         if found.has_comments() && self.dropped_comments.as_ref() != Some(&found) {
@@ -1022,7 +1052,12 @@ impl Editor {
         let path = with_extension(path.to_owned());
         let file = match self.project.writable(&path, "ron") {
             Ok(file) => file,
-            Err(error) => return self.tell(Level::Error, pt::project_error(&error)),
+            Err(error) => {
+                return self.tell(
+                    Level::Error,
+                    Message::of(|language| texts::project_error(language, &error)),
+                );
+            }
         };
         let own = self.document.path().is_some_and(|own| {
             // Two names may lead to one file.
@@ -1041,7 +1076,10 @@ impl Editor {
         match Version::read(&path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => self.write(Some(path), false),
             Err(error) => {
-                self.tell(Level::Error, pt::unreadable(&path, &error));
+                self.tell(
+                    Level::Error,
+                    Message::of(|language| texts::unreadable(language, &path, &error)),
+                );
                 false
             }
             Ok(seen) => {
@@ -1062,8 +1100,10 @@ impl Editor {
         if let Some(folder) = target.and_then(|path| path.parent())
             && let Err(error) = fs::create_dir_all(folder)
         {
-            let text = pt::cannot_create_folder(folder, &error);
-            self.tell(Level::Error, text);
+            self.tell(
+                Level::Error,
+                Message::of(|language| texts::cannot_create_folder(language, folder, &error)),
+            );
             return false;
         }
         if self.apply(Command::Save { path, overwrite }).is_none() {
@@ -1072,7 +1112,10 @@ impl Editor {
         self.settle();
         let after = self.document.path().map(Path::to_owned);
         if let Some(path) = &after {
-            self.tell(Level::Info, pt::saved(path));
+            self.tell(
+                Level::Info,
+                Message::of(|language| texts::saved(language, path)),
+            );
         }
         if after != before {
             self.light_stale = true;
@@ -1094,7 +1137,10 @@ impl Editor {
             }
         }
         for (path, users) in users {
-            self.tell(Level::Warning, pt::model_left_behind(&path, users));
+            self.tell(
+                Level::Warning,
+                Message::of(|language| texts::model_left_behind(language, &path, users)),
+            );
         }
     }
 
@@ -1132,7 +1178,7 @@ impl Editor {
                 if !self.missing {
                     self.settle();
                     self.missing = true;
-                    self.tell(Level::Warning, pt::text::MISSING);
+                    self.tell(Level::Warning, note::MISSING);
                 }
                 return;
             }
@@ -1172,10 +1218,10 @@ impl Editor {
 
     fn bake(&mut self) {
         if self.baking {
-            return self.tell(Level::Info, pt::text::ALREADY_BAKING);
+            return self.tell(Level::Info, note::ALREADY_BAKING);
         }
         if self.light_status() == LightStatus::NotUsed {
-            return self.tell(Level::Error, pt::text::NOTHING_TO_BAKE);
+            return self.tell(Level::Error, note::NOTHING_TO_BAKE);
         }
         if self.has_unsaved() || self.document.disk_state() == DiskState::NoFile {
             self.after_save = Some(Edit::Bake);
@@ -1191,7 +1237,7 @@ impl Editor {
             return;
         }
         if !has_walker(&self.document) {
-            self.tell(Level::Info, pt::text::NO_WALKER);
+            self.tell(Level::Info, note::NO_WALKER);
         }
         self.playing = true;
         self.requests.push(Request::Play(self.document.clone()));
@@ -1222,7 +1268,10 @@ impl Editor {
                 Err(
                     error @ (EngineError::Light(_)
                     | EngineError::Render(RenderError::InvalidLight(_))),
-                ) => self.tell(Level::Warning, pt::bad_light(&error)),
+                ) => self.tell(
+                    Level::Warning,
+                    Message::of(|language| texts::bad_light(language, &error)),
+                ),
                 result => result?,
             }
         }
@@ -1251,13 +1300,13 @@ impl Editor {
         }
     }
 
-    /// Why each model that failed is not in the picture, in Portuguese.
+    /// Why each model that failed is not in the picture, in the language of now.
     pub fn model_problems(&self) -> Vec<String> {
         let errors = self.preview.model_errors().iter();
         errors
             .map(|(path, error)| match self.failed_models.get(path) {
-                Some(false) => pt::model_missing(path),
-                _ => pt::model_error(path, error),
+                Some(false) => texts::model_missing(self.language, path),
+                _ => texts::model_error(self.language, path, error),
             })
             .collect()
     }
@@ -1434,8 +1483,14 @@ impl Editor {
 
     // Notices.
 
-    fn tell(&mut self, level: Level, text: impl Into<String>) {
-        self.add_notice(level, text.into(), None, None);
+    fn tell(&mut self, level: Level, text: impl Into<Message>) {
+        self.add_notice(Notice {
+            id: 0,
+            level,
+            text: text.into(),
+            entity: None,
+            problem: None,
+        });
     }
 
     fn refuse(&mut self, errors: &SceneErrors) {
@@ -1444,26 +1499,23 @@ impl Editor {
 
     fn tell_errors(&mut self, level: Level, errors: &SceneErrors) {
         for error in &errors.0 {
-            let field = pt::field_of(&error.problem);
-            self.add_notice(level, pt::error(error), error.entity.clone(), field);
+            self.add_notice(Notice {
+                id: 0,
+                level,
+                text: Message::of(|language| texts::error(language, error)),
+                entity: error.entity.clone(),
+                problem: Some(error.problem.clone()),
+            });
         }
     }
 
-    fn add_notice(
-        &mut self,
-        level: Level,
-        text: String,
-        entity: Option<String>,
-        field: Option<(ComponentKind, Option<&'static str>)>,
-    ) {
+    /// It gets another id.
+    fn add_notice(&mut self, notice: Notice) {
         // Told again, it is only moved to the end.
-        self.notices.retain(|notice| notice.text != text);
+        self.notices.retain(|old| old.text != notice.text);
         self.notices.push(Notice {
             id: self.next_notice,
-            level,
-            text,
-            entity,
-            field,
+            ..notice
         });
         self.next_notice += 1;
         if self.notices.len() > MAX_NOTICES {
@@ -1687,8 +1739,7 @@ mod tests {
     }
 
     fn told(editor: &Editor) -> String {
-        let texts: Vec<_> = editor.notices().iter().map(|n| n.text.as_str()).collect();
-        texts.join("\n")
+        editor.told().join("\n")
     }
 
     /// Where the document has an entity.
@@ -1756,7 +1807,8 @@ mod tests {
         assert_eq!(notice.level, Level::Error);
         assert_eq!(notice.entity.as_deref(), Some("box"));
         let place = (ComponentKind::Material, Some("roughness"));
-        assert_eq!(notice.field, Some(place));
+        let field = notice.problem.as_ref().and_then(texts::field_of);
+        assert_eq!(field, Some(place));
         assert!(!editor.has_unsaved());
         // It goes away once the entity is right.
         editor.perform(set("box", rough(0.5)));
@@ -2074,7 +2126,9 @@ mod tests {
         let file = folder.0.join("a.ron");
         let about_file = |editor: &Editor| {
             let told = told(editor);
-            told.contains(pt::text::CONFLICT) || told.contains(pt::text::MISSING)
+            [note::CONFLICT, note::MISSING]
+                .iter()
+                .any(|text| told.contains(text.get(editor.language)))
         };
         for settle in [
             Edit::Reload { discard: true },
@@ -2144,7 +2198,7 @@ mod tests {
         fs::remove_file(folder.0.join("a.ron")).unwrap();
         editor.poll_disk();
         editor.poll_disk();
-        assert_eq!(told(&editor), pt::text::MISSING);
+        assert_eq!(told(&editor), note::MISSING.get(editor.language));
         assert!(editor.has_unsaved());
         editor.perform(SAVE);
         assert!(!editor.has_unsaved());
@@ -2248,7 +2302,7 @@ mod tests {
         for template in Template::ALL {
             editor.perform(Edit::Command(Command::Create {
                 id: None,
-                name: pt::template(template).to_owned(),
+                name: texts::template(template).get(editor.language).to_owned(),
                 parent: None,
                 components: template.components(Vec3::ZERO),
             }));
@@ -2454,7 +2508,7 @@ mod tests {
         let folder = Folder::new("bake");
         let mut editor = folder.with(BOX);
         editor.perform(Edit::Bake);
-        assert!(told(&editor).contains("LightVolume"));
+        assert!(told(&editor).contains("Volume de luz"));
         assert!(editor.take_requests().is_empty());
 
         let mut editor = folder.with(r#"(id: "room", components: [Transform(), LightVolume()]),"#);
@@ -2493,10 +2547,10 @@ mod tests {
             panic!("{}", requests.len());
         };
         assert!(document.is_modified() && editor.is_playing());
-        assert!(told(&editor).contains("Walker"));
+        assert!(told(&editor).contains("Personagem"));
         editor.perform(Edit::StopPlay);
         assert!(matches!(editor.take_requests()[..], [Request::StopPlay]));
-        editor.play_ended(Err("caiu".to_owned()));
+        editor.play_ended(Err(Message::of(|_| "caiu".to_owned())));
         assert!(!editor.is_playing());
         assert!(told(&editor).ends_with("caiu"));
     }

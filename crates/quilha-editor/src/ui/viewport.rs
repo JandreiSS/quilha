@@ -13,8 +13,8 @@ use super::handles::{Handles, tag};
 use super::nudge::Nudge;
 use super::{Act, Pass, Picture, UiOutput, salted, theme, toolbar};
 use crate::gizmo::{Gizmo, Handle, Snap};
-use crate::pt;
 use crate::state::{Colliders, Edit, Editor};
+use crate::texts::{self, Text, label, note};
 
 /// Behind text that is over the picture.
 const VEIL: Color32 = Color32::from_rgba_premultiplied(14, 16, 19, 205);
@@ -169,7 +169,14 @@ impl Viewport {
             && let Some(center) = gizmo.as_ref().and_then(Gizmo::center)
         {
             let at = rect.min + vec2(center.x + 20.0, center.y - 44.0);
-            let area = tag(&painter, rect, at, caption, &value, theme::EDGE);
+            let area = tag(
+                &painter,
+                rect,
+                at,
+                caption.get(pass.language),
+                &value,
+                theme::EDGE,
+            );
             pass.mark_rect(ui, "viewport/value", area, false);
         }
 
@@ -335,6 +342,7 @@ impl Viewport {
 
     /// Small texts at the corners.
     fn notes(&self, ui: &mut Ui, pass: &mut Pass<'_>, rect: Rect, kinds: &mut [Solid]) {
+        let language = pass.language;
         let inside = rect.shrink(12.0);
         let line = |top: f32| {
             let min = pos2(inside.left(), top);
@@ -344,7 +352,7 @@ impl Viewport {
             light(ui, pass);
             if pass.editor.is_loading() {
                 veil(ui, |ui| {
-                    ui.label(pt::text::LOADING);
+                    ui.label(note::LOADING.get(language));
                 });
             }
         });
@@ -357,7 +365,7 @@ impl Viewport {
         let painter = ui.painter_at(rect);
         if pass.editor.document().entities().is_empty() {
             let font = FontId::proportional(17.0);
-            let text = pt::text::EMPTY_VIEW.to_owned();
+            let text = note::EMPTY_VIEW.get(language).to_owned();
             let galley = painter.layout(text, font, theme::BRIGHT, 460.0);
             let size = galley.size() + vec2(40.0, 28.0);
             // Above the middle, where the dialogs open.
@@ -367,13 +375,13 @@ impl Viewport {
             painter.galley(back.min + vec2(20.0, 14.0), galley, theme::BRIGHT);
         }
         let hint = if self.flying {
-            pt::text::FLYING_HINT.to_owned()
+            note::FLYING_HINT.get(language).to_owned()
         } else if let Some(hint) = self.handles.hint() {
-            hint.to_owned()
+            hint.get(language).to_owned()
         } else if self.nudge.told().is_some() {
-            pt::text::NUDGE_HINT.to_owned()
+            note::NUDGE_HINT.get(language).to_owned()
         } else {
-            pt::text::FLY_HINT.to_owned()
+            note::FLY_HINT.get(language).to_owned()
         };
         let font = FontId::proportional(13.0);
         let galley = painter.layout_no_wrap(hint, font, theme::TEXT);
@@ -388,32 +396,34 @@ impl Viewport {
 
 /// The strip above the picture.
 fn tools(ui: &mut Ui, pass: &mut Pass<'_>) {
+    let language = pass.language;
     ui.horizontal_wrapped(|ui| {
         let axes = pass.editor.options.axes;
-        let button = egui::Button::new(pt::axes(axes)).min_size(vec2(130.0, theme::ROW));
-        let response = ui.add(button).on_hover_text(Act::Axes.tip());
+        let button = egui::Button::new(texts::axes(axes).get(language));
+        let button = button.min_size(vec2(130.0, theme::ROW));
+        let response = ui.add(button).on_hover_text(Act::Axes.tip(language));
         pass.mark(ui, "tools/axes", &response);
         if response.clicked() {
             pass.acts.push(Act::Axes);
         }
         toolbar::gap(ui);
         let response = ui
-            .checkbox(&mut pass.editor.options.snapping, pt::label::SNAP)
-            .on_hover_text(pt::text::SNAP_HELP);
+            .checkbox(&mut pass.editor.options.snapping, label::SNAP.get(language))
+            .on_hover_text(note::SNAP_HELP.get(language));
         pass.mark(ui, "tools/snap", &response);
         steps(ui, pass);
         toolbar::gap(ui);
         let response = ui
-            .checkbox(&mut pass.editor.options.grid, pt::label::GRID)
-            .on_hover_text(pt::text::GRID_HELP);
+            .checkbox(&mut pass.editor.options.grid, label::GRID.get(language))
+            .on_hover_text(note::GRID_HELP.get(language));
         pass.mark(ui, "tools/grid", &response);
         toolbar::gap(ui);
         let now = pass.editor.options.colliders;
         let combo = ComboBox::from_id_salt("colliders")
             .selected_text(format!(
                 "{}: {}",
-                pt::label::COLLIDERS,
-                pt::colliders(now).to_lowercase()
+                label::COLLIDERS.get(language),
+                texts::colliders(now).get(language).to_lowercase()
             ))
             .width(180.0)
             .show_ui(ui, |ui| {
@@ -423,14 +433,20 @@ fn tools(ui: &mut Ui, pass: &mut Pass<'_>) {
                     ("all", Colliders::All),
                 ] {
                     let options = &mut pass.editor.options.colliders;
-                    let response = ui.selectable_value(options, choice, pt::colliders(choice));
+                    let response = ui.selectable_value(
+                        options,
+                        choice,
+                        texts::colliders(choice).get(language),
+                    );
                     pass.mark(ui, &format!("tools/colliders/{name}"), &response);
                 }
             });
-        let combo = combo.response.on_hover_text(pt::text::COLLIDERS_HELP);
+        let combo = combo
+            .response
+            .on_hover_text(note::COLLIDERS_HELP.get(language));
         pass.mark(ui, "tools/colliders", &combo);
         toolbar::gap(ui);
-        toolbar::act(ui, pass, "tools/frame", pt::label::FRAME, Act::Frame);
+        toolbar::act(ui, pass, "tools/frame", label::FRAME, Act::Frame);
     });
 }
 
@@ -443,8 +459,8 @@ fn steps(ui: &mut Ui, pass: &mut Pass<'_>) {
     ];
     for (name, choices, now) in lists {
         let text = |step| match name {
-            "meters" => pt::distance(step),
-            _ => pt::angle(step),
+            "meters" => texts::distance(step),
+            _ => texts::angle(step),
         };
         let mark = format!("tools/snap/{name}");
         let combo = ComboBox::from_id_salt(&mark)
@@ -465,7 +481,9 @@ fn steps(ui: &mut Ui, pass: &mut Pass<'_>) {
                     }
                 }
             });
-        let combo = combo.response.on_hover_text(pt::text::SNAP_HELP);
+        let combo = combo
+            .response
+            .on_hover_text(note::SNAP_HELP.get(pass.language));
         pass.mark(ui, &mark, &combo);
     }
 }
@@ -609,26 +627,27 @@ impl Solid {
         }
     }
 
-    fn label(self) -> &'static str {
+    fn label(self) -> Text {
         match self {
-            Self::Fixed => pt::label::FIXED,
-            Self::Dynamic => pt::label::DYNAMIC,
-            Self::Kinematic => pt::label::KINEMATIC,
-            Self::Walker => pt::label::WALKER,
-            Self::Sensor => pt::label::SENSOR,
+            Self::Fixed => label::FIXED,
+            Self::Dynamic => label::DYNAMIC,
+            Self::Kinematic => label::KINEMATIC,
+            Self::Walker => label::WALKER,
+            Self::Sensor => label::SENSOR,
         }
     }
 }
 
 fn legend(ui: &mut Ui, pass: &mut Pass<'_>, kinds: &[Solid]) {
+    let language = pass.language;
     let response = veil(ui, |ui| {
-        ui.label(theme::small(pt::label::COLLIDERS));
+        ui.label(theme::small(label::COLLIDERS.get(language)));
         for kind in kinds {
             let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
             let stroke = Stroke::new(2.0, kind.color());
             ui.painter()
                 .rect_stroke(rect.shrink(2.0), 1.0, stroke, StrokeKind::Middle);
-            ui.label(RichText::new(kind.label()).size(13.0));
+            ui.label(RichText::new(kind.label().get(language)).size(13.0));
         }
     });
     pass.mark(ui, "viewport/legend", &response);
@@ -636,24 +655,26 @@ fn legend(ui: &mut Ui, pass: &mut Pass<'_>, kinds: &[Solid]) {
 
 /// Tells that the baked light is old, with a way to make it again.
 fn light(ui: &mut Ui, pass: &mut Pass<'_>) {
+    let language = pass.language;
     let text = match pass.light {
-        _ if pass.editor.is_baking() => pt::label::BAKING,
-        LightStatus::Outdated => pt::text::LIGHT_OLD,
-        LightStatus::Missing => pt::text::LIGHT_MISSING,
+        _ if pass.editor.is_baking() => label::BAKING.get(language),
+        LightStatus::Outdated => note::LIGHT_OLD.get(language),
+        LightStatus::Missing => note::LIGHT_MISSING.get(language),
         _ => return,
     };
     let response = veil(ui, |ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
         ui.painter()
             .circle_filled(rect.center(), 4.0, theme::WARNING);
-        ui.label(text).on_hover_text(pt::light(pass.light));
+        ui.label(text)
+            .on_hover_text(texts::light(pass.light).get(language));
         if !pass.editor.is_baking() {
             let label = if pass.editor.has_unsaved() || pass.no_file {
-                pt::label::SAVE_AND_BAKE
+                label::SAVE_AND_BAKE.get(language)
             } else {
-                pt::label::BAKE
+                label::BAKE.get(language)
             };
-            let tip = pt::light(pass.light);
+            let tip = texts::light(pass.light).get(language);
             if toolbar::button(ui, pass, "viewport/bake", label, true, tip) {
                 pass.edits.push(Edit::Bake);
             }
@@ -664,6 +685,7 @@ fn light(ui: &mut Ui, pass: &mut Pass<'_>) {
 
 /// The scene stands still while the game runs in its own window.
 fn game(ui: &mut Ui, pass: &mut Pass<'_>, rect: Rect) {
+    let language = pass.language;
     ui.painter()
         .rect_filled(rect, 0.0, Color32::from_black_alpha(150));
     let size = vec2(380.0, 118.0);
@@ -674,10 +696,10 @@ fn game(ui: &mut Ui, pass: &mut Pass<'_>, rect: Rect) {
         .max_rect(card.shrink(16.0))
         .layout(Layout::top_down(Align::Center));
     ui.scope_builder(builder, |ui| {
-        ui.label(theme::title(pt::text::PLAYING));
-        ui.weak(pt::text::PLAYING_MORE);
+        ui.label(theme::title(note::PLAYING.get(language)));
+        ui.weak(note::PLAYING_MORE.get(language));
         ui.add_space(6.0);
-        let label = pt::label::STOP;
+        let label = label::STOP.get(language);
         if toolbar::button(ui, pass, "viewport/stop", label, true, label) {
             pass.edits.push(Edit::StopPlay);
         }

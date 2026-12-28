@@ -8,8 +8,8 @@ use quilha_engine::glam::DVec3;
 
 use super::handles::Base;
 use crate::gizmo::Frame;
-use crate::pt;
 use crate::state::{Edit, Editor};
+use crate::texts::{Text, label};
 
 const KEYS: [Key; 6] = [
     Key::ArrowLeft,
@@ -194,11 +194,11 @@ impl Nudge {
     }
 
     /// What the sequence did so far.
-    pub fn told(&self) -> Option<(&'static str, String)> {
+    pub fn told(&self) -> Option<(Text, String)> {
         let run = self.run.as_ref()?;
         if let Some((axis, degrees)) = run.turn {
             return Some((
-                pt::text::TURNS[axis],
+                label::TURNS[axis],
                 format!("{:+}°", (degrees * 1e4).round() / 1e4),
             ));
         }
@@ -211,7 +211,7 @@ impl Nudge {
         } else {
             format!("{} m", moved.join("   "))
         };
-        Some((pt::text::MOVE, value))
+        Some((label::MOVE, value))
     }
 }
 

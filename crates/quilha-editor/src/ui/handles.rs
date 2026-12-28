@@ -10,8 +10,8 @@ use quilha_engine::scene::{Command, ComponentData, ComponentKind, Transform};
 
 use super::{Pass, salted, theme, widgets};
 use crate::gizmo::{Axes, Drag, Form, Gizmo, Handle, Manner, Part, Pulled, Ring};
-use crate::pt;
 use crate::state::{Edit, Editor};
+use crate::texts::{self, Text, note};
 
 /// Under the mouse, or in the hand.
 const HOT: Color32 = Color32::from_rgb(0xff, 0xdc, 0x5e);
@@ -151,11 +151,11 @@ impl Handles {
     }
 
     /// What the keys do for the handle in the hand.
-    pub fn hint(&self) -> Option<&'static str> {
+    pub fn hint(&self) -> Option<Text> {
         let pull = self.pull.as_ref()?;
         Some(match pull.drag.handle() {
-            Handle::Size(_) => pt::text::SIZE_HINT,
-            _ => pt::text::PULL_HINT,
+            Handle::Size(_) => note::SIZE_HINT,
+            _ => note::PULL_HINT,
         })
     }
 
@@ -348,7 +348,14 @@ impl Handles {
                 && let Some(at) = ui.input(|input| input.pointer.hover_pos())
             {
                 let at = at + vec2(18.0, 16.0);
-                tag(&painter, rect, at, pt::handle(handle), "", theme::EDGE);
+                tag(
+                    &painter,
+                    rect,
+                    at,
+                    texts::handle(handle).get(pass.language),
+                    "",
+                    theme::EDGE,
+                );
             }
         }
         self.value(ui, pass, rect, gizmo);
@@ -371,7 +378,14 @@ impl Handles {
                 let edge = if pull.wrong { theme::ERROR } else { HOT };
                 (format!("{}|{}", pull.typed, unit(handle)), edge)
             };
-            let area = tag(&painter, rect, at, pt::handle(handle), &value, edge);
+            let area = tag(
+                &painter,
+                rect,
+                at,
+                texts::handle(handle).get(pass.language),
+                &value,
+                edge,
+            );
             pass.mark_rect(ui, "viewport/value", area, false);
             return;
         }
@@ -390,11 +404,24 @@ impl Handles {
         let id = salted(&["exact value"]);
         let Some(text) = &mut after.text else {
             let value = written(handle, after.pulled.amounts);
-            let area = tag_area(&painter, rect, at, pt::handle(handle), &value);
+            let area = tag_area(
+                &painter,
+                rect,
+                at,
+                texts::handle(handle).get(pass.language),
+                &value,
+            );
             // Also for a drag, or it would go to what is behind.
             let label = ui.interact(area, id.with("label"), Sense::click_and_drag());
             let edge = if label.hovered() { HOT } else { theme::EDGE };
-            tag(&painter, rect, at, pt::handle(handle), &value, edge);
+            tag(
+                &painter,
+                rect,
+                at,
+                texts::handle(handle).get(pass.language),
+                &value,
+                edge,
+            );
             pass.mark(ui, "viewport/value", &label);
             if label.clicked() {
                 let text = editable(handle, after.pulled.amounts);
@@ -402,11 +429,11 @@ impl Handles {
                 after.text = Some(text);
                 ui.memory_mut(|memory| memory.request_focus(id));
             }
-            label.on_hover_text(pt::text::EXACT_VALUE_HELP);
+            label.on_hover_text(note::EXACT_VALUE_HELP.get(pass.language));
             return;
         };
         let exact = exactly(&after.drag, text, after.manner);
-        let caption = pt::handle(handle);
+        let caption = texts::handle(handle).get(pass.language);
         let area = tag_area(&painter, rect, at, caption, "0000000000000");
         painter.rect_filled(area, theme::RADIUS, theme::RAISED);
         let galley = painter.layout_no_wrap(caption.to_owned(), small(), theme::WEAK);

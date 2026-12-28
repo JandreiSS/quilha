@@ -803,6 +803,186 @@ fn what_is_held_stays_under_the_mouse_in_every_frame() {
     assert_eq!(bench.undo_all(), 1);
 }
 
+/// The corners of the convex shape around some points, in order.
+fn hull(mut points: Vec<Pos2>) -> Vec<Pos2> {
+    points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    let half = |points: &mut dyn Iterator<Item = Pos2>| {
+        let mut side: Vec<Pos2> = Vec::new();
+        for point in points {
+            while let [.., a, b] = side[..]
+                && (b - a).rot90().dot(point - a) >= 0.0
+            {
+                side.pop();
+            }
+            side.push(point);
+        }
+        side.pop();
+        side
+    };
+    let mut around = half(&mut points.iter().copied());
+    around.extend(half(&mut points.iter().rev().copied()));
+    around
+}
+
+/// The middle of the area of a convex shape.
+fn centroid(shape: &[Pos2]) -> Pos2 {
+    let (mut sum, mut place) = (0.0, Vec2::ZERO);
+    for pair in shape[1..].windows(2) {
+        let (a, b) = (pair[0] - shape[0], pair[1] - shape[0]);
+        let area = a.x * b.y - a.y * b.x;
+        sum += area;
+        place += (a + b) / 3.0 * area;
+    }
+    shape[0] + place / sum
+}
+
+/// How far the outline and the picture of what this frame shows are from where
+/// the corners of the box are now, in pixels.
+fn apart(bench: &mut Bench, on: impl Fn(Vec3) -> Pos2) -> (f32, f32) {
+    let corners = (0..8).map(|corner| {
+        let side = |axis: u32| if corner >> axis & 1 == 1 { 0.5 } else { -0.5 };
+        on(bench.world("box", [side(0), side(1), side(2)]))
+    });
+    let shape = hull(corners.collect());
+    let target = OffscreenTarget::new(bench.editor.gpu(), SIZE.0, SIZE.1).unwrap();
+    bench.editor.paint(&target).unwrap();
+    let whole = target.read_image(bench.editor.gpu()).unwrap();
+    let mut off = Vec::new();
+    for (index, &a) in shape.iter().enumerate() {
+        let b = shape[(index + 1) % shape.len()];
+        let across = (b - a).normalized().rot90();
+        for part in [0.3, 0.5, 0.7] {
+            let (mut sum, mut place) = (0.0, 0.0);
+            for step in -16..=16 {
+                let by = step as f32 * 0.25;
+                let at = a.lerp(b, part) + across * by;
+                let [r, _, b, _] = whole.get_pixel(at.x as u32, at.y as u32).0.map(f32::from);
+                let blue = (b - r.max(60.0)).max(0.0);
+                sum += blue;
+                place += blue * by;
+            }
+            // A handle or a text may be over it there.
+            if sum > 200.0 {
+                off.push((place / sum).abs());
+            }
+        }
+    }
+    assert!(off.len() >= 6, "too little of the outline: {off:?}");
+    off.sort_by(f32::total_cmp);
+    let outline = off[off.len() / 2];
+
+    let scene = bench.editor.scene_image().unwrap().unwrap();
+    let corner = bench.editor.find("viewport").unwrap().min.to_vec2();
+    let red = |[r, _, _]: [f32; 3]| if r > 90.0 { 1.0 } else { 0.0 };
+    let expected = centroid(&shape);
+    let seen = middle(&scene, expected - corner, Vec2::splat(170.0), red) + corner;
+    (outline, seen.distance(expected))
+}
+
+#[test]
+fn every_arrow_square_and_cube_follows_the_mouse_on_a_turned_box() {
+    let entities = CARD.replace("card", "box").replace(
+        "scale: (2, 2, 0.01)",
+        "rotation: (20, 30, -10), scale: (1.2, 0.8, 1)",
+    );
+    let Some(mut bench) = Bench::open("follow", &entities) else {
+        return;
+    };
+    let mut left = vec![
+        "x", "y", "z", "xy", "xz", "yz", "size-x", "size-y", "size-z",
+    ];
+    for eye in [[3.0, 2.6, 5.0], [-4.0, 3.0, 3.5], [1.0, 5.0, -3.5]] {
+        bench.select("box", eye, [0.0; 3]);
+        let here = left.clone();
+        for name in here {
+            if !bench.has(&format!("viewport/handle/{name}")) {
+                continue;
+            }
+            left.retain(|other| *other != name);
+            follow(&mut bench, name);
+            bench.look(eye, [0.0; 3]);
+        }
+    }
+    assert!(left.is_empty(), "never seen: {left:?}");
+}
+
+/// Pulls a handle around, and looks at every frame.
+fn follow(bench: &mut Bench, name: &str) {
+    let rect = bench.editor.find("viewport").unwrap();
+    let size = glam::Vec2::new(rect.width(), rect.height());
+    let view = bench.editor.editor().view;
+    let on = |point: Vec3| {
+        let at = view.project(point, size).unwrap();
+        rect.min + vec2(at.x, at.y)
+    };
+    let center = bench.world("box", [0.0; 3]);
+    let own = |axis: usize| {
+        let mut side = [0.0; 3];
+        side[axis] = 0.5;
+        (bench.world("box", side) - center).normalize()
+    };
+    let axis = |letter: &str| ["x", "y", "z"].iter().position(|name| *name == letter);
+    let (along, held) = match (name, name.strip_prefix("size-")) {
+        (_, Some(letter)) => (axis(letter), axis(letter)),
+        _ => (axis(name), None),
+    };
+    let normal = match name {
+        "yz" => own(0),
+        "xz" => own(1),
+        _ => own(2),
+    };
+    let way = along.map(own);
+    // Where the mouse is on the arrow, or on the square: worked out here again,
+    // and not with what the editor uses.
+    let under = |at: Pos2| {
+        let at = at - rect.min;
+        let ray = view.ray(glam::Vec2::new(at.x, at.y), size);
+        let look = ray.direction.normalize();
+        match way {
+            Some(way) => {
+                let across = way.cross(look).cross(look).normalize();
+                center + way * ((ray.origin - center).dot(across) / way.dot(across))
+            }
+            None => ray.origin + look * ((center - ray.origin).dot(normal) / look.dot(normal)),
+        }
+    };
+    // What moves with the mouse, the box or only one of its faces, and what stays.
+    let face = |side: f32| {
+        let mut point = [0.0; 3];
+        if let Some(axis) = held {
+            point[axis] = side;
+        }
+        point
+    };
+    let from = bench.take(name);
+    let moving = bench.world("box", face(0.5));
+    let still = bench.world("box", face(-0.5));
+    let grabbed = under(from) - moving;
+    let out = (from - on(center)).normalized();
+    let (mut point, mut outline, mut picture) = (0.0_f32, 0.0_f32, 0.0_f32);
+    let mut at = from;
+    for frame in 1..=14 {
+        let turn = frame as f32 * 0.45;
+        at = from + out * (turn.sin() * 28.0) + out.rot90() * (turn.cos() - 1.0) * 5.0;
+        bench.editor.frame(vec![Event::PointerMoved(at)]).unwrap();
+        let now = bench.world("box", face(0.5)) + grabbed;
+        point = point.max(on(now).distance(on(under(at))));
+        if held.is_some() {
+            let other = bench.world("box", face(-0.5));
+            assert!(near(other, still, 1e-3), "{name}: the other face moved");
+        }
+        let (lines, scene) = apart(bench, on);
+        outline = outline.max(lines);
+        picture = picture.max(scene);
+    }
+    println!("{name}: point {point:.2}, outline {outline:.2}, picture {picture:.2} px");
+    assert!(point < 1.0, "{name}: the point was {point} px away");
+    assert!(outline < 1.0, "{name}: the outline was {outline} px away");
+    assert!(picture < 1.0, "{name}: the picture was {picture} px away");
+    bench.button(at, false);
+    assert_eq!(bench.undo_all(), 1, "{name}");
+}
+
 /// The number is changed by the panel, and the outline has to follow it too.
 #[test]
 fn the_outline_is_never_behind_the_inspector() {

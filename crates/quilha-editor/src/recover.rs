@@ -6,6 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
 use crate::state::{Edit, Editor};
+use crate::texts::{self, Message, NEW_FILE, RECOVERED};
 
 /// More than anyone would leave behind.
 const MOST: u32 = 1000;
@@ -13,7 +14,7 @@ const MOST: u32 = 1000;
 /// Writes the scene to a new file next to its own, or in the temporary folder if
 /// that fails. Returns `None` if leaving would lose nothing, and what could not
 /// be written as the error.
-pub fn recover(editor: &mut Editor) -> Option<Result<PathBuf, String>> {
+pub fn recover(editor: &mut Editor) -> Option<Result<PathBuf, Message>> {
     if !editor.has_unsaved() {
         return None;
     }
@@ -27,32 +28,37 @@ pub fn recover(editor: &mut Editor) -> Option<Result<PathBuf, String>> {
         );
     }
     let document = editor.document();
+    let recovered = RECOVERED.get(editor.language);
+    let unnamed = NEW_FILE.get(editor.language);
     let text = match document.to_ron() {
         Ok(text) => text,
-        Err(errors) => return Some(Err(crate::pt::errors(&errors))),
+        Err(errors) => {
+            let told = Message::of(|language| texts::errors(language, &errors));
+            return Some(Err(told));
+        }
     };
-    let nameless = || editor.project().writable("cena.ron", "ron");
+    let nameless = || editor.project().writable(unnamed, "ron");
     let own = match document.path() {
         Some(path) => path.to_owned(),
-        None => nameless().unwrap_or_else(|_| "cena.ron".into()),
+        None => nameless().unwrap_or_else(|_| unnamed.into()),
     };
-    let name = own.file_name().unwrap_or("cena.ron".as_ref());
+    let name = own.file_name().unwrap_or(unnamed.as_ref());
     let elsewhere = std::env::temp_dir().join(name);
-    let saved = write_beside(&own, &text).or_else(|first| {
+    let saved = write_beside(&own, recovered, &text).or_else(|first| {
         tracing::warn!("could not write next to {}: {first}", own.display());
-        write_beside(&elsewhere, &text)
+        write_beside(&elsewhere, recovered, &text)
     });
-    Some(saved.map_err(|error| error.to_string()))
+    Some(saved.map_err(|error| Message::of(|_| error.to_string())))
 }
 
-/// `sala.ron` goes to `sala.recuperada.ron`, or to `sala.recuperada-2.ron` and
-/// so on: nothing is replaced.
-fn write_beside(scene: &Path, text: &str) -> io::Result<PathBuf> {
+/// `room.ron` goes to `room.recovered.ron`, or to `room.recovered-2.ron` and so
+/// on: nothing is replaced.
+fn write_beside(scene: &Path, recovered: &str, text: &str) -> io::Result<PathBuf> {
     let stem = scene.file_stem().unwrap_or_default().to_string_lossy();
     for number in 1..=MOST {
         let name = match number {
-            1 => format!("{stem}.recuperada.ron"),
-            _ => format!("{stem}.recuperada-{number}.ron"),
+            1 => format!("{stem}.{recovered}.ron"),
+            _ => format!("{stem}.{recovered}-{number}.ron"),
         };
         let path = scene.with_file_name(name);
         let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use common::{Folder, harness, root};
 use egui::{Key, Modifiers};
-use quilha_editor::{Harness, Request};
+use quilha_editor::{Harness, Message, Request};
 use quilha_engine::scene::{
     Command, ComponentData, ComponentKind, DiskState, Document, FieldValue, LightStatus,
 };
@@ -83,9 +83,7 @@ impl Both {
     }
 
     fn told(&self) -> String {
-        let notices = self.editor.editor().notices().iter();
-        let texts: Vec<&str> = notices.map(|notice| notice.text.as_str()).collect();
-        texts.join("\n")
+        self.editor.editor().told().join("\n")
     }
 }
 
@@ -292,7 +290,9 @@ fn the_light_is_asked_for_over_the_picture() {
     editor.frame(Vec::new()).unwrap();
     assert!(editor.bench().marks().get(sign).is_none());
     assert!(editor.click("toolbar/bake").is_err());
-    editor.editor_mut().bake_ended(Err("no light".to_owned()));
+    editor
+        .editor_mut()
+        .bake_ended(Err(Message::of(|_| "no light".to_owned())));
     editor.frame(Vec::new()).unwrap();
     editor.find(sign).unwrap();
 

@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use quilha_editor::{Edit, Editor, Jobs, Level, Playing, recover};
+use quilha_editor::{Edit, Editor, Jobs, Language, Level, Playing, recover};
 use quilha_engine::Project;
 use quilha_engine::render::{Gpu, RenderError};
 use quilha_engine::scene::{
@@ -67,7 +67,9 @@ const WALKER: &str = r#"(id: "me", name: "Me", components: [Transform(), Walker(
 fn errors(editor: &Editor) -> Vec<&str> {
     let notices = editor.notices().iter();
     let errors = notices.filter(|notice| notice.level == Level::Error);
-    errors.map(|notice| notice.text.as_str()).collect()
+    errors
+        .map(|notice| notice.text.get(editor.language))
+        .collect()
 }
 
 /// This editor, which plays without a window.
@@ -122,12 +124,19 @@ fn what_is_not_saved_is_played_and_its_error_is_told() {
     woken.recv_timeout(LONG).unwrap();
     jobs.collect(&mut editor);
     assert!(!editor.is_playing() && editor.has_unsaved());
-    let errors = errors(&editor);
-    assert!(
-        errors.len() == 1 && errors[0].starts_with("O teste parou: Um modelo"),
-        "{errors:?}"
-    );
-    assert!(errors[0].contains("nowhere.glb"), "{errors:?}");
+    // It came from another process, and still follows the language.
+    for (language, start) in [
+        (Language::Portuguese, "O teste parou: Um modelo"),
+        (Language::English, "The game stopped: A model"),
+    ] {
+        editor.language = language;
+        let errors = errors(&editor);
+        assert!(
+            errors.len() == 1 && errors[0].starts_with(start),
+            "{errors:?}"
+        );
+        assert!(errors[0].contains("nowhere.glb"), "{errors:?}");
+    }
 }
 
 #[test]
@@ -175,10 +184,15 @@ fn a_child_that_does_not_read_stops_nobody() {
     let mut command = Command::new(env!("CARGO_BIN_EXE_quilha-editor"));
     command.arg("--not-an-option");
     let wake = move || sender.send(()).unwrap();
-    let mut playing = Playing::start(command, editor.document(), wake).unwrap();
+    let mut playing = Playing::start(command, editor.document(), editor.language, wake).unwrap();
     woken.recv_timeout(LONG).unwrap();
     let error = playing.ended().unwrap().unwrap_err();
-    assert!(error.contains("código 0x2"), "{error}");
+    for (language, code) in [
+        (Language::English, "code 0x2"),
+        (Language::Portuguese, "código 0x2"),
+    ] {
+        assert!(error.get(language).contains(code), "{error:?}");
+    }
     assert!(start.elapsed() < LONG);
 }
 
@@ -286,6 +300,9 @@ fn what_was_not_saved_goes_to_new_files() {
     }));
     let path = recover(&mut editor).unwrap().unwrap();
     assert_eq!(path.file_name(), Some("cena.recuperada.ron".as_ref()));
+    editor.language = Language::English;
+    let path = recover(&mut editor).unwrap().unwrap();
+    assert_eq!(path.file_name(), Some("scene.recovered.ron".as_ref()));
     assert_eq!(path.parent(), Some(Path::new(&folder.0)));
 }
 
@@ -300,4 +317,8 @@ fn a_scene_that_did_not_come_is_explained() {
     assert!(!child.status.success());
     let told = String::from_utf8(child.stderr).unwrap();
     assert!(told.contains("erro: a cena a testar não chegou"), "{told}");
+    assert!(
+        told.contains("error: the scene to play did not come"),
+        "{told}"
+    );
 }

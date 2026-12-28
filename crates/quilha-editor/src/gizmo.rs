@@ -51,7 +51,7 @@ const SMALLEST: f64 = 1e-3;
 const DETAIL: f64 = 1e-4;
 
 /// What the arrows and the arcs follow. The cubes always follow the object.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Axes {
     #[default]
     Object,

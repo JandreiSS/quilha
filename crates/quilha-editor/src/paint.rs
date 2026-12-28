@@ -12,7 +12,9 @@ use egui_wgpu::{RendererOptions, ScreenDescriptor};
 use quilha_engine::render::{Gpu, OffscreenTarget, RenderError, Renderer, View};
 use quilha_engine::{EngineError, ProjectError};
 
+use crate::prefs::PanelSizes;
 use crate::state::Editor;
+use crate::texts::{self, Language, Message, say};
 use crate::ui::{Interface, Marks, Picture, UiOutput};
 
 /// Frames of the scene after the last change, for its edges and shadows to
@@ -22,37 +24,83 @@ const SETTLE: u32 = 32;
 /// then the last picture is shown, as while the panels are being resized.
 const PATIENCE: u32 = 8;
 
-/// What stops the editor.
+/// What stops the editor. Shown as it is, it is in English.
 #[derive(Debug, thiserror::Error)]
 pub enum EditorError {
-    #[error("{}", crate::pt::engine_error(.0))]
     Engine(#[from] EngineError),
-    #[error("{}", crate::pt::render_error(.0))]
     Render(#[from] RenderError),
-    #[error("{}", crate::pt::project_error(.0))]
     Project(#[from] ProjectError),
     /// The editor had to end. Both are whole sentences.
-    #[error("{cause}\n{kept}")]
-    Stopped { cause: String, kept: String },
-    /// Already in Portuguese.
-    #[error("{0}")]
-    Scene(String),
-    #[error(
-        "a cena a testar não chegou: {0}. A opção --play é usada pelo próprio editor, que manda a \
-         cena pela entrada padrão. Abra a cena no editor e use Testar"
-    )]
-    NoScene(String),
-    #[error("não há um controle {name:?} na tela. Parecidos: {close}")]
-    NoMark { name: String, close: String },
-    #[error("{0:?} está fora da tela. Use uma imagem maior, ou abra o painel dele")]
+    Stopped {
+        cause: Message,
+        kept: Message,
+    },
+    /// What is wrong with a scene.
+    Scene(Message),
+    /// Why the scene to play did not come.
+    NoScene(Message),
+    NoMark {
+        name: String,
+        close: String,
+    },
     Hidden(String),
-    #[error("{0:?} está desligado, pois agora não faria nada")]
     Disabled(String),
-    #[error(
-        "o editor não parou de mudar em {0} segundos. Um modelo da cena pode ser grande demais, \
-         ou a leitura do disco parou"
-    )]
+    /// For as many seconds.
     Restless(u64),
+}
+
+impl EditorError {
+    pub fn text(&self, language: Language) -> String {
+        match self {
+            Self::Engine(error) => texts::engine_error(language, error),
+            Self::Render(error) => texts::render_error(language, error),
+            Self::Project(error) => texts::project_error(language, error),
+            Self::Stopped { cause, kept } => {
+                format!("{}\n{}", cause.get(language), kept.get(language))
+            }
+            Self::Scene(problems) => problems.get(language).to_owned(),
+            Self::NoScene(why) => {
+                let why = why.get(language);
+                say!(
+                    language,
+                    "the scene to play did not come: {why}. The option --play is for the editor, \
+                     which sends the scene by the standard input. Open the scene in the editor \
+                     and use Play",
+                    "a cena a testar não chegou: {why}. A opção --play é usada pelo próprio \
+                     editor, que manda a cena pela entrada padrão. Abra a cena no editor e use \
+                     Testar",
+                )
+            }
+            Self::NoMark { name, close } => say!(
+                language,
+                "there is no control {name:?} on the screen. Similar ones: {close}",
+                "não há um controle {name:?} na tela. Parecidos: {close}",
+            ),
+            Self::Hidden(name) => say!(
+                language,
+                "{name:?} is out of the screen. Use a larger picture, or open its panel",
+                "{name:?} está fora da tela. Use uma imagem maior, ou abra o painel dele",
+            ),
+            Self::Disabled(name) => say!(
+                language,
+                "{name:?} is disabled, for it would do nothing now",
+                "{name:?} está desligado, pois agora não faria nada",
+            ),
+            Self::Restless(seconds) => say!(
+                language,
+                "the editor did not stop changing in {seconds} seconds. A model of the scene may \
+                 be too large, or the disk stopped",
+                "o editor não parou de mudar em {seconds} segundos. Um modelo da cena pode ser \
+                 grande demais, ou a leitura do disco parou",
+            ),
+        }
+    }
+}
+
+impl std::fmt::Display for EditorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text(Language::English))
+    }
 }
 
 /// What the window has to do after a frame.
@@ -139,6 +187,15 @@ impl Workbench {
 
     pub fn marks(&self) -> &Marks {
         self.interface.marks()
+    }
+
+    pub fn panel_sizes(&self) -> PanelSizes {
+        self.interface.panel_sizes()
+    }
+
+    /// Only before the first update.
+    pub fn set_panel_sizes(&mut self, sizes: PanelSizes) {
+        self.interface.set_panel_sizes(sizes);
     }
 
     /// Scrolls to a control in the next update.

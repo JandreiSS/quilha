@@ -11,9 +11,10 @@ mod headless;
 mod jobs;
 mod paint;
 mod play;
-pub mod pt;
+mod prefs;
 mod recover;
 mod state;
+pub mod texts;
 mod ui;
 mod view;
 mod window;
@@ -24,12 +25,14 @@ pub use gizmo::{
 pub use headless::Harness;
 pub use jobs::Jobs;
 pub use paint::{EditorError, Update, Workbench};
-pub use play::{ERROR_MARK, Playing, play};
+pub use play::{Playing, last_words, play};
+pub use prefs::{PanelSizes, Preferences, Store};
 pub use recover::recover;
 pub use state::{
     Answer, Colliders, Draft, Edit, Editor, Level, Notice, Options, Outline, Question, Request,
     Template, TextPlace, Typed, Version,
 };
+pub use texts::{Language, Message, Text};
 pub use ui::{Interface, Mark, Marks, Picture, UiOutput};
 pub use view::View;
 pub use window::{SMALLEST, open_window};

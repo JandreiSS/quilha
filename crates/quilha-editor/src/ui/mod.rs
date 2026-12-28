@@ -10,6 +10,7 @@ mod dialogs;
 mod handles;
 mod hierarchy;
 mod inspector;
+mod language;
 mod notices;
 mod nudge;
 mod theme;
@@ -23,8 +24,9 @@ use egui::{Align, Context, Id, Key, Rect, Response, TextureId, Ui};
 use quilha_engine::scene::{Command, LightStatus};
 
 use crate::gizmo::Axes;
-use crate::pt;
+use crate::prefs::PanelSizes;
 use crate::state::{Edit, Editor};
+use crate::texts::{self, Language};
 
 /// What a frame of the interface asks for.
 #[derive(Debug, Default)]
@@ -75,6 +77,7 @@ impl Marks {
 pub struct Interface {
     marks: Marks,
     panels: Panels,
+    sizes: Sizes,
     /// A text or a number was being typed at the end of the last frame.
     typing: bool,
     /// The field of [`Editor::typed`], as long as it has the focus.
@@ -115,6 +118,8 @@ pub(crate) struct Pass<'a> {
     pub light: LightStatus,
     /// The keys are for the scene, and not for a field, a dialog or a menu.
     pub keys: bool,
+    /// The same for the whole frame.
+    pub language: Language,
 }
 
 impl Pass<'_> {
@@ -211,8 +216,8 @@ impl Act {
     }
 
     /// What it does, and the key that does it.
-    fn tip(self) -> String {
-        let text = pt::act(self);
+    fn tip(self, language: Language) -> String {
+        let text = texts::act(self).get(language);
         match self.keys().next() {
             Some(keys) => format!("{text} ({keys})"),
             None => text.to_owned(),
@@ -249,12 +254,49 @@ impl Act {
     }
 }
 
-/// How much of a panel is wanted, how little it can do with and the part of the
-/// window that it may take, so that there is always room for the scene.
-fn panel_size(whole: f32, wanted: f32, least: f32, part: f32, most: f32) -> (f32, egui::Rangef) {
-    let most = (whole * most).max(least);
-    let size = wanted.min(whole * part).clamp(least, most);
-    (size, egui::Rangef::new(least, most))
+/// What a person made of the size of a panel.
+#[derive(Default)]
+struct PanelSize {
+    chosen: Option<f32>,
+}
+
+impl PanelSize {
+    /// Where a panel starts and how far it goes: how much is wanted, how little it
+    /// can do with and the part of the window that it may take, so that there is
+    /// always room for the scene.
+    fn range(
+        &self,
+        whole: f32,
+        wanted: f32,
+        least: f32,
+        part: f32,
+        most: f32,
+    ) -> (f32, egui::Rangef) {
+        let most = (whole * most).max(least);
+        let size = self.chosen.unwrap_or(wanted.min(whole * part));
+        (size.clamp(least, most), egui::Rangef::new(least, most))
+    }
+
+    /// `name` is the one of the panel, which was shown in `ui`.
+    fn follow(&mut self, ui: &Ui, name: &str, size: f32) {
+        // Else it is the window or what is inside of it that changed.
+        let edge = ui
+            .scope_id()
+            .with_salt(egui::IdSalt::new(name))
+            .with("__resize");
+        let ctx = ui.ctx();
+        if ctx.is_being_dragged(edge) || ctx.drag_stopped_id() == Some(edge) {
+            self.chosen = Some(size);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Sizes {
+    hierarchy: PanelSize,
+    inspector: PanelSize,
+    bottom: PanelSize,
+    notices: PanelSize,
 }
 
 impl Interface {
@@ -266,10 +308,29 @@ impl Interface {
         Self {
             marks: Marks::default(),
             panels: Panels::default(),
+            sizes: Sizes::default(),
             typing: false,
             text_field: None,
             seen: Seen::default(),
         }
+    }
+
+    /// The sizes that a person gave to the panels.
+    pub fn panel_sizes(&self) -> PanelSizes {
+        PanelSizes {
+            hierarchy: self.sizes.hierarchy.chosen,
+            inspector: self.sizes.inspector.chosen,
+            bottom: self.sizes.bottom.chosen,
+            notices: self.sizes.notices.chosen,
+        }
+    }
+
+    /// Only before the first frame: then the panels have theirs.
+    pub fn set_panel_sizes(&mut self, sizes: PanelSizes) {
+        self.sizes.hierarchy.chosen = sizes.hierarchy;
+        self.sizes.inspector.chosen = sizes.inspector;
+        self.sizes.bottom.chosen = sizes.bottom;
+        self.sizes.notices.chosen = sizes.notices;
     }
 
     /// Where each control was in the last frame.
@@ -291,6 +352,7 @@ impl Interface {
     pub fn show(&mut self, ui: &mut Ui, editor: &mut Editor, picture: Option<Picture>) -> UiOutput {
         self.look_again(editor);
         self.marks.known.clear();
+        let language = editor.language;
         let mut pass = Pass {
             editor,
             marks: &mut self.marks,
@@ -301,6 +363,7 @@ impl Interface {
             no_file: self.seen.no_file,
             light: self.seen.light.unwrap_or(LightStatus::NotUsed),
             keys: false,
+            language,
         };
         let panels = &mut self.panels;
         let asking = panels.dialog.is_some() || pass.editor.question().is_some();
@@ -318,38 +381,54 @@ impl Interface {
 
         toolbar::show(ui, &mut pass);
         notices::conflict(ui, &mut pass);
+        let sizes = &mut self.sizes;
         let window = ui.ctx().content_rect().size();
-        let (size, range) = panel_size(window.y, 230.0, 110.0, 0.27, 0.34);
-        egui::Panel::bottom("bottom")
+        let (size, range) = sizes.bottom.range(window.y, 230.0, 110.0, 0.27, 0.34);
+        let bottom = egui::Panel::bottom("bottom")
             .default_size(size)
             .size_range(range)
             .frame(egui::Frame::new().fill(theme::PANEL))
             .show(ui, |ui| {
-                egui::Panel::right("notices")
-                    .default_size((ui.available_width() * 0.4).max(300.0))
+                let wanted = (ui.available_width() * 0.4).max(300.0);
+                let notices = egui::Panel::right("notices")
+                    .default_size(sizes.notices.chosen.unwrap_or(wanted))
                     .min_size(220.0)
                     .frame(theme::panel())
                     .show(ui, |ui| notices::show(ui, &mut pass));
+                sizes
+                    .notices
+                    .follow(ui, "notices", notices.response.rect.width());
                 egui::CentralPanel::no_frame()
                     .frame(theme::panel())
                     .show(ui, |ui| panels.assets.show(ui, &mut pass));
             });
-        let (size, range) = panel_size(window.x, 300.0, 180.0, 0.21, 0.28);
-        egui::Panel::left("hierarchy")
+        sizes
+            .bottom
+            .follow(ui, "bottom", bottom.response.rect.height());
+        let (size, range) = sizes.hierarchy.range(window.x, 300.0, 180.0, 0.21, 0.28);
+        let hierarchy = egui::Panel::left("hierarchy")
             .default_size(size)
             .size_range(range)
             .frame(theme::panel())
             .show(ui, |ui| {
                 panels.hierarchy.show(ui, &mut pass, &mut panels.dialog);
             });
-        let (size, range) = panel_size(window.x, 410.0, 320.0, 0.34, 0.38);
-        egui::Panel::right("inspector")
+        sizes
+            .hierarchy
+            .follow(ui, "hierarchy", hierarchy.response.rect.width());
+        let (size, range) = sizes.inspector.range(window.x, 410.0, 320.0, 0.34, 0.38);
+        let inspector = egui::Panel::right("inspector")
             .default_size(size)
             .size_range(range)
             .frame(theme::panel())
             .show(ui, |ui| {
-                panels.inspector.show(ui, &mut pass, &panels.assets)
+                // Else its size follows the longest line of its texts.
+                ui.take_available_width();
+                panels.inspector.show(ui, &mut pass, &panels.assets);
             });
+        sizes
+            .inspector
+            .follow(ui, "inspector", inspector.response.rect.width());
         let small = |edit: &Edit| matches!(edit, Edit::Draft { .. } | Edit::Commit | Edit::Cancel);
         if panels.viewport.is_pulling() {
             // A field that lost the focus to the handle has nothing to say about it.
