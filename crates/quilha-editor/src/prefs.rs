@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::gizmo::{Axes, Snap};
 use crate::state::{Colliders, Editor, Options};
 use crate::texts::Language;
+use crate::window::SMALLEST;
 
 const VERSION: u32 = 1;
 /// A file of ours is much smaller.
@@ -83,13 +84,17 @@ impl Preferences {
             self.snap = Self::default().snap;
         }
         let panels = &mut self.panels;
-        for size in [
-            &mut panels.hierarchy,
-            &mut panels.inspector,
-            &mut panels.bottom,
-            &mut panels.notices,
+        // The others are also limited by the window that they are in. The messages
+        // are not, and could hide the files next to them in a smaller one.
+        let most = SMALLEST.0 as f32;
+        for (size, most) in [
+            (&mut panels.hierarchy, most),
+            (&mut panels.inspector, most),
+            (&mut panels.bottom, SMALLEST.1 as f32),
+            (&mut panels.notices, most * 0.5),
         ] {
             size.take_if(|size| !sane(f64::from(*size)));
+            *size = size.map(|size| size.min(most));
         }
         self.recent.truncate(MAX_RECENT);
         self
@@ -403,6 +408,14 @@ mod tests {
             ..Preferences::default()
         };
         assert_eq!(*store.preferences(), expected);
+    }
+
+    #[test]
+    fn a_panel_is_not_larger_than_the_smallest_window_can_take() {
+        let folder = Folder::new("large");
+        folder.write("(version: 1, panels: (notices: Some(1900), bottom: Some(5000)))");
+        let panels = folder.store().preferences().panels;
+        assert_eq!((panels.notices, panels.bottom), (Some(480.0), Some(600.0)));
     }
 
     #[test]
