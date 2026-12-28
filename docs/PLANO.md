@@ -106,8 +106,9 @@ O núcleo não pressupõe 3D: câmera ortográfica já no M2. Sprites, atlas e `
 | **M5 Realismo de interiores** (concluído) | Oclusão de ambiente, TAA, bloom, reflexos, névoa, iluminação indireta pré-calculada | Sala fechada convincente a 60 FPS em 1440p na RTX 4070 Ti. Ver `docs/M5.md` |
 | **M6 Fatia jogável** (concluído) | Física, entrada, áudio, animação, interface de jogo | Uma sala de demonstração com personagem, porta e objetos físicos. Ver `docs/M6.md` |
 | **M7 Editor e MCP** (concluído) | Hierarquia, inspetor, gizmos, assets, desfazer, servidor MCP | Uma pessoa e uma IA montam a mesma sala, cada uma pelo seu caminho. Ver `docs/M7.md` |
-| **M8 Ray tracing** (implementado, aguardando a aprovação do dono) | Iluminação global e reflexos com ray query, opcionais | Ganho visual medido, com alternativa funcional sem ray tracing. Ver `docs/M8.md` |
+| **M8 Ray tracing** (concluído) | Iluminação global e reflexos com ray query, opcionais | Ganho visual medido, com alternativa funcional sem ray tracing. Ver `docs/M8.md` |
 | **M9 2D e distribuição** | Sprites, `rapier2d`, empacotamento, Linux | Uma demo 2D e a demo 3D empacotadas |
+| **M10 DLSS** | Imagem desenhada em resolução menor e ampliada pelo DLSS, opcional | Ganho de tempo medido com ray tracing em 1440p, sem rastro visível, com alternativa funcional sem DLSS |
 
 Os detalhes de cada marco são definidos quando o anterior termina.
 
@@ -170,3 +171,4 @@ M2 e M3 podem andar em paralelo depois do M1. A sessão principal integra, revis
 3. Fatia jogável antes do editor.
 4. O repositório contém a engine e suas demos. O RPG não entra agora.
 5. Nome Quilha: a peça que sustenta o navio inteiro. O nome anterior, Rivet, já era usado por outra engine. As crates ficam com `publish = false` até haver decisão de publicar.
+6. DLSS depois do M9, para compensar o custo do ray tracing (28/12/2026). Só existe em placas NVIDIA RTX, e o kit da NVIDIA tem licença própria: baixá-lo, e qualquer `unsafe` novo, dependem de aprovação.
