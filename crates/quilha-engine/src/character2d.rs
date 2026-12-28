@@ -26,6 +26,8 @@ const COYOTE_STEPS: u8 = 6;
 const BUFFER_STEPS: u8 = 6;
 /// What is left of the way up when the key is let go during a jump.
 const CUT: f32 = 0.5;
+/// Meters in a step under which a falling walker is not moving.
+const STUCK: f32 = 1e-4;
 
 /// What a [`Walker2d`](crate::scene::Walker2d) is doing. [`Stage::walk2d`] adds
 /// and writes it; for the rules of a game it is only to read.
@@ -164,21 +166,12 @@ fn go(
         // A game wrote it.
         return Vec2::ZERO;
     }
-    let Some(mut done) = physics.walk(entity, walker, feet, desired, on_ground) else {
+    let Some(done) = physics.walk(entity, walker, feet, desired, on_ground) else {
         return Vec2::ZERO;
     };
-    let hangs = !done.grounded && done.moved.y > desired.y / 10.0;
-    if !on_ground && desired.y < 0.0 && hangs {
-        // Walking against an edge would hold it up in the air: gravity wins.
-        let down = Vec2::new(0.0, desired.y);
-        done = physics
-            .walk(entity, walker, feet, down, on_ground)
-            .unwrap_or(done);
-    }
     let moved = done.moved;
 
-    // On its way up, what it touches is not what it stands on.
-    let grounded = done.grounded && desired.y <= 0.0;
+    let grounded = done.grounded;
     if on_ground || (grounded && !done.leaning) {
         rising = 0.0;
     } else if desired.y > 0.0 {
@@ -186,8 +179,8 @@ fn go(
             // The ceiling.
             rising = rising.min(0.0);
         }
-    } else if moved.y > desired.y / 10.0 {
-        // Stuck, as between two ramps too steep to stand on.
+    } else if desired.y < 0.0 && moved.length() < STUCK {
+        // Stuck: it does not gather speed where it cannot fall.
         rising = 0.0;
     }
 
@@ -575,6 +568,247 @@ mod tests {
             hung.len(),
             &hung[..hung.len().min(8)]
         );
+    }
+
+    /// A box of a scene that is also played mirrored.
+    #[derive(Clone, Copy)]
+    struct Part {
+        at: [f32; 2],
+        size: [f32; 2],
+        degrees: f32,
+        /// Dynamic with this mass.
+        mass: Option<f32>,
+    }
+
+    fn part(at: [f32; 2], size: [f32; 2]) -> Part {
+        Part {
+            at,
+            size,
+            degrees: 0.0,
+            mass: None,
+        }
+    }
+
+    /// A ramp that rises to the right from `(foot, 0)`.
+    fn ramp(foot: f32, degrees: f32) -> Part {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let (long, thick) = (6.0, 0.4);
+        let at = [
+            foot + long / 2.0 * cos + thick / 2.0 * sin,
+            long / 2.0 * sin - thick / 2.0 * cos,
+        ];
+        Part {
+            degrees,
+            ..part(at, [long, thick])
+        }
+    }
+
+    fn text(parts: &[Part], way: f32) -> String {
+        let parts = parts.iter().enumerate().map(|(index, part)| {
+            let Part {
+                at: [x, y],
+                size: [width, height],
+                degrees,
+                mass,
+            } = *part;
+            let (body, mass) = mass.map_or_else(Default::default, |mass| {
+                ("Body2d(Dynamic), ", format!(", mass: {mass:?}"))
+            });
+            format!(
+                "(id: \"part-{index}\", components: [Transform(position: ({:?}, {y:?}, 0.0), \
+                 rotation: (0.0, 0.0, {:?})), {body}\
+                 BoxCollider2d(width: {width:?}, height: {height:?}, friction: 0.5{mass})])",
+                x * way,
+                degrees * way
+            )
+        });
+        parts.collect::<Vec<_>>().join(", ")
+    }
+
+    /// One step of a mirrored scene, seen as if it were not.
+    #[derive(Debug, Clone, Copy)]
+    struct Seen {
+        feet: Vec2,
+        grounded: bool,
+    }
+
+    /// Plays `keys` (`Right` and what else is held, and pressed at first) from
+    /// `from`, as it is and mirrored, checks that both go the same way and
+    /// returns it.
+    fn mirrored(from: [f32; 2], parts: &[Part], keys: &[(&[Action], usize)]) -> Vec<Seen> {
+        let [plain, turned] = [1.0, -1.0].map(|way| {
+            let mut app = app(from[0] * way, from[1], &text(parts, way));
+            let mut seen = Vec::new();
+            for &(held, steps) in keys {
+                let held: Vec<Action> = held
+                    .iter()
+                    .map(|&key| match key {
+                        Action::Right if way < 0.0 => Action::Left,
+                        Action::Left if way < 0.0 => Action::Right,
+                        key => key,
+                    })
+                    .collect();
+                for (step, mut input) in hold(&held, steps).enumerate() {
+                    if step == 0 && held.contains(&Action::Jump) {
+                        input = input.with_pressed(Action::Jump);
+                    }
+                    simulate(&mut app, [input]);
+                    seen.push(Seen {
+                        feet: feet(&app) * Vec2::new(way, 1.0),
+                        grounded: state(&app).grounded,
+                    });
+                }
+            }
+            seen
+        });
+        for (step, (a, b)) in plain.iter().zip(&turned).enumerate() {
+            assert!(
+                a.feet.distance(b.feet) < 0.03 && a.grounded == b.grounded,
+                "step {step} from {from:?}: {a:?} and mirrored {b:?}"
+            );
+        }
+        plain
+    }
+
+    const RIGHT: &[Action] = &[Action::Right];
+    const JUMP_RIGHT: &[Action] = &[Action::Right, Action::Jump];
+
+    #[test]
+    fn a_ramp_is_climbed_up_to_the_slope_on_either_side() {
+        for degrees in [10.0, 30.0, 44.0, 50.0, 60.0, 80.0, 89.0] {
+            let seen = mirrored([0.0, 0.0], &[ramp(1.0, degrees)], &[(RIGHT, 90)]);
+            let end = seen[seen.len() - 1];
+            let highest = seen.iter().fold(0.0_f32, |y, seen| y.max(seen.feet.y));
+            if degrees < 45.0 {
+                assert!(highest > 0.4, "{degrees}: {highest}");
+            } else {
+                assert!(
+                    highest < 0.1 && end.grounded,
+                    "{degrees}: {end:?} {highest}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_too_steep_is_slid_down_on_either_side() {
+        for degrees in [50.0, 60.0, 80.0] {
+            let seen = mirrored([1.6, 6.0], &[ramp(1.0, degrees)], &[(&[], 150)]);
+            let end = seen[seen.len() - 1];
+            assert!(end.feet.y < 0.05 && end.grounded, "{degrees}: {end:?}");
+            // Never stood on the way down.
+            assert!(
+                seen.iter().all(|seen| !seen.grounded || seen.feet.y < 0.3),
+                "{degrees}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_slope_of_five_degrees_does_not_hold_on_ten() {
+        let text = format!(
+            "(version: 1, entities: [{}, (id: \"walker\", components: [\
+             Transform(position: (1.0, 3.0, 0.0)), \
+             Walker2d(height: 1.5, radius: 0.28, slope: 5.0)])])",
+            text(&[ramp(-2.0, 10.0)], 1.0)
+        );
+        let document = Document::from_ron(&text, "test.ron".as_ref()).unwrap();
+        let mut app = GameApp::open("Test", &document, Walks::default()).unwrap();
+        simulate(&mut app, hold(&[], 60));
+        let before = feet(&app);
+        simulate(&mut app, hold(&[], 30));
+        assert!(feet(&app).x < before.x - 0.1, "{before} {}", feet(&app));
+    }
+
+    #[test]
+    fn walls_steps_and_corners_are_the_same_on_either_side() {
+        let wall = part([2.0, 2.0], [0.4, 4.0]);
+        let end = *mirrored([0.0, 0.0], &[wall], &[(RIGHT, 60), (JUMP_RIGHT, 60)])
+            .last()
+            .unwrap();
+        assert!(end.feet.x < 1.53 && end.feet.y < 0.05, "{end:?}");
+
+        let low = part([3.0, 0.075], [3.0, 0.15]);
+        let seen = mirrored([0.0, 0.0], &[low], &[(RIGHT, 45)]);
+        let end = seen[seen.len() - 1];
+        assert!((end.feet.y - 0.16).abs() < 0.02 && end.grounded, "{end:?}");
+
+        let high = part([3.0, 0.4], [3.0, 0.8]);
+        let end = *mirrored([0.0, 0.0], &[high], &[(RIGHT, 45)])
+            .last()
+            .unwrap();
+        assert!(end.feet.y < 0.05 && end.feet.x < 1.23, "{end:?}");
+
+        // Jumping into the corner of a ledge and of a ceiling.
+        for x in [0.6, 0.9, 1.0, 1.1, 1.3] {
+            let ledge = part([3.0, 1.2], [3.0, 0.2]);
+            mirrored([x, 0.0], &[ledge], &[(JUMP_RIGHT, 60), (RIGHT, 30)]);
+        }
+    }
+
+    #[test]
+    fn pushing_is_the_same_on_either_side() {
+        for mass in [8.0, 90.0] {
+            let crate_ = Part {
+                mass: Some(mass),
+                ..part([1.5, 0.4], [0.8, 0.8])
+            };
+            let seen = mirrored([0.0, 0.0], &[crate_], &[(RIGHT, 90)]);
+            let end = seen[seen.len() - 1];
+            assert!(end.feet.x > 1.0 && end.feet.y < 0.05, "{mass}: {end:?}");
+        }
+    }
+
+    #[test]
+    fn a_notch_with_a_turned_box_is_the_same_on_either_side() {
+        let block = part([-1.0, 0.6], [2.0, 1.2]);
+        for degrees in [20.0_f32, 40.0, 50.0, 70.0] {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let turned = Part {
+                degrees,
+                ..part([0.2 + 0.3 * (sin + cos), 0.8], [0.6, 0.6])
+            };
+            for x in [0.2, 0.3, 0.45] {
+                mirrored([x, 2.2], &[block, turned], &[(&[], 120), (JUMP_RIGHT, 45)]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_kinematic_wall_that_comes_at_it_in_the_air_gives_no_jump() {
+        for way in [1.0, -1.0] {
+            let wall = format!(
+                "(id: \"wall\", components: [Transform(position: ({:?}, 2.0, 0.0)), \
+                 Body2d(Kinematic), BoxCollider2d(width: 0.4, height: 8.0)])",
+                1.5 * way
+            );
+            let mut app = app(0.0, 0.0, &wall);
+            simulate(&mut app, hold(&[], 5));
+            let mut highest = 0.0_f32;
+            simulate(&mut app, [press(Action::Jump).with_held(Action::Jump)]);
+            for step in 0..90 {
+                let x = (1.5 - 0.03 * step as f32).max(-0.5);
+                move_to(&mut app, "wall", Vec2::new(x * way, 2.0));
+                let mut input = Input::default().with_held(Action::Jump);
+                // Asked again and again while it falls against the wall.
+                if step > 20 && step % 8 == 0 {
+                    input = input.with_pressed(Action::Jump);
+                }
+                let before = feet(&app).y;
+                simulate(&mut app, [input]);
+                highest = highest.max(feet(&app).y);
+                if step > 25 {
+                    // Down it goes, against the wall as anywhere.
+                    if state(&app).grounded {
+                        assert!(before < 0.3, "{way} {step}: stood at {before}");
+                        break;
+                    }
+                    assert!(feet(&app).y < before, "{way} {step}: {}", feet(&app));
+                }
+            }
+            let jump = Walker2d::default().jump;
+            assert!(highest < jump + 0.05, "{way}: {highest}");
+        }
     }
 
     #[test]

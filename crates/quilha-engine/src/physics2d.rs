@@ -10,25 +10,24 @@ use bevy_ecs::entity::Entity;
 use bevy_ecs::world::World;
 use glam::{Mat3, Mat4, Vec2, Vec3};
 use quilha_core::FIXED_DT;
-use rapier2d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier2d::dynamics::{
     CoefficientCombineRule, ImpulseJointHandle, RevoluteJointBuilder, RigidBody, RigidBodyBuilder,
-    RigidBodyHandle, RigidBodySet, RigidBodyType,
+    RigidBodyHandle,
 };
 use rapier2d::geometry::{
     Collider, ColliderBuilder, ColliderHandle, Group, InteractionGroups, InteractionTestMode, Ray,
-    Shape,
 };
 use rapier2d::math::{Pose, Vector};
-use rapier2d::parry::bounding_volume::BoundingVolume;
-use rapier2d::parry::query::{ShapeCastOptions, contact};
-use rapier2d::pipeline::{PhysicsWorld, QueryFilter, QueryFilterFlags, QueryPipeline};
+use rapier2d::pipeline::{PhysicsWorld, QueryFilter, QueryPipeline};
 
+use self::slide::{Slide, Touch};
 use crate::Walker2dState;
 use crate::physics::{GRAVITY, matrix_above};
 use crate::scene::{
     BallCollider2d, Body2d, BoxCollider2d, Hinge2d, Motion, Transform, Walker2d, descend,
 };
+
+mod slide;
 
 /// Everything solid, and the bodies of walkers.
 const WORLD: Group = Group::GROUP_1;
@@ -43,13 +42,12 @@ const PUSH_MASS: f32 = 16.0;
 const SIDE: f32 = 0.35;
 /// Meters a walker keeps from what is around it.
 const WALKER_GAP: f32 = 0.01;
-/// Part of the movement asked for below which a walker is held by something.
-const STUCK: f32 = 0.1;
 /// Meters deeper into something loose that do not matter.
 const GRAZE: f32 = 1e-3;
-/// Meters down that a walker without ground is tried: held if it goes less than
-/// a tenth of them.
-const PROBE: f32 = 0.01;
+/// Meters down in a step under which a walker without ground is not falling.
+const PROBE: f32 = 1e-3;
+/// Meters beyond the gap within which something is touched.
+const REST: f32 = 5e-3;
 /// Meters per second a speed changes by at once that count as an [`Impact2d`].
 const IMPACT_SPEED: f32 = 0.8;
 /// Meters in one step. What goes farther was put there, and hits nothing on
@@ -436,161 +434,44 @@ impl Physics2d {
             .get(capsule.handle)?
             .shared_shape()
             .clone();
-        let slope = walker.slope.to_radians();
-        let controller = KinematicCharacterController {
-            offset: CharacterLength::Absolute(WALKER_GAP),
-            autostep: (on_ground && walker.step > 0.0).then_some(CharacterAutostep {
-                max_height: CharacterLength::Absolute(walker.step),
-                min_width: CharacterLength::Absolute(0.2),
-                include_dynamic_bodies: false,
-            }),
-            snap_to_ground: on_ground.then_some(CharacterLength::Absolute(walker.step)),
-            max_slope_climb_angle: slope,
-            min_slope_slide_angle: slope,
-            ..Default::default()
-        };
         let filter = QueryFilter::new()
             .exclude_sensors()
             .exclude_rigid_body(body)
             .groups(groups(WALKER, Group::ALL));
         let start = Pose::from_translation(inward(feet) + Vector::Y * (walker.height / 2.0));
-        let mut hits = Vec::new();
         let desired = inward(desired);
-
-        let still;
-        let mut queries = self.rapier.query_pipeline_with_filter(filter);
-        let reach = desired.length() + walker.step + walker.radius;
-        let around = shape.compute_aabb(&start).loosened(reach);
-        let kinematic = |collider: &Collider| {
-            let body = collider.parent();
-            body.is_some_and(|body| self.rapier.bodies[body].is_kinematic())
+        let queries = self.rapier.query_pipeline_with_filter(filter);
+        let level = walker.slope.to_radians().cos() - 1e-3;
+        let mut slide = Slide {
+            queries,
+            shape: &*shape,
+            radius: walker.radius,
+            level,
+            pushed: Vec::new(),
         };
-        let beside = queries
-            .intersect_aabb_conservative(around)
-            .any(|(_, collider)| kinematic(collider));
-        // The controller leaves what it is inside of only without a movement.
-        let leave = |queries: &QueryPipeline, pose: Pose| {
-            let free = KinematicCharacterController {
-                snap_to_ground: None,
-                ..controller
-            };
-            let out = free.move_shape(FIXED_DT, queries, &*shape, &pose, Vector::ZERO, |_| {});
-            Pose::from_translation(out.translation) * pose
+        let (end, climbed) = slide.slide(start, desired, on_ground, walker.step);
+        let touching = slide.touches(&end, WALKER_GAP + REST);
+        let (footing, under) = footing(&queries, &touching, &end, walker);
+        // Held from both sides, as in the notch between a wall and the corner of a
+        // tilted box, and too steep to stand on: without this it would stay in
+        // the air, unable to jump.
+        let still = end.translation.y - start.translation.y > -PROBE;
+        let side = |way: f32| {
+            touching
+                .iter()
+                .any(|touch| touch.normal.x * way > SIDE && touch.normal.y > -SIDE)
         };
-        let mut pose = start;
-        if beside {
-            // As in `Physics::walk`: kinematic bodies would carry it along, so
-            // it sees them as fixed, after leaving those that moved into it.
-            let mut solid = queries;
-            solid.filter.flags |=
-                QueryFilterFlags::EXCLUDE_DYNAMIC | QueryFilterFlags::EXCLUDE_FIXED;
-            pose = leave(&solid, start);
-            still = with_kinematic_fixed(&self.rapier.bodies);
-            queries.bodies = &still;
-        }
-        let mut go = |controller: KinematicCharacterController| {
-            hits.clear();
-            let done = controller.move_shape(FIXED_DT, &queries, &*shape, &pose, desired, |hit| {
-                hits.push(hit);
-            });
-            let end = Pose::from_translation(done.translation) * pose;
-            (end, done.grounded)
-        };
-        let (mut end, mut grounded) = go(controller);
-        // Now and then the controller does not see a wall that it touches, and
-        // ends centimeters inside of it.
-        let mut solid = queries;
-        solid.filter.flags |= QueryFilterFlags::EXCLUDE_DYNAMIC;
-        let inside = |pose: Pose| {
-            solid.intersect_shape(pose, &*shape).any(|(_, other)| {
-                let hit = contact(&pose, &*shape, other.position(), other.shape(), 0.0);
-                hit.is_ok_and(|hit| hit.is_some_and(|hit| hit.dist < 0.0))
+        let held = footing == Footing::None && still && side(1.0) && side(-1.0);
+        let rests = climbed || touching.iter().any(|touch| touch.normal.y > SIDE / 2.0);
+        let grounded = desired.y <= 0.0 && (held || (rests && footing != Footing::None));
+        let pushed = slide.pushed;
+        let pushed: Vec<(RigidBodyHandle, f32)> = pushed
+            .into_iter()
+            .filter_map(|(collider, away)| {
+                let handle = self.rapier.colliders.get(collider)?.parent()?;
+                Some((handle, -away.signum()))
             })
-        };
-        if inside(end) && !inside(pose) {
-            if end.translation.y - pose.translation.y < WALKER_GAP {
-                (end, grounded) = go(KinematicCharacterController {
-                    autostep: None,
-                    ..controller
-                });
-            }
-            if inside(end) {
-                end = leave(&solid, end);
-            }
-            if inside(end) {
-                end = pose;
-            }
-        }
-        let flat = |way: Vector| way.x.abs();
-        if flat(end.translation - pose.translation) < flat(desired) * STUCK {
-            // Between two loose things that both touch it, such as a plank and a
-            // crate on it, the controller goes from one to the other without
-            // moving. Along them there may be room.
-            let touched = |pose: &Pose| {
-                let near = shape.compute_aabb(pose).loosened(WALKER_GAP);
-                let near = queries.intersect_aabb_conservative(near);
-                let loose = near.filter(|(_, other)| {
-                    let body = other.parent();
-                    body.is_some_and(|body| self.rapier.bodies[body].is_dynamic())
-                });
-                let hits = loose.filter_map(|(handle, other)| {
-                    let (at, other) = (other.position(), other.shape());
-                    let hit = contact(pose, &*shape, at, other, WALKER_GAP);
-                    Some((handle, hit.ok()??))
-                });
-                hits.collect::<Vec<_>>()
-            };
-            let before = touched(&pose);
-            let along = before.iter().fold(desired, |way, (_, hit)| {
-                way - hit.normal1 * way.dot(hit.normal1).max(0.0)
-            });
-            if before.len() > 1 && flat(along) > flat(desired) * STUCK {
-                let done = controller.move_shape(FIXED_DT, &solid, &*shape, &pose, along, |_| {});
-                let there = Pose::from_translation(done.translation) * pose;
-                let deeper = touched(&there).iter().any(|(handle, hit)| {
-                    let old = before.iter().find(|(other, _)| other == handle);
-                    hit.dist < old.map_or(0.0, |(_, old)| old.dist.min(0.0)) - GRAZE
-                });
-                if !deeper && !inside(there) {
-                    (end, grounded) = (there, done.grounded);
-                }
-            }
-        }
-        let (footing, under) = footing(&queries, &*shape, &end, walker);
-        // Wedged between what is too steep to stand on, as in the notch between a
-        // wall and the corner of a tilted box, it cannot fall: it stands there,
-        // or it would hang in the air, unable to jump.
-        let still = end.translation.y - start.translation.y > -PROBE / 10.0;
-        let held = footing == Footing::None && desired.y <= 0.0 && still && {
-            let fall = KinematicCharacterController {
-                autostep: None,
-                snap_to_ground: None,
-                ..controller
-            };
-            let down = Vector::NEG_Y * PROBE;
-            let done = fall.move_shape(FIXED_DT, &queries, &*shape, &end, down, |_| {});
-            done.translation.y > -PROBE / 10.0
-        };
-        let grounded = held || (grounded && footing != Footing::None);
-        // What it walks into, once each.
-        let mut pushed: Vec<(RigidBodyHandle, f32)> = Vec::new();
-        for hit in &hits {
-            let Some(other) = self.rapier.colliders.get(hit.handle) else {
-                continue;
-            };
-            let Some(handle) = other.parent() else {
-                continue;
-            };
-            // Out of what was hit, toward the walker.
-            let away = hit.hit.normal1.x;
-            if away * desired.x < 0.0
-                && away.abs() > SIDE
-                && self.rapier.bodies[handle].is_dynamic()
-                && !pushed.iter().any(|&(known, _)| known == handle)
-            {
-                pushed.push((handle, -away.signum()));
-            }
-        }
+            .collect();
         for (handle, way) in pushed {
             let body = &mut self.rapier.bodies[handle];
             let had = body.linvel();
@@ -983,36 +864,21 @@ enum Footing {
     Firm,
 }
 
-fn with_kinematic_fixed(bodies: &RigidBodySet) -> RigidBodySet {
-    let mut bodies = bodies.clone();
-    for (_, body) in bodies.iter_mut() {
-        if body.is_kinematic() {
-            body.set_body_type(RigidBodyType::Fixed, false);
-        }
-    }
-    bodies
-}
-
 /// Whether what is under a walker is level enough to stand on, and what and
 /// where it is. The controller also calls ground what is too steep.
 fn footing(
     queries: &QueryPipeline,
-    shape: &dyn Shape,
+    touching: &[Touch],
     pose: &Pose,
     walker: &Walker2d,
 ) -> (Footing, Option<(ColliderHandle, Vector)>) {
     let level = walker.slope.to_radians().cos() - 1e-3;
-    let options = ShapeCastOptions {
-        target_distance: WALKER_GAP,
-        max_time_of_impact: 0.1,
-        stop_at_penetration: false,
-        compute_impact_geometry_on_penetration: true,
-    };
-    let below = queries.cast_shape(pose, Vector::NEG_Y, shape, options);
-    if let Some((handle, hit)) = below
-        && hit.normal1.y >= level
-    {
-        return (Footing::Firm, Some((handle, hit.witness1)));
+    let firm = touching
+        .iter()
+        .filter(|touch| touch.normal.y >= level && touch.normal.y > 0.0)
+        .max_by(|a, b| a.normal.y.total_cmp(&b.normal.y));
+    if let Some(touch) = firm {
+        return (Footing::Firm, Some((touch.handle, touch.point)));
     }
     let ray = Ray::new(pose.translation, Vector::NEG_Y);
     let reach = walker.height / 2.0 + walker.step + 2.0 * WALKER_GAP;
