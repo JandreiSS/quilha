@@ -191,6 +191,9 @@ fn the_image_is_always_the_same() {
 #[test]
 fn each_field_of_each_component_has_a_control() {
     let folder = Folder::new("fields");
+    fs::create_dir_all(folder.0.join("images")).unwrap();
+    let image = quilha_engine::render::RgbaImage::new(8, 8);
+    image.save(folder.0.join("images/ball.png")).unwrap();
     let Some(mut editor) = folder.open("") else {
         return;
     };
@@ -223,6 +226,11 @@ fn each_field_of_each_component_has_a_control() {
             add(&mut editor, kind);
         }
 
+        // Frames for the animation to run over.
+        if kind == ComponentKind::SpriteAnimation {
+            editor.type_into("inspector/Sprite/columns", "4").unwrap();
+        }
+
         let base = format!("inspector/{kind}");
         for variant in &schema.variants {
             editor.click(&format!("{base}/variant")).unwrap();
@@ -241,7 +249,11 @@ fn each_field_of_each_component_has_a_control() {
                     FieldValue::Bool(!value)
                 }
                 FieldValue::Number(value) => {
-                    let value = another(value, limits);
+                    let value = if part.whole {
+                        value + 1.0
+                    } else {
+                        another(value, limits)
+                    };
                     editor.type_into(&mark, &value.to_string()).unwrap();
                     FieldValue::Number(value)
                 }
@@ -263,8 +275,13 @@ fn each_field_of_each_component_has_a_control() {
                     FieldValue::Vec3(value)
                 }
                 FieldValue::Text(_) => {
-                    editor.type_into(&mark, "models/other.glb").unwrap();
-                    FieldValue::Text("models/other.glb".to_owned())
+                    let text = if kind == ComponentKind::Sprite {
+                        "images/other.png"
+                    } else {
+                        "models/other.glb"
+                    };
+                    editor.type_into(&mark, text).unwrap();
+                    FieldValue::Text(text.to_owned())
                 }
             };
             let now = field(&editor, "thing", kind, part.name);
@@ -282,6 +299,8 @@ fn needs(kind: ComponentKind) -> &'static [ComponentKind] {
     match kind {
         ComponentKind::Animation => &[ComponentKind::Model],
         ComponentKind::Body => &[ComponentKind::BoxCollider],
+        // Only one that moves needs it, as the variants make it.
+        ComponentKind::Body2d => &[ComponentKind::BoxCollider2d],
         ComponentKind::MeshCollider => &[ComponentKind::Model],
         _ => &[],
     }
@@ -293,6 +312,12 @@ fn add(editor: &mut Harness, kind: ComponentKind) {
     if kind == ComponentKind::Model {
         let model = "inspector/add/model/models/boat.glb";
         editor.click(model).unwrap();
+    }
+    if matches!(kind, ComponentKind::Sprite | ComponentKind::SpriteAnimation) {
+        let record = editor.editor().document().entity("thing").unwrap();
+        if record.component(ComponentKind::Sprite).is_none() {
+            editor.click("inspector/add/image/images/ball.png").unwrap();
+        }
     }
     let record = editor.editor().document().entity("thing").unwrap();
     let there = record.component(kind).is_some();

@@ -61,6 +61,105 @@ fn photograph(language: Language) {
     workshop(language);
     room(language);
     beginning(language);
+    flat(language);
+}
+
+/// A small 2D scene, with images of the demo of 2D.
+fn level() -> common::Folder {
+    let folder = common::Folder::new("pictures-flat", "models");
+    let assets = common::root().join("demos/grove/assets");
+    fs::create_dir_all(folder.0.join("images")).unwrap();
+    for name in [
+        "ball",
+        "crate-light",
+        "crate-heavy",
+        "board",
+        "lantern",
+        "stump",
+    ] {
+        let file = format!("{name}.png");
+        fs::copy(assets.join(&file), folder.0.join("images").join(file)).unwrap();
+    }
+    let scene = r#"(version: 1, entities: [
+        (id: "camera", name: "Camera", components: [
+            Transform(position: (0, 2, 0)), Camera2d(height: 8, background: (0.05, 0.08, 0.12))]),
+        (id: "floor", name: "Floor", components: [
+            Transform(position: (0, -0.5, 0)), BoxCollider2d(width: 14, height: 1)]),
+        (id: "crate", name: "Crate", components: [
+            Transform(position: (-2, 0.5, 0)), Sprite(image: "images/crate-light.png"),
+            Body2d(Dynamic), BoxCollider2d()]),
+        (id: "ball", name: "Ball", components: [
+            Transform(position: (1.5, 0.5, 0)), Sprite(image: "images/ball.png"),
+            Body2d(Dynamic), BallCollider2d()]),
+        (id: "plank", name: "Plank", components: [
+            Transform(position: (0, 2.5, 0), rotation: (0, 0, 20)),
+            Sprite(image: "images/board.png", width: 4, height: 0.5),
+            Body2d(Dynamic), BoxCollider2d(width: 4, height: 0.5), Hinge2d()]),
+        (id: "walker", name: "Walker", components: [
+            Transform(position: (4, 0, 0)), Walker2d()]),
+    ])"#;
+    fs::write(folder.0.join("level.ron"), scene).unwrap();
+    folder
+}
+
+fn flat(language: Language) {
+    let folder = level();
+    let open = |scene: Option<&str>, size| {
+        let mut editor = common::harness(&folder.0, scene, size).unwrap();
+        editor.editor_mut().language = language;
+        editor.dress().unwrap();
+        editor.settle().unwrap();
+        editor
+    };
+    for (size, name) in [
+        ((1920, 1080), "2d-window"),
+        ((1280, 720), "2d-small"),
+        (SMALLEST, "2d-smallest"),
+    ] {
+        let mut editor = open(Some("level.ron"), size);
+        editor.click("hierarchy/plank").unwrap();
+        editor.leave().unwrap();
+        save(&mut editor, name);
+    }
+    let mut editor = open(Some("level.ron"), (1920, 1080));
+    save(&mut editor, "2d-summary");
+    editor.click("menubar/create").unwrap();
+    editor.click("menubar/create/sprite").unwrap();
+    save(&mut editor, "2d-menu-create");
+    for _ in 0..2 {
+        editor.press(Key::Escape, Modifiers::NONE).unwrap();
+    }
+    editor.click("menubar/file").unwrap();
+    save(&mut editor, "2d-menu-file");
+    editor.press(Key::Escape, Modifiers::NONE).unwrap();
+    editor.click("hierarchy/walker").unwrap();
+    editor.click("inspector/add").unwrap();
+    editor.leave().unwrap();
+    save(&mut editor, "2d-add");
+    editor.press(Key::Escape, Modifiers::NONE).unwrap();
+    editor.click("hierarchy/ball").unwrap();
+    editor.click("assets/images").unwrap();
+    editor.click("inspector/Sprite/image/list").unwrap();
+    editor.leave().unwrap();
+    save(&mut editor, "2d-images");
+    editor.press(Key::Escape, Modifiers::NONE).unwrap();
+    editor.press(Key::F1, Modifiers::NONE).unwrap();
+    save(&mut editor, "2d-shortcuts");
+    editor.press(Key::Escape, Modifiers::NONE).unwrap();
+
+    let mut editor = open(None, (1920, 1080));
+    save(&mut editor, "2d-start");
+    editor.click("start/new-2d").unwrap();
+    save(&mut editor, "2d-new");
+
+    let grove = common::root().join("demos/grove/scenes/grove.ron");
+    if grove.exists() {
+        let mut editor = self::open(language, Some("demos/grove/scenes/grove.ron"), LARGE);
+        save(&mut editor, "2d-grove");
+        editor.click("tools/colliders/all").unwrap();
+        editor.leave().unwrap();
+        save(&mut editor, "2d-grove-colliders");
+    }
 }
 
 fn menus(language: Language) {
