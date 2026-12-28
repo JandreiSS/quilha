@@ -698,7 +698,7 @@ mod tests {
         let mut preview = Preview::new(&document);
         let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
         let target = OffscreenTarget::new(&gpu, 64, 64).unwrap();
-        let mut load = |preview: &mut Preview, renderer: &mut Renderer| {
+        let load = |preview: &mut Preview, renderer: &mut Renderer| {
             let start = Instant::now();
             while preview.load(&gpu, renderer).unwrap() {
                 assert!(start.elapsed() < Duration::from_secs(60), "never ends");
@@ -706,7 +706,7 @@ mod tests {
             }
         };
         load(&mut preview, &mut renderer);
-        let mut shoot = |preview: &mut Preview, renderer: &mut Renderer| {
+        let shoot = |preview: &mut Preview, renderer: &mut Renderer| {
             let scene = preview.scene(None);
             colors(&target.capture(&gpu, renderer, View::Scene(&scene)).unwrap())
         };
