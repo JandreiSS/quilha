@@ -68,7 +68,7 @@ fn contents(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets) {
             let welcome = egui::RichText::new(note::WELCOME.get(pass.language));
             ui.label(welcome.color(theme::WEAK));
         });
-        if ui.available_width() > 3.0 * BUTTON + theme::S5 {
+        if ui.available_width() > 4.0 * BUTTON + theme::S5 {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 buttons(ui, pass, true);
             });
@@ -89,8 +89,8 @@ fn contents(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets) {
     }
     let whole = ui.available_width();
     if whole < 3.0 * SIDE {
-        if whole <= 3.0 * BUTTON + theme::S5 + 240.0 {
-            ui.horizontal(|ui| buttons(ui, pass, false));
+        if whole <= 4.0 * BUTTON + theme::S5 + 240.0 {
+            ui.horizontal_wrapped(|ui| buttons(ui, pass, false));
             ui.add_space(theme::S4);
         }
         scenes(ui, pass, assets);
@@ -114,13 +114,14 @@ fn contents(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets) {
 /// `last_first` is for a layout from the right.
 fn buttons(ui: &mut Ui, pass: &mut Pass<'_>, last_first: bool) {
     let language = pass.language;
-    let mut order = ["new", "open", "empty"];
+    let mut order = ["new", "new-2d", "open", "empty"];
     if last_first {
         order.reverse();
     }
     for name in order {
         let (icon, label, tip) = match name {
             "new" => (Icon::New, label::NEW_ITEM, Act::New.tip(language)),
+            "new-2d" => (Icon::New, label::NEW_FLAT_ITEM, Act::NewFlat.tip(language)),
             "open" => (Icon::Open, label::OPEN_ITEM, Act::Open.tip(language)),
             _ => {
                 let help = note::EMPTY_START_HELP.get(language);
@@ -134,6 +135,7 @@ fn buttons(ui: &mut Ui, pass: &mut Pass<'_>, last_first: bool) {
         if button.on_hover_text(tip).clicked() {
             match name {
                 "new" => pass.acts.push(Act::New),
+                "new-2d" => pass.acts.push(Act::NewFlat),
                 "open" => pass.acts.push(Act::Open),
                 _ => pass.shown.start = false,
             }

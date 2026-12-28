@@ -6,6 +6,7 @@
 //! both on any target, [`Jobs`] does what takes long, and [`open_window`] puts it all
 //! in a window. [`Harness`] uses it without one.
 
+mod flat;
 mod gizmo;
 mod headless;
 mod jobs;

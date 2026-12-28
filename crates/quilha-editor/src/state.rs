@@ -12,10 +12,11 @@ use quilha_engine::glam::{Mat4, Vec2, Vec3};
 use quilha_engine::render::{self, Camera, Gpu, Lighting, OffscreenTarget, RenderError, Renderer};
 use quilha_engine::scene::{
     Command, ComponentData, ComponentKind, DiskState, Document, EntityRecord, FieldValue,
-    LightStatus, Model, Preview, Problem, SceneErrors, Shape, Transform, light_path,
+    LightStatus, Model, Preview, Problem, SceneErrors, Shape, Sprite, Transform, light_path,
 };
 use quilha_engine::{EngineError, Input, Project};
 
+use crate::flat;
 use crate::gizmo::{Axes, Frame, Gizmo, Snap, Subject, Turns};
 use crate::texts::{self, Language, Message, Text, note};
 use crate::view::View;
@@ -60,6 +61,11 @@ pub enum Edit {
     Reload {
         discard: bool,
     },
+    /// As `New`, for a 2D scene: it starts with a `Camera2d`.
+    NewFlat {
+        path: String,
+        discard: bool,
+    },
     /// Settles [`Editor::conflict`]: the next `Save` replaces what the file had
     /// when it was shown.
     KeepMine,
@@ -72,6 +78,18 @@ pub enum Edit {
         /// From the folder of the project.
         model: String,
         at: Vec3,
+    },
+    /// Adds a sprite of an image of the project, named after its file and as
+    /// tall as the shape of the image asks.
+    PlaceImage {
+        /// From the folder of the project.
+        image: String,
+        at: Vec3,
+    },
+    /// Adds components to an entity, as one step to undo.
+    Add {
+        entity: String,
+        components: Vec<ComponentData>,
     },
     /// Shown, but not in the document yet. Any other edit commits it first.
     Draft {
@@ -245,10 +263,23 @@ pub enum Template {
     Camera,
     Sun,
     Sky,
+    Box2d,
+    Ball2d,
+    Walker2d,
+    Camera2d,
 }
 
 impl Template {
-    pub const ALL: [Self; 9] = [
+    /// What a 2D scene is made of. Sprites come from the images.
+    pub const FLAT: [Self; 5] = [
+        Self::Empty,
+        Self::Box2d,
+        Self::Ball2d,
+        Self::Walker2d,
+        Self::Camera2d,
+    ];
+
+    pub const ALL: [Self; 13] = [
         Self::Empty,
         Self::Cube,
         Self::Sphere,
@@ -258,6 +289,10 @@ impl Template {
         Self::Camera,
         Self::Sun,
         Self::Sky,
+        Self::Box2d,
+        Self::Ball2d,
+        Self::Walker2d,
+        Self::Camera2d,
     ];
 
     /// Stable, for the names of controls.
@@ -272,11 +307,15 @@ impl Template {
             Self::Camera => "camera",
             Self::Sun => "sun",
             Self::Sky => "sky",
+            Self::Box2d => "box-2d",
+            Self::Ball2d => "ball-2d",
+            Self::Walker2d => "walker-2d",
+            Self::Camera2d => "camera-2d",
         }
     }
 
     /// For `Command::Create`, with `at` on the floor: shapes rest on it, and
-    /// lamps and cameras are above.
+    /// lamps and cameras are above. Those of 2D scenes are just at `at`.
     pub fn components(self, at: Vec3) -> Vec<ComponentData> {
         let (height, data) = match self {
             Self::Empty => (0.0, None),
@@ -289,6 +328,10 @@ impl Template {
             // They have no place.
             Self::Sun => return vec![ComponentKind::Sun.default_data()],
             Self::Sky => return vec![ComponentKind::Sky.default_data()],
+            Self::Box2d => (0.0, Some(ComponentKind::BoxCollider2d.default_data())),
+            Self::Ball2d => (0.0, Some(ComponentKind::BallCollider2d.default_data())),
+            Self::Walker2d => (0.0, Some(ComponentKind::Walker2d.default_data())),
+            Self::Camera2d => (0.0, Some(ComponentKind::Camera2d.default_data())),
         };
         let mut components = vec![placed(at + Vec3::Y * height)];
         components.extend(data);
@@ -537,6 +580,7 @@ impl Editor {
         let discards = matches!(
             edit,
             Edit::New { discard: true, .. }
+                | Edit::NewFlat { discard: true, .. }
                 | Edit::Open { discard: true, .. }
                 | Edit::Reload { discard: true }
                 | Edit::Close { discard: true }
@@ -547,9 +591,11 @@ impl Editor {
             // One has to see why what was typed was refused. A text is still there to
             // be lost, so leaving it behind asks.
             let goes_on = match edit {
-                Edit::New { .. } | Edit::Open { .. } | Edit::Reload { .. } | Edit::Close { .. } => {
-                    self.typed.is_some()
-                }
+                Edit::New { .. }
+                | Edit::NewFlat { .. }
+                | Edit::Open { .. }
+                | Edit::Reload { .. }
+                | Edit::Close { .. } => self.typed.is_some(),
                 Edit::Select(_) => self.typed.is_none(),
                 _ => false,
             };
@@ -559,7 +605,8 @@ impl Editor {
         }
         match edit {
             Edit::Command(command) => self.command(command),
-            Edit::New { path, discard } => self.create(path, discard),
+            Edit::New { path, discard } => self.create(path, discard, false),
+            Edit::NewFlat { path, discard } => self.create(path, discard, true),
             Edit::Open { path, discard } => self.open(path, discard),
             Edit::Save { overwrite } => {
                 if overwrite {
@@ -586,6 +633,8 @@ impl Editor {
                 self.selection = entity.filter(|id| self.document.entity(id).is_some());
             }
             Edit::PlaceModel { model, at } => self.place_model(&model, at),
+            Edit::PlaceImage { image, at } => self.place_image(&image, at),
+            Edit::Add { entity, components } => self.add(entity, components),
             Edit::RetryModels => {
                 self.preview.retry_models();
                 self.loading = true;
@@ -864,6 +913,10 @@ impl Editor {
 
     fn follow_document(&mut self) {
         self.preview.sync(&self.document);
+        // It became 2D or 3D.
+        if self.is_flat() != self.view.is_flat() {
+            self.view = first_view(&self.document, &mut self.preview);
+        }
         self.outlines.clear();
         self.revision += 1;
         let document = &self.document;
@@ -894,6 +947,97 @@ impl Editor {
         });
     }
 
+    /// Whether the scene is 2D: it has a `Camera2d`.
+    pub fn is_flat(&self) -> bool {
+        is_flat(&self.document)
+    }
+
+    /// What can be created now: what would not be refused for being of the
+    /// other kind of scene. Sprites are not here, as they need an image.
+    pub fn templates(&self) -> Vec<Template> {
+        if self.is_flat() {
+            return Template::FLAT.to_vec();
+        }
+        let mut templates: Vec<Template> = Template::ALL
+            .into_iter()
+            .filter(|template| !Template::FLAT.contains(template) || *template == Template::Empty)
+            .collect();
+        // With nothing of 3D in it, the scene can still become 2D.
+        let camera = Template::Camera2d;
+        let becomes = self.document.clone().apply(Command::Create {
+            id: None,
+            name: camera.name().to_owned(),
+            parent: None,
+            components: camera.components(Vec3::ZERO),
+        });
+        if becomes.is_ok() {
+            templates.push(camera);
+        }
+        templates
+    }
+
+    /// The `Sprite` for an image of the project, as tall as its shape asks.
+    /// `None` if there is a notice about why it cannot be.
+    pub(crate) fn sprite_of(&mut self, image: &str) -> Option<Sprite> {
+        let Some(scene) = self.document.path() else {
+            self.tell(Level::Error, note::IMAGE_NEEDS_FILE);
+            return None;
+        };
+        match self.project.image_path(scene, image) {
+            Ok(path) => Some(self.shaped(Sprite {
+                image: path,
+                ..Sprite::default()
+            })),
+            Err(error) => {
+                self.tell(
+                    Level::Error,
+                    Message::of(|language| texts::project_error(language, &error)),
+                );
+                None
+            }
+        }
+    }
+
+    /// The same sprite, as tall as the shape of one frame of its image asks.
+    pub(crate) fn shaped(&self, mut sprite: Sprite) -> Sprite {
+        let folder = self.document.path().and_then(Path::parent);
+        let file = folder.unwrap_or(Path::new("")).join(&sprite.image);
+        // One that cannot be read is told about when it is drawn.
+        if let Some(size) = flat::png_size(&file) {
+            sprite.height = flat::height_of(&sprite, size);
+        }
+        sprite
+    }
+
+    fn place_image(&mut self, image: &str, at: Vec3) {
+        let Some(sprite) = self.sprite_of(image) else {
+            return;
+        };
+        let name = Path::new(image).file_stem().unwrap_or_default();
+        // In a 3D scene it stands on the floor, as shapes do.
+        let above = if self.is_flat() {
+            0.0
+        } else {
+            sprite.height * 0.5
+        };
+        self.command(Command::Create {
+            id: None,
+            name: name.to_string_lossy().into_owned(),
+            parent: None,
+            components: vec![placed(at + Vec3::Y * above), ComponentData::Sprite(sprite)],
+        });
+    }
+
+    fn add(&mut self, entity: String, components: Vec<ComponentData>) {
+        let commands = adding(&entity, components);
+        if let Err(error) = self.document.apply_as_one(commands) {
+            return self.refuse(&error.errors);
+        }
+        self.notices
+            .retain(|notice| notice.entity.as_ref() != Some(&entity));
+        self.follow_document();
+    }
+
     // Files.
 
     /// Whether it has to be asked first, because something would be lost.
@@ -906,7 +1050,7 @@ impl Editor {
         unsaved
     }
 
-    fn create(&mut self, path: String, discard: bool) {
+    fn create(&mut self, path: String, discard: bool, flat: bool) {
         let path = with_extension(path);
         let file = match self.project.writable(&path, "ron") {
             Ok(file) => file,
@@ -923,12 +1067,31 @@ impl Editor {
                 Message::of(|language| texts::already_there(language, &path)),
             );
         }
-        let then = Edit::New {
-            path,
-            discard: true,
+        let then = if flat {
+            Edit::NewFlat {
+                path,
+                discard: true,
+            }
+        } else {
+            Edit::New {
+                path,
+                discard: true,
+            }
         };
         if discard || !self.ask_unsaved(then) {
-            self.replace_document(Document::new_at(file));
+            if !flat {
+                return self.replace_document(Document::new_at(file));
+            }
+            // Not a change to undo: it is how the scene starts.
+            let name = texts::template(Template::Camera2d).get(self.language);
+            let start = format!(
+                "(version: 1, entities: [(id: \"camera\", name: {name:?}, \
+                 components: [Transform(), Camera2d()])])"
+            );
+            match Document::from_text(&start, &file) {
+                Ok(document) => self.replace_document(document),
+                Err(errors) => self.refuse(&errors),
+            }
         }
     }
 
@@ -964,7 +1127,9 @@ impl Editor {
     fn replace_document(&mut self, document: Document) {
         self.document = document;
         self.preview = Preview::new(&self.document);
-        self.view.camera = first_view(&self.document, &mut self.preview).camera;
+        let fly = self.view.fly;
+        self.view = first_view(&self.document, &mut self.preview);
+        self.view.fly = fly;
         self.selection = None;
         self.draft = None;
         self.typed = None;
@@ -1241,6 +1406,9 @@ impl Editor {
         if self.baking {
             return self.tell(Level::Info, note::ALREADY_BAKING);
         }
+        if self.is_flat() {
+            return self.tell(Level::Error, note::NOTHING_TO_BAKE_FLAT);
+        }
         if self.light_status() == LightStatus::NotUsed {
             return self.tell(Level::Error, note::NOTHING_TO_BAKE);
         }
@@ -1257,7 +1425,8 @@ impl Editor {
         if self.playing {
             return;
         }
-        if !has_walker(&self.document) {
+        // The free camera that it tells about is of 3D scenes.
+        if !has_walker(&self.document) && !self.is_flat() {
             self.tell(Level::Info, note::NO_WALKER);
         }
         self.playing = true;
@@ -1321,15 +1490,16 @@ impl Editor {
         }
     }
 
-    /// Why each model that failed is not in the picture, in the language of now.
+    /// Why each model and image that failed is not in the picture, in the language of now.
     pub fn model_problems(&self) -> Vec<String> {
         let errors = self.preview.model_errors().iter();
-        errors
-            .map(|(path, error)| match self.failed_models.get(path) {
-                Some(false) => texts::model_missing(self.language, path),
-                _ => texts::model_error(self.language, path, error),
-            })
-            .collect()
+        let models = errors.map(|(path, error)| match self.failed_models.get(path) {
+            Some(false) => texts::model_missing(self.language, path),
+            _ => texts::model_error(self.language, path, error),
+        });
+        let images = self.preview.image_errors().into_iter();
+        let images = images.map(|(path, error)| texts::image_error(self.language, path, error));
+        models.chain(images).collect()
     }
 
     /// What to draw, through the camera of the editor.
@@ -1348,15 +1518,32 @@ impl Editor {
             Some(entity) => self.below(entity),
             None => all_ids(&self.document),
         };
-        if let Some((low, high)) = around(&self.preview, &ids) {
+        if let Some((low, high)) = around(&self.document, &self.preview, &ids) {
             self.view.frame(low, high, aspect);
         }
     }
 
     /// The entity under a point of the picture.
     pub fn pick(&self, at: Vec2, viewport: Vec2) -> Option<String> {
-        let found = self.preview.pick(self.view.ray(at, viewport));
-        found.map(|(entity, _)| entity)
+        let ray = self.view.ray(at, viewport);
+        let found = self.preview.pick(ray).map(|(entity, _)| entity);
+        if found.is_some() || !self.view.is_flat() {
+            return found;
+        }
+        // What has no picture: the last one is over the others.
+        let point = ray.origin.truncate();
+        let mut records = self.document.entities().iter().rev();
+        let hit = records.find(|record| {
+            let Some(matrix) = self.preview.matrix(&record.id) else {
+                return false;
+            };
+            record.component(ComponentKind::Sprite).is_none()
+                && record
+                    .components
+                    .iter()
+                    .any(|data| flat::contains(data, matrix, point))
+        });
+        hit.map(|record| record.id.clone())
     }
 
     /// Where to label what has a place and nothing to see there: lamps, cameras,
@@ -1369,8 +1556,14 @@ impl Editor {
             ComponentKind::LightVolume,
             ComponentKind::ReflectionProbe,
             ComponentKind::Walker,
+            ComponentKind::Camera2d,
+            ComponentKind::Walker2d,
         ];
-        let seen = [ComponentKind::Shape, ComponentKind::Model];
+        let seen = [
+            ComponentKind::Shape,
+            ComponentKind::Model,
+            ComponentKind::Sprite,
+        ];
         let records = self.document.entities().iter();
         records
             .filter(|record| {
@@ -1381,7 +1574,13 @@ impl Editor {
             })
             .filter_map(|record| {
                 let matrix = self.preview.matrix(&record.id)?;
-                Some((record.id.as_str(), matrix.w_axis.truncate()))
+                // Of a 2D camera, at the corner of its frame: its middle is
+                // over what it looks at.
+                let place = match record.component(ComponentKind::Camera2d) {
+                    Some(ComponentData::Camera2d(lens)) => flat::frame(matrix, lens.height)[3],
+                    _ => matrix.w_axis.truncate(),
+                };
+                Some((record.id.as_str(), place))
             })
             .collect()
     }
@@ -1391,16 +1590,19 @@ impl Editor {
     /// camera.
     pub fn place_at(&self, at: Option<Vec2>, viewport: Vec2, snap: Option<Snap>) -> Vec3 {
         let ray = self.view.ray(at.unwrap_or(viewport * 0.5), viewport);
+        let neat = Snap {
+            meters: NEAT,
+            ..Snap::default()
+        };
+        if self.view.is_flat() {
+            return snap.unwrap_or(neat).place(ray.origin.with_z(0.0));
+        }
         let distance = -ray.origin.y / ray.direction.y;
         let point = if distance > 0.0 && distance < FLOOR_REACH {
             let point = ray.origin + ray.direction * distance;
             Vec3::new(point.x, 0.0, point.z)
         } else {
             ray.origin + ray.direction * IN_FRONT
-        };
-        let neat = Snap {
-            meters: NEAT,
-            ..Snap::default()
         };
         snap.unwrap_or(neat).place(point)
     }
@@ -1430,7 +1632,11 @@ impl Editor {
         Some(Subject {
             transform,
             parent: self.above(&record.id),
-            turns: Turns::of(record),
+            turns: if self.is_flat() {
+                Turns::of(record).flat()
+            } else {
+                Turns::of(record)
+            },
             bounds: self.sized_bounds(record),
             axes: self.options.axes,
         })
@@ -1464,6 +1670,12 @@ impl Editor {
         if unsized_kinds.into_iter().any(has) {
             return None;
         }
+        if has(ComponentKind::Camera2d) || has(ComponentKind::Walker2d) {
+            return None;
+        }
+        if let Some(bounds) = record.components.iter().find_map(flat::own_bounds) {
+            return Some(bounds);
+        }
         if let Some(ComponentData::BoxCollider(solid)) =
             record.component(ComponentKind::BoxCollider)
         {
@@ -1485,15 +1697,37 @@ impl Editor {
     /// The colliders that [`Options::colliders`] asks for. They take long to work
     /// out, so they are kept until something changes.
     pub fn outlines(&mut self) -> Vec<Outline> {
-        let ids = match (self.options.colliders, &self.selection) {
+        let mut ids = match (self.options.colliders, &self.selection) {
             (Colliders::All, _) => all_ids(&self.document),
             (Colliders::Selection, Some(entity)) => self.below(entity),
-            _ => return Vec::new(),
+            (Colliders::Selection, None) => Vec::new(),
+            (Colliders::None, _) => return Vec::new(),
         };
+        // In a 2D scene, what has no picture would not be there at all.
+        if self.options.colliders == Colliders::Selection && self.is_flat() {
+            let unseen = self.document.entities().iter().filter(|record| {
+                record.component(ComponentKind::Sprite).is_none() && !ids.contains(&record.id)
+            });
+            let unseen: Vec<String> = unseen.map(|record| record.id.clone()).collect();
+            ids.extend(unseen);
+        }
         ids.into_iter()
             .filter_map(|entity| {
                 let known = self.outlines.entry(entity.clone());
-                let lines = known.or_insert_with(|| self.preview.collider_lines(&entity));
+                let lines = known.or_insert_with(|| {
+                    let mut lines = self.preview.collider_lines(&entity);
+                    let record = self.document.entity(&entity);
+                    let draft = self.draft.as_ref().filter(|draft| draft.entity == entity);
+                    if let (Some(record), Some(matrix)) = (record, self.preview.matrix(&entity)) {
+                        for data in &record.components {
+                            let drawn = draft
+                                .map(|draft| &draft.component)
+                                .filter(|drawn| drawn.kind() == data.kind());
+                            flat::outline(drawn.unwrap_or(data), matrix, &mut lines);
+                        }
+                    }
+                    lines
+                });
                 (!lines.is_empty()).then(|| Outline {
                     entity,
                     lines: lines.clone(),
@@ -1588,10 +1822,31 @@ fn light_stamp(document: &Document) -> Option<(u64, SystemTime)> {
     Some((found.len(), found.modified().ok()?))
 }
 
+/// The commands that give an entity some components, in the order given.
+pub(crate) fn adding(entity: &str, components: Vec<ComponentData>) -> Vec<Command> {
+    let entity = entity.to_owned();
+    let commands = components
+        .into_iter()
+        .map(|component| Command::SetComponent {
+            entity: entity.clone(),
+            component,
+        });
+    commands.collect()
+}
+
+/// Whether a scene is 2D.
+fn is_flat(document: &Document) -> bool {
+    let mut records = document.entities().iter();
+    records.any(|record| record.component(ComponentKind::Camera2d).is_some())
+}
+
 /// Whether there is someone to walk with when the scene is played.
 pub(crate) fn has_walker(document: &Document) -> bool {
     let mut records = document.entities().iter();
-    records.any(|record| record.component(ComponentKind::Walker).is_some())
+    records.any(|record| {
+        record.component(ComponentKind::Walker).is_some()
+            || record.component(ComponentKind::Walker2d).is_some()
+    })
 }
 
 pub(crate) fn with_extension(path: String) -> String {
@@ -1619,6 +1874,17 @@ fn all_ids(document: &Document) -> Vec<String> {
 /// Through the camera of the scene or, without one, from where all of it can be
 /// seen.
 fn first_view(document: &Document, preview: &mut Preview) -> View {
+    let flat_camera = document.entities().iter().find_map(|record| {
+        match record.component(ComponentKind::Camera2d) {
+            Some(ComponentData::Camera2d(lens)) => Some((&record.id, lens.height)),
+            _ => None,
+        }
+    });
+    if let Some((id, height)) = flat_camera {
+        let center = preview.matrix(id).unwrap_or(Mat4::IDENTITY).w_axis;
+        // With some air, to see the frame of the camera.
+        return View::flat(Vec2::new(center.x, center.y), height * 1.3);
+    }
     let mut records = document.entities().iter();
     let mut view = View::default();
     if records.any(|record| record.component(ComponentKind::Camera).is_some()) {
@@ -1630,7 +1896,7 @@ fn first_view(document: &Document, preview: &mut Preview) -> View {
         ..Camera::default()
     }
     .look_at(Vec3::ZERO);
-    if let Some((low, high)) = around(preview, &all_ids(document)) {
+    if let Some((low, high)) = around(document, preview, &all_ids(document)) {
         view.frame(low, high, 1.0);
     }
     view
@@ -1638,15 +1904,36 @@ fn first_view(document: &Document, preview: &mut Preview) -> View {
 
 /// The box around entities, in the world. What cannot be seen, or was not loaded
 /// yet, only counts if there is nothing else.
-fn around(preview: &Preview, ids: &[String]) -> Option<(Vec3, Vec3)> {
+fn around(document: &Document, preview: &Preview, ids: &[String]) -> Option<(Vec3, Vec3)> {
     let seen = ids
         .iter()
         .filter_map(|id| Some(corners_around(preview.matrix(id)?, preview.bounds(id)?)));
+    // Of 2D scenes: the colliders and the frames of cameras.
+    let drawn = ids.iter().flat_map(|id| {
+        let matrix = preview.matrix(id);
+        let record = document.entity(id);
+        let data = record.into_iter().flat_map(|record| &record.components);
+        data.filter_map(move |data| {
+            let matrix = matrix?;
+            let mut lines = Vec::new();
+            match data {
+                ComponentData::Camera2d(lens) => {
+                    let corners = flat::frame(matrix, lens.height);
+                    lines.push([corners[0], corners[2]]);
+                }
+                _ => flat::outline(data, matrix, &mut lines),
+            }
+            let points = lines.into_iter().flatten();
+            points.map(|point| (point, point)).reduce(join)
+        })
+    });
     let places = ids.iter().filter_map(|id| {
         let place = preview.matrix(id)?.w_axis.truncate();
         Some((place - 0.5, place + 0.5))
     });
-    seen.reduce(join).or_else(|| places.reduce(join))
+    seen.chain(drawn)
+        .reduce(join)
+        .or_else(|| places.reduce(join))
 }
 
 fn join((low, high): (Vec3, Vec3), (l, h): (Vec3, Vec3)) -> (Vec3, Vec3) {
@@ -2319,17 +2606,35 @@ mod tests {
     #[test]
     fn templates_make_valid_entities() {
         let folder = Folder::new("templates");
-        let mut editor = folder.editor();
-        for template in Template::ALL {
+        let make = |editor: &mut Editor, template: Template| {
             editor.perform(Edit::Command(Command::Create {
                 id: None,
                 name: texts::template(template).get(editor.language).to_owned(),
                 parent: None,
                 components: template.components(Vec3::ZERO),
             }));
+        };
+        let mut flat = folder.editor();
+        for template in Template::FLAT.into_iter().rev() {
+            make(&mut flat, template);
+        }
+        assert_eq!(told(&flat), "");
+        assert_eq!(flat.templates(), Template::FLAT);
+        assert!(flat.is_flat() && flat.view.is_flat());
+
+        let mut editor = folder.editor();
+        assert!(editor.templates().contains(&Template::Camera2d));
+        let solid: Vec<Template> = editor.templates();
+        let solid: Vec<Template> = solid
+            .into_iter()
+            .filter(|template| *template != Template::Camera2d)
+            .collect();
+        for &template in &solid {
+            make(&mut editor, template);
         }
         assert_eq!(told(&editor), "");
-        assert_eq!(editor.document.entities().len(), Template::ALL.len());
+        assert_eq!(editor.document.entities().len(), solid.len());
+        assert_eq!(editor.templates(), solid, "3D things keep it 3D");
         editor.perform(Edit::Command(Command::Save {
             path: Some(folder.0.join("a.ron")),
             overwrite: true,

@@ -166,6 +166,7 @@ impl Nudge {
             return;
         };
         let [left, right, up, down, page_up, page_down] = steps.map(f64::from);
+        let flat = run.start.is_flat();
         let (across, away, above) = (right - left, up - down, page_up - page_down);
         let size = |plain: f64, more: f64, less: f64| match keys {
             keys if keys.command => less,
@@ -176,16 +177,27 @@ impl Nudge {
             // As with the arcs: Y goes with the arrows to the sides, X with the
             // others.
             let size = size(5.0, 45.0, 1.0);
-            for (axis, steps) in [(1, across), (0, -away), (2, above)] {
+            // In a 2D scene only Z turns, and the arrows to the sides turn it
+            // too: left is counterclockwise.
+            let turns = if flat {
+                [(2, above), (2, -across), (0, 0.0)]
+            } else {
+                [(1, across), (0, -away), (2, above)]
+            };
+            for (axis, steps) in turns {
                 if steps != 0.0 && run.start.turns(axis) {
                     run.turn(axis, steps * size);
                 }
             }
         } else {
             let size = size(0.01, 0.1, 0.001);
-            let to_right = nearest(editor.view.camera.right().as_dvec3());
-            let ahead = DVec3::Y.cross(to_right);
-            run.moved += (to_right * across + ahead * away + DVec3::Y * above) * size;
+            run.moved += if flat {
+                DVec3::new(across, away, 0.0) * size
+            } else {
+                let to_right = nearest(editor.view.camera.right().as_dvec3());
+                let ahead = DVec3::Y.cross(to_right);
+                (to_right * across + ahead * away + DVec3::Y * above) * size
+            };
         }
         let mut transform = run.turned.transform().clone();
         if let Some((axis, degrees)) = run.turn {

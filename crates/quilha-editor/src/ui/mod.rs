@@ -218,6 +218,8 @@ impl Pass<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Act {
     New,
+    /// A new 2D scene.
+    NewFlat,
     Open,
     Save,
     SaveAs,
@@ -327,7 +329,7 @@ impl Act {
     fn while_typing(self) -> bool {
         matches!(
             self,
-            Self::New | Self::Open | Self::Save | Self::SaveAs | Self::Play
+            Self::New | Self::NewFlat | Self::Open | Self::Save | Self::SaveAs | Self::Play
         )
     }
 }
@@ -775,12 +777,13 @@ pub(crate) fn way_to(mark: &str) -> Option<String> {
 }
 
 /// What can be reached with [`way_to`], to suggest it.
-pub(crate) const BEHIND: [&str; 5] = [
+pub(crate) const BEHIND: [&str; 6] = [
     "toolbar/new",
     "toolbar/open",
     "toolbar/save-as",
     "toolbar/shortcuts",
     "toolbar/language",
+    "toolbar/new-2d",
 ];
 
 impl Panels {
@@ -790,6 +793,7 @@ impl Panels {
         let selection = pass.editor.selection().map(str::to_owned);
         match act {
             Act::New => self.dialog = Some(Dialog::new_scene(pass.editor)),
+            Act::NewFlat => self.dialog = Some(Dialog::new_flat_scene(pass.editor)),
             Act::Open => {
                 self.assets.refresh();
                 self.dialog = Some(Dialog::open());

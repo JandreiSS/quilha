@@ -232,6 +232,12 @@ pub mod label {
     pub const IN_THE_VIEW: Text = text("In the view", "Na vista");
     pub const CHOOSE: Text = text("Choose", "Escolher");
     pub const CHOOSE_MODEL: Text = text("Choose the model", "Escolha o modelo");
+    pub const CHOOSE_IMAGE: Text = text("Choose the image", "Escolha a imagem");
+    pub const SPRITE: Text = text("Sprite", "Sprite");
+    pub const IMAGES: Text = text("Images", "Imagens");
+    pub const SPRITES: Text = text("Sprites", "Sprites");
+    pub const NEW_FLAT: Text = text("New 2D scene", "Nova cena 2D");
+    pub const NEW_FLAT_ITEM: Text = text("New 2D scene...", "Nova cena 2D...");
     pub const BACK: Text = text("Back", "Voltar");
     pub const STRENGTH: Text = text("Strength", "Intensidade");
     pub const ALL: Text = text("All", "Tudo");
@@ -356,6 +362,12 @@ pub mod note {
         "Esta cena ainda não tem arquivo, e o caminho de um modelo parte da pasta da cena. Use \
          Salvar como antes, ou comece com Nova, que já pede o caminho",
     );
+    pub const IMAGE_NEEDS_FILE: Text = text(
+        "This scene has no file yet, and the path of an image starts at the folder of the scene. \
+         Use Save as first, or start with New, which asks for the path",
+        "Esta cena ainda não tem arquivo, e o caminho de uma imagem parte da pasta da cena. Use \
+         Salvar como antes, ou comece com Nova, que já pede o caminho",
+    );
     pub const NOT_A_COMMAND: Text = text(
         "To open and save, use the Open and Save buttons, which protect what was not saved",
         "Para abrir e salvar, use os botões Abrir e Salvar, que protegem o que não foi salvo",
@@ -370,6 +382,10 @@ pub mod note {
          its Transform as large as the room",
         "Esta cena não usa luz pré-calculada. Acrescente um Volume de luz a uma entidade, com a \
          Escala da Transformação do tamanho da sala",
+    );
+    pub const NOTHING_TO_BAKE_FLAT: Text = text(
+        "A 2D scene has no light to bake: sprites show the colors of their images",
+        "Uma cena 2D não tem luz para calcular: os sprites mostram as cores das imagens",
     );
     pub const NO_WALKER: Text = text(
         "This scene has no Character, so it is played with a free camera and without physics. \
@@ -415,9 +431,29 @@ pub mod note {
         "Shift: passo maior, Ctrl: passo menor, Esc cancela",
     );
     pub const LOADING: Text = text("Loading models...", "Carregando modelos...");
+    pub const LOADING_IMAGES: Text = text("Loading images...", "Carregando imagens...");
+    pub const PANNING_HINT: Text = text("Dragging the view", "Arrastando a vista");
+    pub const PLACE_IMAGE_HELP: Text = text(
+        "Puts a sprite of the image in the scene, in the middle of the view. The line can also be \
+         dragged to the view",
+        "Põe na cena um sprite da imagem, no meio da vista. Também dá para arrastar a linha até a \
+         vista",
+    );
+    pub const NO_IMAGES: Text = text(
+        "There are no images in the folder of the project. Copy a .png into it",
+        "Não há imagens na pasta do projeto. Copie um .png para ela",
+    );
+    pub const NEW_FLAT_HELP: Text = text(
+        "Starts with a 2D camera. Asks for the path of the file",
+        "Começa com uma câmera 2D. Pede o caminho do arquivo",
+    );
     pub const LIGHT_CURRENT: Text = text("Light up to date", "Luz em dia");
     pub const LIGHT_OLD: Text = text("The light is out of date", "Luz desatualizada");
     pub const LIGHT_MISSING: Text = text("The light is not baked", "Luz não calculada");
+    pub const GRID_HELP_FLAT: Text = text(
+        "Shows the XY plane in squares, of 1 meter when close",
+        "Mostra o plano XY em quadrados, de 1 metro quando perto",
+    );
     pub const EMPTY_VIEW: Text = text(
         "Use Create to add the first entity, or drag a model here from the list of files",
         "Use Criar para acrescentar a primeira entidade, ou arraste um modelo da lista de \
@@ -677,6 +713,51 @@ pub(crate) const VIEW_KEYS: [(Text, Text); 16] = [
     ),
 ];
 
+/// As [`VIEW_KEYS`], in a 2D scene.
+pub(crate) const VIEW_KEYS_FLAT: [(Text, Text); 11] = [
+    (text("Click", "Clique"), text("Select", "Selecionar")),
+    (
+        text("Right button + mouse", "Botão direito + mouse"),
+        text("Drag the view", "Arrastar a vista"),
+    ),
+    (
+        text("Mouse wheel", "Roda do mouse"),
+        text("Go closer or farther", "Aproximar ou afastar"),
+    ),
+    (
+        text("Ctrl while dragging", "Ctrl ao arrastar"),
+        text("Invert the snap", "Inverter o encaixe"),
+    ),
+    (
+        text("Shift while sizing", "Shift ao redimensionar"),
+        text("Keep the proportions", "Manter a proporção"),
+    ),
+    (
+        text("Alt while sizing", "Alt ao redimensionar"),
+        text("Size from the center", "Redimensionar pelo centro"),
+    ),
+    (
+        text("Numbers while dragging", "Números ao arrastar"),
+        text("Type the exact value", "Digitar o valor exato"),
+    ),
+    (text("Arrows", "Setas"), text("Move by 1 cm", "Mover 1 cm")),
+    (
+        text("Shift or Ctrl + arrows", "Shift ou Ctrl + setas"),
+        text("Move by 10 cm or 1 mm", "Mover 10 cm ou 1 mm"),
+    ),
+    (
+        text("Alt + Left or Right", "Alt + Esquerda ou Direita"),
+        text("Turn by 5 degrees", "Girar 5 graus"),
+    ),
+    (
+        text(
+            "Alt + Shift or Ctrl + arrows",
+            "Alt + Shift ou Ctrl + setas",
+        ),
+        text("Turn by 45 degrees or 1 degree", "Girar 45 graus ou 1 grau"),
+    ),
+];
+
 pub(crate) fn template_help(template: Template) -> Text {
     match template {
         Template::Empty => text(
@@ -709,12 +790,29 @@ pub(crate) fn template_help(template: Template) -> Text {
             "The colors of the sky. There can only be one",
             "As cores do céu. Só pode haver um",
         ),
+        Template::Box2d => text(
+            "A solid rectangle of 1 meter for 2D physics",
+            "Um retângulo sólido de 1 metro para a física 2D",
+        ),
+        Template::Ball2d => text(
+            "A solid disc of 1 meter for 2D physics",
+            "Um disco sólido de 1 metro para a física 2D",
+        ),
+        Template::Walker2d => text(
+            "Who is played in a 2D scene. There can only be one",
+            "Quem se joga em uma cena 2D. Só pode haver um",
+        ),
+        Template::Camera2d => text(
+            "What a 2D scene shows. It makes the scene 2D. There can only be one",
+            "O que uma cena 2D mostra. Torna a cena 2D. Só pode haver uma",
+        ),
     }
 }
 
 pub(crate) fn act(act: Act) -> Text {
     match act {
         Act::New => text("Start a new scene", "Começar uma cena nova"),
+        Act::NewFlat => note::NEW_FLAT_HELP,
         Act::Open => text("Open a scene of the project", "Abrir uma cena do projeto"),
         Act::Save => text(
             "Save the scene in its file",
@@ -766,6 +864,7 @@ pub(crate) fn act(act: Act) -> Text {
 pub(crate) fn act_name(act: Act) -> Text {
     match act {
         Act::New => label::NEW_SCENE,
+        Act::NewFlat => label::NEW_FLAT,
         Act::Larger => text("Larger interface", "Interface maior"),
         Act::Smaller => text("Smaller interface", "Interface menor"),
         Act::NormalSize => text("Interface at 100%", "Interface em 100%"),
@@ -800,6 +899,18 @@ pub(crate) const HINT_VIEW: [(Icon, Text); 3] = [
 ];
 pub(crate) const HINT_FLYING: [(Icon, Text); 2] = [
     (Icon::MouseRight, note::FLYING_HINT),
+    (Icon::MouseWheel, text("Closer or farther", "Aproximar")),
+];
+pub(crate) const HINT_VIEW_FLAT: [(Icon, Text); 3] = [
+    (Icon::MouseLeft, text("Select", "Selecionar")),
+    (
+        Icon::MouseRight,
+        text("Drag to move the view", "Arraste para mover a vista"),
+    ),
+    (Icon::MouseWheel, text("Closer or farther", "Aproximar")),
+];
+pub(crate) const HINT_PANNING: [(Icon, Text); 2] = [
+    (Icon::MouseRight, note::PANNING_HINT),
     (Icon::MouseWheel, text("Closer or farther", "Aproximar")),
 ];
 pub(crate) const HINT_PULLING: [(Icon, Text); 1] = [(Icon::MouseLeft, note::PULL_HINT)];
@@ -961,6 +1072,10 @@ pub fn template(template: Template) -> Text {
         Template::Camera => text("Camera", "Câmera"),
         Template::Sun => text("Sun", "Sol"),
         Template::Sky => text("Sky", "Céu"),
+        Template::Box2d => text("Box 2D", "Caixa 2D"),
+        Template::Ball2d => text("Ball 2D", "Bola 2D"),
+        Template::Walker2d => text("Character 2D", "Personagem 2D"),
+        Template::Camera2d => text("Camera 2D", "Câmera 2D"),
     }
 }
 
@@ -1086,6 +1201,17 @@ pub fn model_missing(language: Language, path: &str) -> String {
          in the inspector",
         "O arquivo {path} não existe. Copie-o para lá e use Tentar de novo, ou escolha outro \
          modelo no inspetor",
+    )
+}
+
+/// Of [`Preview::image_errors`](quilha_engine::scene::Preview::image_errors).
+pub fn image_error(language: Language, path: &str, error: &str) -> String {
+    say!(
+        language,
+        "The image {path:?} did not open. Correct the file and use Try again, or choose another \
+         image in the inspector. Detail: {error}",
+        "A imagem {path:?} não abriu. Corrija o arquivo e use Tentar de novo, ou escolha outra \
+         imagem no inspetor. Detalhe: {error}",
     )
 }
 

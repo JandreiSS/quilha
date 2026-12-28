@@ -5,9 +5,9 @@ use egui::{
     Align, Align2, Button, Color32, CornerRadius, Layout, Margin, Popup, Rect, Response, RichText,
     Sense, Ui, pos2, vec2,
 };
-use quilha_engine::AssetKind;
 use quilha_engine::render::Lighting;
 use quilha_engine::scene::{ComponentKind, LightStatus};
+use quilha_engine::{Asset, AssetKind};
 
 use super::assets::Assets;
 use super::icons::{self, Icon};
@@ -26,7 +26,8 @@ const NAME: f32 = 9.0;
 pub fn way_to(mark: &str) -> Option<&'static str> {
     let start = |start| mark.starts_with(start);
     Some(match mark {
-        "toolbar/new" | "toolbar/open" | "toolbar/save-as" | "toolbar/recent" => "menubar/file",
+        "toolbar/new" | "toolbar/new-2d" | "toolbar/open" | "toolbar/save-as"
+        | "toolbar/recent" => "menubar/file",
         "toolbar/shortcuts" => "menubar/help",
         "toolbar/language" => "menubar/view",
         _ if start("toolbar/language/") => "toolbar/language",
@@ -35,6 +36,7 @@ pub fn way_to(mark: &str) -> Option<&'static str> {
         _ if start("menubar/view/scale/") => "menubar/view/scale",
         _ if start("menubar/view/colliders/") => "menubar/view/colliders",
         _ if start("menubar/create/model/") => "menubar/create/model",
+        _ if start("menubar/create/sprite/") => "menubar/create/sprite",
         _ if start("menubar/file/") => "menubar/file",
         _ if start("menubar/edit/") => "menubar/edit",
         _ if start("menubar/create/") => "menubar/create",
@@ -71,7 +73,10 @@ pub fn show(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets) {
                 panels(ui, pass);
                 gap(ui);
                 play(ui, pass);
-                bake(ui, pass);
+                // A 2D scene has no light.
+                if !pass.editor.is_flat() {
+                    bake(ui, pass);
+                }
                 scene_name(ui, pass);
             });
         });
@@ -193,6 +198,14 @@ fn file(ui: &mut Ui, pass: &mut Pass<'_>) {
     act_item(
         ui,
         pass,
+        "toolbar/new-2d",
+        Icon::New,
+        label::NEW_FLAT_ITEM,
+        Act::NewFlat,
+    );
+    act_item(
+        ui,
+        pass,
         "toolbar/open",
         Icon::Open,
         label::OPEN_ITEM,
@@ -265,8 +278,13 @@ fn edit(ui: &mut Ui, pass: &mut Pass<'_>) {
 
 fn create(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets) {
     let language = pass.language;
-    for template in Template::ALL {
-        if matches!(template, Template::PointLight | Template::Camera) {
+    let flat = pass.editor.is_flat();
+    for template in pass.editor.templates() {
+        if matches!(
+            template,
+            Template::PointLight | Template::Camera | Template::Camera2d
+        ) && !flat
+        {
             ui.separator();
         }
         let (icon, color) = icons::of_template(template);
@@ -283,37 +301,25 @@ fn create(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets) {
         }
     }
     ui.separator();
-    let models = assets.of(AssetKind::Model);
     let has_file = pass.editor.document().path().is_some();
+    let images = assets.of(AssetKind::Image);
     let why = if has_file {
-        note::NOTHING_TO_CHOOSE
+        note::NO_IMAGES
     } else {
-        note::MODEL_NEEDS_FILE
+        note::IMAGE_NEEDS_FILE
     };
-    let (icon, color) = icons::MODEL;
-    let item = Item {
-        icon: Some((icon, color)),
-        enabled: !models.is_empty() && has_file,
-        ..Item::new(icon, label::MODEL.get(language))
-    };
-    let response = submenu(ui, pass, "menubar/create/model", item, |ui, pass| {
-        ui.set_width(340.0);
-        egui::ScrollArea::vertical()
-            .max_height(420.0)
-            .show(ui, |ui| {
-                for model in models {
-                    let item = Item {
-                        icon: Some((icon, color)),
-                        ..Item::new(icon, &model.path)
-                    };
-                    let mark = format!("menubar/create/model/{}", model.path);
-                    if item.show(ui, pass, &mark).clicked() {
-                        pass.place = Some(model.path.clone());
-                    }
-                }
-            });
-    });
-    response.on_disabled_hover_text(why.get(language));
+    let item = (icons::IMAGE, label::SPRITE, has_file);
+    place_menu(ui, pass, "menubar/create/sprite", item, why, &images);
+    if !flat {
+        let models = assets.of(AssetKind::Model);
+        let why = if has_file {
+            note::NOTHING_TO_CHOOSE
+        } else {
+            note::MODEL_NEEDS_FILE
+        };
+        let item = (icons::MODEL, label::MODEL, has_file);
+        place_menu(ui, pass, "menubar/create/model", item, why, &models);
+    }
     ui.separator();
     act_item(
         ui,
@@ -325,12 +331,49 @@ fn create(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets) {
     );
 }
 
+/// A line that lists files of the project, to place one of them in the scene.
+fn place_menu(
+    ui: &mut Ui,
+    pass: &mut Pass<'_>,
+    mark: &str,
+    ((icon, color), label, has_file): ((Icon, Color32), Text, bool),
+    why: Text,
+    files: &[&Asset],
+) {
+    let language = pass.language;
+    let item = Item {
+        icon: Some((icon, color)),
+        enabled: !files.is_empty() && has_file,
+        ..Item::new(icon, label.get(language))
+    };
+    let response = submenu(ui, pass, mark, item, |ui, pass| {
+        ui.set_width(340.0);
+        egui::ScrollArea::vertical()
+            .max_height(420.0)
+            .show(ui, |ui| {
+                for file in files {
+                    let item = Item {
+                        icon: Some((icon, color)),
+                        ..Item::new(icon, &file.path)
+                    };
+                    let line = format!("{mark}/{}", file.path);
+                    if item.show(ui, pass, &line).clicked() {
+                        pass.place = Some(file.path.clone());
+                    }
+                }
+            });
+    });
+    response.on_disabled_hover_text(why.get(language));
+}
+
 /// Whether there is one already, of what there can only be one.
 fn is_taken(editor: &Editor, template: Template) -> bool {
     let kind = match template {
         Template::Camera => ComponentKind::Camera,
         Template::Sun => ComponentKind::Sun,
         Template::Sky => ComponentKind::Sky,
+        Template::Camera2d => ComponentKind::Camera2d,
+        Template::Walker2d => ComponentKind::Walker2d,
         _ => return false,
     };
     let entities = editor.document().entities();
@@ -365,7 +408,9 @@ fn view(ui: &mut Ui, pass: &mut Pass<'_>) {
     submenu(ui, pass, "menubar/view/colliders", item, |ui, pass| {
         collider_choices(ui, pass, "menubar/view/colliders", colliders);
     });
-    ray_light(ui, pass);
+    if !pass.editor.is_flat() {
+        ray_light(ui, pass);
+    }
     ui.separator();
     for (name, label, tab) in [
         ("hierarchy", label::HIERARCHY, None),

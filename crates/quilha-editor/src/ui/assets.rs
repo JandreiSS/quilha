@@ -1,4 +1,4 @@
-//! The scenes and models of the project, at the bottom.
+//! The scenes, models and images of the project, at the bottom.
 
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
@@ -26,12 +26,20 @@ pub struct Assets {
 
 fn list(project: &Project) -> Vec<Asset> {
     let mut found = project.assets();
-    found.retain(|asset| !matches!(asset.kind, AssetKind::Script | AssetKind::Image));
+    found.retain(|asset| asset.kind != AssetKind::Script);
+    // Images are many, and would hide the scenes and the models.
+    found.sort_by_key(|asset| asset.kind == AssetKind::Image);
     found
 }
 
-/// A model on its way to the picture. The path starts at the project.
-pub struct DraggedModel(pub String);
+/// A model or an image on its way to the picture. The path starts at the project.
+pub struct DraggedAsset(pub String);
+
+/// Whether a file of the list is placed as a sprite.
+pub fn is_image(path: &str) -> bool {
+    let end = path.rsplit_once('.').map(|(_, end)| end);
+    end.is_some_and(|end| end.eq_ignore_ascii_case("png"))
+}
 
 impl Assets {
     /// Looks at the folder again in the next frame.
@@ -93,7 +101,7 @@ impl Assets {
                 pass.shown.lines = lines;
             }
         }
-        let width = (ui.available_width() - 240.0).clamp(90.0, 260.0);
+        let width = (ui.available_width() - 320.0).clamp(90.0, 260.0);
         let id = salted(&["assets", "search"]);
         let hint = label::SEARCH.get(language);
         widgets::search(ui, pass, "assets/search", id, &mut self.search, hint, width);
@@ -108,6 +116,11 @@ impl Assets {
                 "assets/models",
                 label::MODELS.get(language),
                 Some(AssetKind::Model),
+            ),
+            (
+                "assets/images",
+                label::IMAGES.get(language),
+                Some(AssetKind::Image),
             ),
         ];
         if let Some(only) = widgets::choices(ui, pass, &options, self.only) {
@@ -143,8 +156,8 @@ impl Assets {
                 self.tiles(ui, pass, &shown);
             }
         });
-        if let Some(model) = egui::DragAndDrop::payload::<DraggedModel>(ui.ctx()) {
-            hierarchy::drag_label(ui, &model.0);
+        if let Some(file) = egui::DragAndDrop::payload::<DraggedAsset>(ui.ctx()) {
+            hierarchy::drag_label(ui, &file.0);
         }
     }
 
@@ -177,8 +190,8 @@ impl Assets {
     /// One file, as a line or as a tile.
     fn cell(&mut self, ui: &mut Ui, pass: &mut Pass<'_>, asset: &Asset, rect: Rect) {
         let language = pass.language;
-        let is_model = asset.kind == AssetKind::Model;
-        let sense = if is_model {
+        let placed = matches!(asset.kind, AssetKind::Model | AssetKind::Image);
+        let sense = if placed {
             Sense::click_and_drag()
         } else {
             Sense::click()
@@ -196,10 +209,10 @@ impl Assets {
         if ui.is_rect_visible(rect) {
             self.draw(ui, pass, asset, rect, &response, &act);
         }
-        let tip = if is_model {
-            note::PLACE_HELP
-        } else {
-            label::OPEN_SCENE
+        let tip = match asset.kind {
+            AssetKind::Model => note::PLACE_HELP,
+            AssetKind::Image => note::PLACE_IMAGE_HELP,
+            _ => label::OPEN_SCENE,
         };
         let act = act.on_hover_text(tip.get(language));
         let size = texts::size(language, asset.bytes);
@@ -209,10 +222,10 @@ impl Assets {
             self.selected = Some(asset.path.clone());
         }
         if response.drag_started() {
-            egui::DragAndDrop::set_payload(ui.ctx(), DraggedModel(asset.path.clone()));
+            egui::DragAndDrop::set_payload(ui.ctx(), DraggedAsset(asset.path.clone()));
         }
         if act.clicked() || response.double_clicked() {
-            if is_model {
+            if placed {
                 pass.place = Some(asset.path.clone());
             } else {
                 toolbar::open(pass, &asset.path);
@@ -245,10 +258,10 @@ impl Assets {
             (theme::WEAK, theme::TEXT)
         };
         let (body, small) = (theme::font(theme::BODY), theme::font(theme::SMALL));
-        let look = if asset.kind == AssetKind::Model {
-            icons::MODEL
-        } else {
-            icons::SCENE
+        let look = match asset.kind {
+            AssetKind::Model => icons::MODEL,
+            AssetKind::Image => icons::IMAGE,
+            _ => icons::SCENE,
         };
         if pass.shown.lines {
             let at = pos2(rect.left() + 18.0, rect.center().y);
@@ -285,10 +298,10 @@ impl Assets {
                 theme::PRESSED
             };
             ui.painter().rect_filled(act.rect, theme::RADIUS, fill);
-            let icon = if asset.kind == AssetKind::Model {
-                Icon::Plus
-            } else {
+            let icon = if asset.kind == AssetKind::Scene {
                 Icon::Open
+            } else {
+                Icon::Plus
             };
             let at = act.rect.center();
             icons::paint(ui.painter(), icon, at, 16.0, theme::BRIGHT);

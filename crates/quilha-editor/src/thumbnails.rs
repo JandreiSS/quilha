@@ -1,4 +1,4 @@
-//! Small pictures of the models and scenes in the list of files.
+//! Small pictures of the models, images and scenes in the list of files.
 //!
 //! They are drawn by another thread with a renderer of its own, one at a time and
 //! only the ones in sight, so the view never waits for them.
@@ -21,6 +21,8 @@ use quilha_engine::render::{
 };
 use quilha_engine::scene::{ComponentData, Document, Preview, Problem, SceneError, light_path};
 use quilha_engine::{Asset, AssetKind, Project, rest_poses, upload_model};
+
+use crate::flat;
 
 /// In pixels.
 pub const SIZE: (u32, u32) = (320, 200);
@@ -391,6 +393,9 @@ fn needs(project: &Project, job: &Job) -> Vec<Need> {
             needs.push(light_path(&job.file));
             let folder = job.file.parent().unwrap_or(Path::new(""));
             for data in document.entities().iter().flat_map(|it| &it.components) {
+                if let ComponentData::Sprite(sprite) = data {
+                    needs.push(folder.join(&sprite.image));
+                }
                 if let ComponentData::Model(model) = data {
                     let file = folder.join(&model.path);
                     if !models.contains(&file) {
@@ -446,7 +451,8 @@ impl Studio {
         let (scene, whole) = match job.asset.kind {
             AssetKind::Model => (self.model(&job.file)?, true),
             AssetKind::Scene => self.scene(project, &job.file)?,
-            AssetKind::Script | AssetKind::Image => return None,
+            AssetKind::Image => self.image(&job.file)?,
+            AssetKind::Script => return None,
         };
         let view = View::Scene(&scene);
         let drawn = self.target.capture(&self.gpu, &mut self.renderer, view);
@@ -499,7 +505,32 @@ impl Studio {
     fn scene(&mut self, project: &Project, file: &Path) -> Option<(Scene, bool)> {
         let document = Document::open(file).ok()?;
         project.check_references(&document).ok()?;
-        let mut preview = Preview::new(&document);
+        self.loaded(Preview::new(&document), file)
+    }
+
+    /// The whole image, as large as fits, as a 2D scene shows it.
+    fn image(&mut self, file: &Path) -> Option<(Scene, bool)> {
+        let (width, height) = flat::png_size(file)?;
+        let wide = width as f32 / height as f32;
+        let name = file.file_name()?.to_str()?;
+        // Small ones are pixel art, which stays sharp.
+        let pixel = width.max(height) <= 96;
+        // A little air around it.
+        let tall = (wide * SIZE.1 as f32 / SIZE.0 as f32).max(1.0) * 1.1;
+        let text = format!(
+            "(version: 1, entities: [\
+             (id: \"camera\", components: [Transform(), \
+             Camera2d(height: {tall}, background: (0.008, 0.009, 0.012))]), \
+             (id: \"image\", components: [Transform(), \
+             Sprite(image: {name:?}, width: {wide}, height: 1.0, pixel: {pixel})])])"
+        );
+        // In memory only, beside the image for its path to hold.
+        let beside = file.with_file_name("image.ron");
+        let document = Document::from_text(&text, &beside).ok()?;
+        self.loaded(Preview::new(&document), file)
+    }
+
+    fn loaded(&mut self, mut preview: Preview, file: &Path) -> Option<(Scene, bool)> {
         while preview.load(&self.gpu, &mut self.renderer).ok()? {
             thread::sleep(Duration::from_millis(1));
         }
@@ -508,7 +539,7 @@ impl Studio {
         if let Err(error) = light {
             tracing::debug!("{}: {error}", file.display());
         }
-        let whole = preview.model_errors().is_empty();
+        let whole = preview.model_errors().is_empty() && preview.image_errors().is_empty();
         Some((preview.scene(None), whole))
     }
 }

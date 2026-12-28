@@ -1,8 +1,8 @@
 //! The components of the selection, at the right.
 //!
 //! Every control comes from [`schema`], so a component made later can be edited
-//! without a change here. Only two fields get a list of what fits in them:
-//! `Model.path` and `Animation.clip`.
+//! without a change here. Only three fields get a list of what fits in them:
+//! `Model.path`, `Sprite.image` and `Animation.clip`.
 
 use egui::{
     Align, Color32, ComboBox, Layout, Popup, PopupCloseBehavior, Rect, Response, RichText,
@@ -11,14 +11,14 @@ use egui::{
 use quilha_engine::AssetKind;
 use quilha_engine::scene::{
     Command, ComponentData, ComponentKind, ComponentSchema, EntityRecord, FieldSchema, FieldValue,
-    LightStatus, Model, SceneErrors, schema,
+    LightStatus, Model, Problem, SceneErrors, Sprite, Transform, schema,
 };
 
 use super::assets::Assets;
 use super::icons::{self, Icon};
 use super::widgets::{self, Change, Item, Number};
 use super::{Pass, Tab, hierarchy, name_of, salted, theme, toolbar};
-use crate::state::{Edit, Editor, Level, TextPlace};
+use crate::state::{Edit, Editor, Level, TextPlace, adding};
 use crate::texts::{self, Language, label, note};
 
 /// Of the names of fields. The values take the rest.
@@ -28,8 +28,9 @@ const NUMBER: f32 = 66.0;
 
 #[derive(Default)]
 pub struct Inspector {
-    /// The list of components to add shows the models instead.
-    choosing_model: bool,
+    /// The list of components to add shows the files of this kind instead, for
+    /// the component that needs one.
+    choosing: Option<ComponentKind>,
     /// Shows only the components and the fields with this in their names.
     search: String,
     /// The same, in the list of components to add.
@@ -109,7 +110,7 @@ impl Inspector {
         let response = widgets::wide_button(ui, icon, label, true, false, Some(width));
         pass.mark(ui, "inspector/add", &response);
         if response.clicked() {
-            self.choosing_model = false;
+            self.choosing = None;
             self.search_new.clear();
             self.searching = false;
         }
@@ -117,27 +118,42 @@ impl Inspector {
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.set_width((width - 14.0).max(300.0));
-                if self.choosing_model {
+                if let Some(kind) = self.choosing {
                     let back = label::BACK.get(language);
                     let back = toolbar::button(ui, pass, "inspector/add/back", back, true, back);
                     if back {
-                        self.choosing_model = false;
+                        self.choosing = None;
                     }
-                    ui.label(theme::title(label::CHOOSE_MODEL.get(language)));
-                    let model = choose_model(ui, pass, assets, "inspector/add/model");
-                    if let Some(path) = model {
-                        let component = ComponentData::Model(Model { path });
-                        set(pass, &record.id, component);
-                        ui.close();
+                    if kind == ComponentKind::Model {
+                        ui.label(theme::title(label::CHOOSE_MODEL.get(language)));
+                        let model = choose_model(ui, pass, assets, "inspector/add/model");
+                        if let Some(path) = model {
+                            let component = ComponentData::Model(Model { path });
+                            set(pass, &record.id, component);
+                            ui.close();
+                        }
+                    } else {
+                        ui.label(theme::title(label::CHOOSE_IMAGE.get(language)));
+                        let image = choose_image(ui, pass, assets, "inspector/add/image");
+                        if let Some(image) = image {
+                            add_sprite(pass, record, kind, image);
+                            ui.close();
+                        }
                     }
                     return;
                 }
                 self.search_component(ui, pass);
                 ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
+                    let flat = pass.editor.is_flat();
                     let kinds = ComponentKind::ALL.iter().copied().filter(|&kind| {
                         record.component(kind).is_none()
                             && texts::finds_component(language, &self.search_new, kind.name())
+                            // What is only of 3D scenes is not told in a 2D one.
+                            // A model has no default to be refused with.
+                            && !(flat
+                                && (kind == ComponentKind::Model
+                                    || is_of_3d(pass.editor, record, kind)))
                     });
                     // What can be chosen comes before what cannot.
                     let (can, cannot): (Vec<_>, Vec<_>) =
@@ -180,8 +196,7 @@ impl Inspector {
         kind: ComponentKind,
     ) {
         let language = pass.language;
-        let data = kind.default_data();
-        let is_model = kind == ComponentKind::Model;
+        let needs_file = needs_file(record, kind);
         let refused = why_not(pass.editor, record, kind);
         let schema = schema(kind);
         let name = texts::component(language, kind.name());
@@ -202,25 +217,149 @@ impl Inspector {
         }
         pass.mark(ui, &format!("inspector/add/{kind}"), &response);
         if response.clicked() {
-            if is_model {
-                self.choosing_model = true;
+            if needs_file {
+                self.choosing = Some(kind);
             } else {
-                set(pass, &record.id, data);
+                match <[ComponentData; 1]>::try_from(bundle(pass.editor, record, kind)) {
+                    Ok([alone]) => set(pass, &record.id, alone),
+                    Err(components) => pass.edits.push(Edit::Add {
+                        entity: record.id.clone(),
+                        components,
+                    }),
+                }
                 ui.close();
             }
         }
     }
 }
 
-/// A component to add, with what it is for below its name.
 /// Why an entity cannot have a component of this kind.
 fn why_not(editor: &Editor, record: &EntityRecord, kind: ComponentKind) -> Option<SceneErrors> {
-    let data = kind.default_data();
-    let checked = editor.document().check_component(&record.id, &data);
-    // A model has no default: there is a list to choose from.
-    checked.err().filter(|_| kind != ComponentKind::Model)
+    // A model and an image have no default: there is a list to choose from. An
+    // image is checked with one that only has the name of one.
+    if kind == ComponentKind::Model {
+        return None;
+    }
+    let mut components = bundle(editor, record, kind);
+    for data in &mut components {
+        if let ComponentData::Sprite(sprite) = data {
+            "image.png".clone_into(&mut sprite.image);
+        }
+    }
+    attempt(editor, &record.id, components).err()
 }
 
+fn attempt(
+    editor: &Editor,
+    entity: &str,
+    mut parts: Vec<ComponentData>,
+) -> Result<(), SceneErrors> {
+    let Some(last) = parts.pop() else {
+        return Ok(());
+    };
+    let mut document = editor.document().clone();
+    document
+        .apply_all(adding(entity, parts))
+        .map_err(|error| error.errors)?;
+    document.check_component(entity, &last)
+}
+
+/// Whether the list of files has to be asked for one before the component.
+fn needs_file(record: &EntityRecord, kind: ComponentKind) -> bool {
+    match kind {
+        ComponentKind::Model | ComponentKind::Sprite => true,
+        ComponentKind::SpriteAnimation => record.component(ComponentKind::Sprite).is_none(),
+        _ => false,
+    }
+}
+
+/// What has to be added for the component to be there, in an order in which each
+/// step is a valid scene. The component alone, if that is enough or if nothing
+/// helps.
+fn bundle(editor: &Editor, record: &EntityRecord, kind: ComponentKind) -> Vec<ComponentData> {
+    use ComponentKind as Kind;
+    let data = kind.default_data();
+    let of_2d = matches!(
+        kind,
+        Kind::Sprite
+            | Kind::SpriteAnimation
+            | Kind::Body2d
+            | Kind::BoxCollider2d
+            | Kind::BallCollider2d
+            | Kind::Hinge2d
+            | Kind::Walker2d
+            | Kind::Camera2d
+    );
+    let alone = vec![data.clone()];
+    if !of_2d {
+        return alone;
+    }
+    let lacks = |kind| record.component(kind).is_none();
+    let mut parts = Vec::new();
+    if lacks(Kind::Transform) {
+        parts.push(ComponentData::Transform(Transform::default()));
+    }
+    if kind == Kind::SpriteAnimation && lacks(Kind::Sprite) {
+        parts.push(Kind::Sprite.default_data());
+    }
+    if matches!(kind, Kind::Body2d | Kind::Hinge2d)
+        && lacks(Kind::BoxCollider2d)
+        && lacks(Kind::BallCollider2d)
+    {
+        let mut collider = Kind::BoxCollider2d.default_data();
+        // As large as what is seen.
+        if let (ComponentData::BoxCollider2d(solid), Some(ComponentData::Sprite(sprite))) =
+            (&mut collider, record.component(Kind::Sprite))
+        {
+            (solid.width, solid.height) = (sprite.width, sprite.height);
+        }
+        parts.push(collider);
+    }
+    if kind == Kind::Hinge2d && lacks(Kind::Body2d) {
+        let mut body = Kind::Body2d.default_data();
+        // A hinge holds what moves. It already is dynamic, or cannot be told to.
+        let _ = body.set_variant("Dynamic");
+        parts.push(body);
+    }
+    parts.push(data);
+    // Only what is needed: a collider below the entity may be enough.
+    let simple = attempt(editor, &record.id, alone.clone()).is_ok();
+    if simple || attempt(editor, &record.id, parts.clone()).is_err() && kind != Kind::Sprite {
+        // With an image still to choose, it is judged with a name in its place.
+        let named = |data: &ComponentData| matches!(data, ComponentData::Sprite(_));
+        if simple || !parts.iter().any(named) {
+            return alone;
+        }
+    }
+    parts
+}
+
+/// Adds the sprite of a chosen image, and what was asked for with it.
+fn add_sprite(pass: &mut Pass<'_>, record: &EntityRecord, kind: ComponentKind, image: String) {
+    let mut components = bundle(pass.editor, record, kind);
+    for data in &mut components {
+        if let ComponentData::Sprite(sprite) = data {
+            *sprite = pass.editor.shaped(Sprite {
+                image: image.clone(),
+                ..sprite.clone()
+            });
+        }
+    }
+    pass.edits.push(Edit::Add {
+        entity: record.id.clone(),
+        components,
+    });
+}
+
+/// Whether it is refused only for the scene being 2D.
+fn is_of_3d(editor: &Editor, record: &EntityRecord, kind: ComponentKind) -> bool {
+    why_not(editor, record, kind).is_some_and(|errors| {
+        let mut errors = errors.0.iter();
+        errors.any(|error| matches!(error.problem, Problem::FlatScene { .. }))
+    })
+}
+
+/// A component to add, with what it is for below its name.
 fn offer_line(ui: &mut Ui, (icon, color): (Icon, Color32), name: &str, about: &str) -> Response {
     let width = ui.available_width();
     let about = ui.painter().layout(
@@ -262,28 +401,45 @@ fn summary(ui: &mut Ui, pass: &mut Pass<'_>) {
                 .count()
         };
         use ComponentKind as Kind;
-        let counts = [
-            (icons::SCENE, label::ENTITIES, entities.len()),
-            (
-                icons::of_component(Kind::Shape),
-                label::SHAPES,
-                of(&[Kind::Shape]),
-            ),
-            (icons::MODEL, label::MODELS, of(&[Kind::Model])),
-            (
-                icons::of_component(Kind::PointLight),
-                label::LIGHTS,
-                of(&[Kind::PointLight, Kind::SpotLight, Kind::Sun]),
-            ),
-            (
-                icons::of_component(Kind::Body),
-                label::BODIES,
-                of(&[Kind::Body]),
-            ),
-        ];
+        let flat = pass.editor.is_flat();
+        let counts = if flat {
+            vec![
+                (icons::SCENE, label::ENTITIES, entities.len()),
+                (icons::IMAGE, label::SPRITES, of(&[Kind::Sprite])),
+                (
+                    icons::of_component(Kind::Body2d),
+                    label::BODIES,
+                    of(&[Kind::Body2d]),
+                ),
+            ]
+        } else {
+            vec![
+                (icons::SCENE, label::ENTITIES, entities.len()),
+                (
+                    icons::of_component(Kind::Shape),
+                    label::SHAPES,
+                    of(&[Kind::Shape]),
+                ),
+                (icons::MODEL, label::MODELS, of(&[Kind::Model])),
+                (
+                    icons::of_component(Kind::PointLight),
+                    label::LIGHTS,
+                    of(&[Kind::PointLight, Kind::SpotLight, Kind::Sun]),
+                ),
+                (
+                    icons::of_component(Kind::Body),
+                    label::BODIES,
+                    of(&[Kind::Body]),
+                ),
+            ]
+        };
         // What there can only be one of, to go to it.
-        let single = [Kind::Camera, Kind::Sun, Kind::Sky, Kind::Fog, Kind::Walker];
-        let single = single.map(|kind| {
+        let single: &[Kind] = if flat {
+            &[Kind::Camera2d, Kind::Walker2d]
+        } else {
+            &[Kind::Camera, Kind::Sun, Kind::Sky, Kind::Fog, Kind::Walker]
+        };
+        let single = single.iter().map(|&kind| {
             let mut records = entities.iter();
             let found = records.find(|record| record.component(kind).is_some());
             (
@@ -291,6 +447,7 @@ fn summary(ui: &mut Ui, pass: &mut Pass<'_>) {
                 found.map(|record| (record.id.clone(), record.name.clone())),
             )
         });
+        let single: Vec<_> = single.collect();
 
         theme::card().show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -307,7 +464,7 @@ fn summary(ui: &mut Ui, pass: &mut Pass<'_>) {
                 let name = texts::component(language, kind.name());
                 let Some((id, value)) = found else {
                     let none = match kind {
-                        Kind::Fog | Kind::Walker => label::NOT_THERE,
+                        Kind::Fog | Kind::Walker | Kind::Walker2d => label::NOT_THERE,
                         _ => label::ABSENT,
                     };
                     fact(ui, icon, theme::FAINT, name, none.get(language));
@@ -326,14 +483,22 @@ fn summary(ui: &mut Ui, pass: &mut Pass<'_>) {
         });
         theme::card().show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            ui.label(theme::title(label::LIGHT_AND_NOTICES.get(language)));
+            let title = if flat {
+                label::NOTICES
+            } else {
+                label::LIGHT_AND_NOTICES
+            };
+            ui.label(theme::title(title.get(language)));
             let (icon, color) = match pass.light {
                 LightStatus::Outdated | LightStatus::Missing => (Icon::Warning, theme::WARNING),
                 LightStatus::Current => (Icon::Good, theme::GOOD),
                 _ => (Icon::Info, theme::WEAK),
             };
-            let (text, _) = toolbar::light_text(pass);
-            fact(ui, icon, color, text.get(language), "");
+            // A 2D scene has no light.
+            if !flat {
+                let (text, _) = toolbar::light_text(pass);
+                fact(ui, icon, color, text.get(language), "");
+            }
             if matches!(pass.light, LightStatus::Outdated | LightStatus::Missing) {
                 let label = toolbar::bake_label(pass);
                 let free = !pass.editor.is_baking();
@@ -762,6 +927,7 @@ impl Section<'_> {
                 _ => texts::unit(self.data.kind().name(), field.name),
             },
             wrong,
+            whole: field.whole,
         };
         let (response, changes) = number.show(ui, width);
         pass.mark(ui, mark, &response);
@@ -827,7 +993,9 @@ impl Section<'_> {
         let kind = self.data.kind();
         let is_model = kind == ComponentKind::Model && field.name == "path";
         let is_clip = kind == ComponentKind::Animation && field.name == "clip";
-        let list = if is_model || is_clip { 34.0 } else { 0.0 };
+        let is_image = kind == ComponentKind::Sprite && field.name == "image";
+        let listed = is_model || is_clip || is_image;
+        let list = if listed { 34.0 } else { 0.0 };
         let hint = if is_clip {
             label::FIRST_CLIP.get(language)
         } else {
@@ -844,8 +1012,8 @@ impl Section<'_> {
         };
         pass.mark(ui, mark, &response);
         let mut chosen = None;
-        if is_model || is_clip {
-            let icon = if is_model { Icon::Folder } else { Icon::Down };
+        if listed {
+            let icon = if is_clip { Icon::Down } else { Icon::Folder };
             let tip = label::CHOOSE.get(language);
             let button = widgets::icon_button(ui, icon, tip, true, false);
             let list = format!("{mark}/list");
@@ -854,6 +1022,9 @@ impl Section<'_> {
                 let found = if is_model {
                     ui.set_width(380.0);
                     choose_model(ui, pass, assets, &list)
+                } else if is_image {
+                    ui.set_width(380.0);
+                    choose_image(ui, pass, assets, &list)
                 } else {
                     self.choose_clip(ui, pass, &list, value)
                 };
@@ -865,7 +1036,17 @@ impl Section<'_> {
             pass.edits.push(Edit::Cancel);
         }
         if let Some(text) = chosen.filter(|text| text != value) {
-            self.put(pass, field.name, FieldValue::Text(text));
+            match self.data {
+                // As tall as the shape of the image asks.
+                ComponentData::Sprite(sprite) if is_image => {
+                    let sprite = pass.editor.shaped(Sprite {
+                        image: text,
+                        ..sprite.clone()
+                    });
+                    set(pass, self.entity, ComponentData::Sprite(sprite));
+                }
+                _ => self.put(pass, field.name, FieldValue::Text(text)),
+            }
         }
     }
 
@@ -925,6 +1106,40 @@ impl Section<'_> {
             set(pass, self.entity, component);
         }
     }
+}
+
+/// The images of the project. Returns the path that one has in the scene.
+fn choose_image(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets, mark: &str) -> Option<String> {
+    let language = pass.language;
+    let mut chosen = None;
+    let Some(scene) = pass.editor.document().path().map(std::path::Path::to_owned) else {
+        ui.label(note::IMAGE_NEEDS_FILE.get(language));
+        return None;
+    };
+    let images = assets.of(AssetKind::Image);
+    if images.is_empty() {
+        ui.label(note::NO_IMAGES.get(language));
+    }
+    ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        for image in images {
+            let path = pass.editor.project().image_path(&scene, &image.path);
+            let (icon, color) = icons::IMAGE;
+            let item = Item {
+                icon: Some((icon, color)),
+                enabled: path.is_ok(),
+                ..Item::new(icon, &image.path)
+            };
+            let mut response = item.show(ui, pass, &format!("{mark}/{}", image.path));
+            if let Err(error) = &path {
+                response = response.on_disabled_hover_text(texts::project_error(language, error));
+            }
+            if response.clicked() {
+                chosen = path.ok();
+            }
+        }
+    });
+    chosen
 }
 
 /// The models of the project. Returns the path that one has in the scene.

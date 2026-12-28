@@ -8,12 +8,13 @@ use quilha_engine::glam::{Vec2, Vec3};
 use quilha_engine::scene::{ComponentData, ComponentKind, FieldValue, LightStatus};
 use quilha_engine::{Action, Input};
 
-use super::assets::DraggedModel;
+use super::assets::{DraggedAsset, is_image};
 use super::handles::{Handles, tag};
 use super::icons::{self, Icon};
 use super::nudge::Nudge;
 use super::widgets::{self, Item};
 use super::{Act, Pass, Picture, UiOutput, salted, theme, toolbar};
+use crate::flat;
 use crate::gizmo::Axes;
 use crate::gizmo::{Gizmo, Handle, Snap};
 use crate::state::{Colliders, Edit, Editor};
@@ -25,12 +26,20 @@ const VEIL: Color32 = Color32::from_rgba_premultiplied(14, 16, 19, 205);
 const GRID_REACH: i32 = 30;
 /// Meters that one step of the wheel goes, for each point it scrolls.
 const WHEEL: f32 = 0.02;
+/// How much closer a flat view comes, for each point the wheel scrolls.
+const ZOOM: f32 = 0.0025;
+/// Lines of the grid of a flat view across its height, at most.
+const FLAT_LINES: f32 = 40.0;
 
 #[derive(Default)]
 pub struct Viewport {
     /// In points.
     size: Vec2,
     flying: bool,
+    /// The right button drags a flat view.
+    panning: bool,
+    /// What the scene was in the last frame.
+    flat: bool,
     handles: Handles,
     nudge: Nudge,
     /// Esc was already used in this frame.
@@ -83,7 +92,9 @@ impl Viewport {
             _ if self.flying => &texts::HINT_FLYING,
             Some(note::SIZE_HINT) => &texts::HINT_SIZING,
             Some(_) => &texts::HINT_PULLING,
+            _ if self.panning => &texts::HINT_PANNING,
             None if self.nudge.told().is_some() => &texts::HINT_NUDGING,
+            None if self.flat => &texts::HINT_VIEW_FLAT,
             None => &texts::HINT_VIEW,
         }
     }
@@ -111,16 +122,17 @@ impl Viewport {
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         pass.mark(ui, "viewport", &response);
         if rect.width() < 8.0 || rect.height() < 8.0 {
-            self.flying = false;
+            (self.flying, self.panning) = (false, false);
             return;
         }
+        self.flat = pass.editor.view.is_flat();
         self.size = Vec2::new(rect.width(), rect.height());
         let pixels = rect.size() * scale;
         output.viewport = Some((pixels.x.round() as u32, pixels.y.round() as u32));
 
         let playing = pass.editor.is_playing();
         if playing {
-            self.flying = false;
+            (self.flying, self.panning) = (false, false);
             self.nudge.settle(pass.editor);
             self.handles.forget();
         } else {
@@ -129,6 +141,7 @@ impl Viewport {
             self.navigate(ui, pass.editor, &response);
             let listens = pass.keys
                 && !self.flying
+                && !self.panning
                 && !self.handles.is_pulling()
                 // A handle may be taken in this very frame.
                 && !ui.input(|input| input.pointer.any_pressed())
@@ -153,7 +166,14 @@ impl Viewport {
             size: self.size,
         };
         if lens.editor.options.grid {
-            grid(&lens);
+            if self.flat {
+                flat_grid(&lens);
+            } else {
+                grid(&lens);
+            }
+        }
+        if self.flat && !playing {
+            camera_frames(&lens);
         }
         let mut kinds: Vec<Solid> = Vec::new();
         for outline in &outlines {
@@ -195,20 +215,38 @@ impl Viewport {
         }
     }
 
-    /// Flies with the right button, and comes closer with the wheel.
+    /// Flies with the right button, and comes closer with the wheel. A flat
+    /// view is dragged instead, and comes closer around the pointer.
     fn navigate(&mut self, ui: &Ui, editor: &mut Editor, response: &Response) {
         let held = ui.input(|input| input.pointer.secondary_down());
         let pressed = ui.input(|input| input.pointer.button_pressed(PointerButton::Secondary));
         if !held {
-            self.flying = false;
+            (self.flying, self.panning) = (false, false);
         } else if pressed && response.contains_pointer() && !self.handles.is_pulling() {
-            self.flying = true;
+            (self.flying, self.panning) = (!self.flat, self.flat);
             // The keys are for the camera now, not for a field.
             if let Some(id) = ui.memory(|memory| memory.focused()) {
                 ui.memory_mut(|memory| memory.surrender_focus(id));
             }
         }
-        if self.flying {
+        if self.flat {
+            self.flying = false;
+            let size = self.size;
+            if self.panning {
+                let moved = ui.input(|input| input.pointer.delta());
+                editor.view.pan(Vec2::new(moved.x, moved.y), size);
+                ui.ctx().request_repaint();
+            }
+            let hover = ui.input(|input| input.pointer.hover_pos());
+            if let Some(at) = self.cursor(response, hover)
+                && (response.contains_pointer() || self.panning)
+            {
+                let scrolled = ui.input(|input| input.smooth_scroll_delta().y);
+                if scrolled != 0.0 {
+                    editor.view.zoom((-scrolled * ZOOM).exp(), at, size);
+                }
+            }
+        } else if self.flying {
             let (input, dt) = ui.input(|input| {
                 // A mouse that is held only tells how much it moved.
                 let moved = input.pointer.motion().unwrap_or(input.pointer.delta());
@@ -267,22 +305,26 @@ impl Viewport {
     fn hot(&self, ui: &Ui, gizmo: Option<&Gizmo>, response: &Response) -> Option<Handle> {
         let hover = ui.input(|input| input.pointer.hover_pos());
         let hover = self.cursor(response, hover.filter(|_| response.contains_pointer()))?;
-        let free = !self.flying && !self.handles.is_pulling();
+        let free = !self.flying && !self.panning && !self.handles.is_pulling();
         gizmo.filter(|_| free)?.handle_at(hover)
     }
 
-    /// Puts a model that was dropped here or chosen in the list.
+    /// Puts a model or an image that was dropped here or chosen in the list.
     fn place(&self, ui: &Ui, pass: &mut Pass<'_>, response: &Response) {
         let snap = pass.editor.snap(ui.input(|input| input.modifiers.command));
-        let mut put = pass.place.take().map(|model| (model, None));
+        let mut put = pass.place.take().map(|file| (file, None));
         let now = ui.input(|input| input.pointer.interact_pos());
         let now = self.cursor(response, now);
-        if let Some(model) = response.dnd_release_payload::<DraggedModel>() {
-            put = Some((model.0.clone(), now));
+        if let Some(file) = response.dnd_release_payload::<DraggedAsset>() {
+            put = Some((file.0.clone(), now));
         }
-        if let Some((model, at)) = put {
+        if let Some((file, at)) = put {
             let at = pass.editor.place_at(at, self.size, snap);
-            pass.edits.push(Edit::PlaceModel { model, at });
+            pass.edits.push(if is_image(&file) {
+                Edit::PlaceImage { image: file, at }
+            } else {
+                Edit::PlaceModel { model: file, at }
+            });
         }
     }
 
@@ -369,7 +411,12 @@ impl Viewport {
             line(ui, &mut |ui| {
                 veil(ui, |ui| {
                     icons::show(ui, Icon::Model, 16.0, theme::ACCENT);
-                    ui.label(note::LOADING.get(language));
+                    let loading = if pass.editor.is_flat() {
+                        note::LOADING_IMAGES
+                    } else {
+                        note::LOADING
+                    };
+                    ui.label(loading.get(language));
                 });
             });
         }
@@ -440,7 +487,12 @@ fn tools(ui: &mut Ui, pass: &mut Pass<'_>, rect: Rect) {
                 toolbar::gap(ui);
                 let on = pass.editor.options.grid;
                 let label = label::GRID.get(language);
-                let tip = format!("{label}\n{}", note::GRID_HELP.get(language));
+                let help = if pass.editor.is_flat() {
+                    note::GRID_HELP_FLAT
+                } else {
+                    note::GRID_HELP
+                };
+                let tip = format!("{label}\n{}", help.get(language));
                 let response = widgets::icon_button(ui, Icon::Grid, &tip, true, on);
                 pass.mark(ui, "tools/grid", &response);
                 if response.clicked() {
@@ -589,6 +641,64 @@ fn grid(lens: &Lens<'_>) {
     }
 }
 
+/// The XY plane in squares that stay readable from near and far.
+fn flat_grid(lens: &Lens<'_>) {
+    let view = &lens.editor.view;
+    let Some(height) = view.height() else {
+        return;
+    };
+    let mut step = 1.0;
+    while height / step > FLAT_LINES {
+        step *= 10.0;
+    }
+    let corners = [Vec2::ZERO, lens.size].map(|at| view.ray(at, lens.size).origin);
+    let low = corners[0].min(corners[1]);
+    let high = corners[0].max(corners[1]);
+    for axis in [0, 1] {
+        let (first, last) = (low[axis] / step, high[axis] / step);
+        for index in first.floor() as i32..=last.ceil() as i32 {
+            // Every ten squares it is a little stronger, and in the middle more.
+            let light = match index {
+                0 => 80,
+                index if index % 10 == 0 => 48,
+                _ => 24,
+            };
+            let mut ends = [low, high];
+            for end in &mut ends {
+                end[axis] = index as f32 * step;
+                end.z = 0.0;
+            }
+            let color = Color32::from_additive_luminance(light);
+            lens.line(ends, Stroke::new(1.0, color));
+        }
+    }
+}
+
+/// What each `Camera2d` sees in a picture of 16 by 9.
+fn camera_frames(lens: &Lens<'_>) {
+    let editor = lens.editor;
+    for record in editor.document().entities() {
+        let Some(ComponentData::Camera2d(camera)) = record.component(ComponentKind::Camera2d)
+        else {
+            continue;
+        };
+        let Some(matrix) = editor.preview().matrix(&record.id) else {
+            continue;
+        };
+        let selected = editor.selection() == Some(record.id.as_str());
+        let color = if selected {
+            theme::ACCENT
+        } else {
+            theme::BRIGHT.gamma_multiply(0.6)
+        };
+        let corners = flat::frame(matrix, camera.height);
+        for index in 0..4 {
+            let line = [corners[index], corners[(index + 1) % 4]];
+            lens.line(line, Stroke::new(1.5, color));
+        }
+    }
+}
+
 /// Boxes around the selection, and fainter around what is below it.
 fn selection(lens: &Lens<'_>) {
     let Some(selected) = lens.editor.selection() else {
@@ -637,7 +747,8 @@ impl Solid {
         let Some(record) = document.entity(entity) else {
             return Self::Fixed;
         };
-        if record.component(ComponentKind::Walker).is_some() {
+        let walks = [ComponentKind::Walker, ComponentKind::Walker2d];
+        if walks.iter().any(|&kind| record.component(kind).is_some()) {
             return Self::Walker;
         }
         let sensor = |data: &ComponentData| data.field("sensor") == Some(FieldValue::Bool(true));
@@ -647,7 +758,8 @@ impl Solid {
         // It belongs to the closest body above.
         let mut next = Some(record);
         while let Some(record) = next {
-            if let Some(body) = record.component(ComponentKind::Body) {
+            let body = record.component(ComponentKind::Body);
+            if let Some(body) = body.or_else(|| record.component(ComponentKind::Body2d)) {
                 return match body.variant() {
                     Some("Dynamic") => Self::Dynamic,
                     Some("Kinematic") => Self::Kinematic,

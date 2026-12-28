@@ -12,10 +12,11 @@ use super::assets::Assets;
 use super::icons::{self, Icon};
 use super::{Act, Pass, SHORTCUTS, hierarchy, inspector, salted, theme, widgets};
 use crate::state::{Answer, Edit, Editor, Question, Template, with_extension};
-use crate::texts::{self, Language, fold, label, note};
+use crate::texts::{self, Language, Text, fold, label, note};
 
 pub enum Dialog {
     New(PathField),
+    NewFlat(PathField),
     Open(PathField),
     SaveAs(PathField),
     Create(Create),
@@ -40,12 +41,11 @@ pub struct Create {
 impl Dialog {
     /// Suggests the folder of the scene that is open.
     pub fn new_scene(editor: &Editor) -> Self {
-        let mut path = place(editor);
-        path.truncate(path.rfind('/').map_or(0, |at| at + 1));
-        Self::New(PathField {
-            path,
-            started: false,
-        })
+        Self::New(beside(editor))
+    }
+
+    pub fn new_flat_scene(editor: &Editor) -> Self {
+        Self::NewFlat(beside(editor))
     }
 
     pub fn open() -> Self {
@@ -68,6 +68,16 @@ impl Dialog {
             parent,
             started: false,
         })
+    }
+}
+
+/// A path field with the folder of the scene that is open.
+fn beside(editor: &Editor) -> PathField {
+    let mut path = place(editor);
+    path.truncate(path.rfind('/').map_or(0, |at| at + 1));
+    PathField {
+        path,
+        started: false,
     }
 }
 
@@ -107,7 +117,7 @@ pub fn show(
         ui.set_width(width);
         match open {
             Dialog::New(field) => {
-                let path = path_dialog(ui, pass, field, true);
+                let path = path_dialog(ui, pass, field, label::NEW_SCENE, true);
                 path.map(|answer| {
                     answer.map(|path| Edit::New {
                         path,
@@ -115,8 +125,17 @@ pub fn show(
                     })
                 })
             }
+            Dialog::NewFlat(field) => {
+                let path = path_dialog(ui, pass, field, label::NEW_FLAT, true);
+                path.map(|answer| {
+                    answer.map(|path| Edit::NewFlat {
+                        path,
+                        discard: false,
+                    })
+                })
+            }
             Dialog::SaveAs(field) => {
-                let path = path_dialog(ui, pass, field, false);
+                let path = path_dialog(ui, pass, field, label::SAVE_AS, false);
                 path.map(|answer| {
                     answer.map(|path| Edit::SaveAs {
                         path,
@@ -212,15 +231,13 @@ fn path_dialog(
     ui: &mut Ui,
     pass: &mut Pass<'_>,
     field: &mut PathField,
+    title: Text,
     is_new: bool,
 ) -> Option<Option<String>> {
     let language = pass.language;
-    let (title, go_on) = if is_new {
-        (label::NEW_SCENE.get(language), label::CREATE.get(language))
-    } else {
-        (label::SAVE_AS.get(language), label::SAVE.get(language))
-    };
-    ui.label(theme::heading(title));
+    let go_on = if is_new { label::CREATE } else { label::SAVE };
+    let go_on = go_on.get(language);
+    ui.label(theme::heading(title.get(language)));
     ui.add_space(4.0);
     let PathField { path, started } = field;
     caption_field(
@@ -397,7 +414,7 @@ impl Create {
         ui.label(theme::small(label::START_FROM.get(language)));
         let gap = ui.spacing().item_spacing.x;
         let width = ((ui.available_width() - 2.0 * gap) / 3.0).floor();
-        for line in Template::ALL.chunks(3) {
+        for line in pass.editor.templates().chunks(3) {
             ui.horizontal(|ui| {
                 for &template in line {
                     let label = texts::template(template).get(language);
@@ -520,7 +537,12 @@ fn shortcuts(ui: &mut Ui, pass: &mut Pass<'_>) -> Closing {
                     ui.set_width(half);
                     caption(ui, label::IN_THE_VIEW.get(language));
                     let mut last = None;
-                    for (keys, text) in texts::VIEW_KEYS {
+                    let keys: &[(Text, Text)] = if pass.editor.is_flat() {
+                        &texts::VIEW_KEYS_FLAT
+                    } else {
+                        &texts::VIEW_KEYS
+                    };
+                    for (keys, text) in keys {
                         last = Some(key_line(ui, keys.get(language), text.get(language)));
                     }
                     if let Some(last) = last {

@@ -822,6 +822,10 @@ pub fn of_entity(record: &EntityRecord) -> ((Icon, Color32), Vec<ComponentKind>)
 pub fn of_template(template: Template) -> (Icon, Color32) {
     match template {
         Template::Empty => (Icon::Empty, NEUTRAL),
+        Template::Box2d => (Icon::BoxCollider, PHYSICS),
+        Template::Ball2d => (Icon::BallCollider, PHYSICS),
+        Template::Walker2d => (Icon::Walker, LIVING),
+        Template::Camera2d => (Icon::Camera, VIEW),
         Template::Cube => (Icon::Cube, SOLID),
         Template::Sphere => (Icon::Sphere, SOLID),
         Template::Plane => (Icon::Plane, SOLID),
@@ -834,6 +838,7 @@ pub fn of_template(template: Template) -> (Icon, Color32) {
 }
 
 pub const SCENE: (Icon, Color32) = (Icon::Scene, VIEW);
+pub const IMAGE: (Icon, Color32) = (Icon::Sprite, SOLID);
 pub const MODEL: (Icon, Color32) = (Icon::Model, SOLID);
 
 #[cfg(test)]

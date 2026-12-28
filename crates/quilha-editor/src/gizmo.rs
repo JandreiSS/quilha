@@ -135,6 +135,8 @@ pub struct Turns {
     axes: [bool; 3],
     /// Up to straight up and down.
     level: bool,
+    /// Of a 2D scene, where nothing leaves the XY plane.
+    flat: bool,
 }
 
 impl Turns {
@@ -142,9 +144,34 @@ impl Turns {
     pub fn of(entity: &EntityRecord) -> Self {
         let camera = entity.component(ComponentKind::Camera).is_some();
         let walker = entity.component(ComponentKind::Walker).is_some();
+        let has = |kinds: &[ComponentKind]| {
+            let mut kinds = kinds.iter();
+            kinds.any(|&kind| entity.component(kind).is_some())
+        };
+        // Neither of these turns at all.
+        let upright = has(&[ComponentKind::Camera2d, ComponentKind::Walker2d]);
+        // What 2D physics moves or touches only turns around Z.
+        let of_2d = upright
+            || has(&[
+                ComponentKind::Body2d,
+                ComponentKind::BoxCollider2d,
+                ComponentKind::BallCollider2d,
+                ComponentKind::Hinge2d,
+            ]);
         Self {
-            axes: [!walker, true, !walker && !camera],
+            axes: [!walker && !of_2d, !of_2d, !walker && !camera && !upright],
             level: camera,
+            flat: false,
+        }
+    }
+
+    /// In a 2D scene: moved and sized in X and Y, and turned around Z only.
+    pub fn flat(self) -> Self {
+        let [_, _, roll] = self.axes;
+        Self {
+            axes: [false, false, roll],
+            flat: true,
+            ..self
         }
     }
 
@@ -327,6 +354,16 @@ impl Frame {
         self.turn(axis, degrees, None, Rounding::Exact)
     }
 
+    /// Whether it stays in the XY plane, as in a 2D scene.
+    pub fn is_flat(&self) -> bool {
+        self.subject.turns.flat
+    }
+
+    /// The axes that a size for everything changes.
+    fn sized_axes(&self) -> std::ops::Range<usize> {
+        0..if self.is_flat() { 2 } else { 3 }
+    }
+
     /// Whether an entity can be turned that way at all.
     pub fn turns(&self, axis: usize) -> bool {
         self.subject.turns.axes[axis]
@@ -439,7 +476,7 @@ impl Frame {
             let factor = size / (sides[axis] * start[axis]);
             let factor = factor.max(min / start.min_element());
             let factor = factor.min(max / start.max_element());
-            for other in 0..3 {
+            for other in self.sized_axes() {
                 scale[other] = round(other, start[other] * factor);
             }
         } else {
@@ -483,7 +520,7 @@ impl Frame {
             .max(min / start.into_iter().fold(f64::INFINITY, f64::min))
             .min(max / start.into_iter().fold(0.0, f64::max));
         let mut grown = self.subject.transform.clone();
-        for axis in 0..3 {
+        for axis in self.sized_axes() {
             let scale = start[axis] * factor;
             let scale = rounding.round(start[axis], scale, self.fine(sides[axis]));
             grown.scale[axis] = short(scale.clamp(min, max));
@@ -513,7 +550,12 @@ impl Sight {
         let center = frame.center();
         let meters = view.meters_per_point(center.as_vec3(), viewport)?;
         let camera = &view.camera;
-        let look = (center - camera.position.as_dvec3()).normalize_or_zero();
+        // Without perspective, all is seen along the same way.
+        let look = if view.is_flat() {
+            camera.forward().as_dvec3()
+        } else {
+            (center - camera.position.as_dvec3()).normalize_or_zero()
+        };
         Some(Self {
             view: *view,
             viewport,
@@ -630,6 +672,7 @@ impl Gizmo {
                 .filter(|&axis| way(axis).dot(sight.look).abs() < END_ON)
                 .collect::<Vec<_>>()
         };
+        let flat = frame.is_flat();
         let own = |axis| frame.own(axis).normalize_or_zero();
         let sized = near(&own).into_iter().filter(|&axis| sides[axis] > 0.0);
         handles.extend(sized.map(Handle::Size));
@@ -643,6 +686,19 @@ impl Gizmo {
             let [u, v] = others(axis).map(|other| frame.way(other));
             faces(u.cross(v)).then_some(Handle::Plane(axis))
         }));
+
+        // Nothing leaves the plane of a 2D scene.
+        handles.retain(|handle| {
+            !flat
+                || matches!(
+                    handle,
+                    Handle::Move(0 | 1)
+                        | Handle::Size(0 | 1)
+                        | Handle::Plane(2)
+                        | Handle::Turn(2)
+                        | Handle::All
+                )
+        });
 
         let mut parts: Vec<Part> = Vec::new();
         for handle in handles {
@@ -828,7 +884,12 @@ fn cube(frame: &Frame, sight: &Sight, center: DVec3, larger: f64) -> Option<Form
             let out = axes[axis] * side;
             let [u, v] = others(axis).map(|other| axes[other]);
             let middle = center + out;
-            if out.dot(eye - middle) <= 0.0 {
+            let toward = if sight.view.is_flat() {
+                -sight.look
+            } else {
+                eye - middle
+            };
+            if out.dot(toward) <= 0.0 {
                 continue;
             }
             let corner = |a: f64, b: f64| sight.project(middle + u * a + v * b);
@@ -1292,6 +1353,7 @@ mod tests {
     const ANY: Turns = Turns {
         axes: [true; 3],
         level: false,
+        flat: false,
     };
     const PLAIN: Manner = Manner {
         snap: None,

@@ -36,6 +36,8 @@ pub struct Number {
     /// Drawn after the value when it is not being typed and there is room.
     pub unit: &'static str,
     pub wrong: bool,
+    /// Only whole numbers fit, and a drag goes by them.
+    pub whole: bool,
 }
 
 /// With less than this, the letter of a number gives its place to the digits, and
@@ -144,6 +146,7 @@ impl Number {
         }
         let slow = ui.input(|input| input.modifiers.shift);
         let step = self.step() * if slow { 0.1 } else { 1.0 };
+        let shown = if self.whole { 1.0 } else { step };
         let moved = f64::from(response.drag_delta().x);
         if moved != 0.0 {
             let [low, high] = self.limits.map(|limit| limit.map(f64::from));
@@ -151,7 +154,7 @@ impl Number {
                 .max(low.unwrap_or(f64::MIN))
                 .min(high.unwrap_or(f64::MAX));
             ui.data_mut(|data| data.insert_temp(exact, value));
-            changes.push(Change::Show(round(value, step)));
+            changes.push(Change::Show(round(value, shown)));
         }
         if response.drag_stopped() {
             ui.data_mut(|data| data.remove_temp::<f64>(exact));
@@ -161,6 +164,9 @@ impl Number {
 
     /// How much a point of the mouse is worth, as a decimal that is short.
     fn step(&self) -> f64 {
+        if self.whole {
+            return 0.1;
+        }
         if let [Some(low), Some(high)] = self.limits
             && high - low <= 2.0
         {
@@ -906,6 +912,7 @@ fn pick_color(
             letter: None,
             unit: "",
             wrong: false,
+            whole: false,
         };
         let width = ui.available_width();
         let (response, typed) = number.show(ui, width);

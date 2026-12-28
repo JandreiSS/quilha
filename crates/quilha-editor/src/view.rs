@@ -2,12 +2,16 @@
 //! world and the points of the picture.
 
 use quilha_engine::glam::{Mat4, Vec2, Vec3, Vec4};
-use quilha_engine::render::Camera;
+use quilha_engine::render::{Camera, Projection};
 use quilha_engine::scene::Ray;
 use quilha_engine::{FlyCamera, Input};
 
 /// Meters: something smaller is still seen from a little away.
 const SMALLEST: f32 = 0.25;
+/// Meters from the plane of a 2D scene to the camera, as the game has it.
+const FLAT_DISTANCE: f32 = 1000.0;
+/// Meters that fit vertically in the flat view, at least and at most.
+const ZOOM: [f32; 2] = [0.05, 5000.0];
 
 /// The camera of the editor. It is never an entity of the scene.
 ///
@@ -20,6 +24,56 @@ pub struct View {
 }
 
 impl View {
+    /// Looks straight at the XY plane, without perspective: how a 2D scene is
+    /// seen. `height` is how many meters fit vertically.
+    pub fn flat(center: Vec2, height: f32) -> Self {
+        Self {
+            camera: Camera {
+                position: center.extend(FLAT_DISTANCE),
+                projection: Projection::Orthographic {
+                    height: height.clamp(ZOOM[0], ZOOM[1]),
+                    far: 2.0 * FLAT_DISTANCE,
+                },
+                ..Camera::default()
+            },
+            fly: FlyCamera::default(),
+        }
+    }
+
+    /// Meters that fit vertically, if the view is flat.
+    pub fn height(&self) -> Option<f32> {
+        match self.camera.projection {
+            Projection::Perspective => None,
+            Projection::Orthographic { height, .. } => Some(height),
+        }
+    }
+
+    pub fn is_flat(&self) -> bool {
+        self.height().is_some()
+    }
+
+    /// Drags a flat view: what was at a point of the picture moves by `by`.
+    pub fn pan(&mut self, by: Vec2, size: Vec2) {
+        if let Some(height) = self.height() {
+            let meters = height / size.y;
+            self.camera.position += Vec3::new(-by.x, by.y, 0.0) * meters;
+        }
+    }
+
+    /// Multiplies what fits in a flat view by `factor`. What is at `at` stays
+    /// there.
+    pub fn zoom(&mut self, factor: f32, at: Vec2, size: Vec2) {
+        let Some(height) = self.height() else {
+            return;
+        };
+        let before = self.ray(at, size).origin;
+        if let Projection::Orthographic { height: now, .. } = &mut self.camera.projection {
+            *now = (height * factor).clamp(ZOOM[0], ZOOM[1]);
+        }
+        let after = self.ray(at, size).origin;
+        self.camera.position += before - after;
+    }
+
     /// Moves by what is held and turns by how the mouse moved.
     pub fn fly(&mut self, input: &Input, dt: f32) {
         self.fly.update(&mut self.camera, input, dt);
@@ -27,6 +81,13 @@ impl View {
 
     /// Goes back or forward, without turning, until a box fits in the picture.
     pub fn frame(&mut self, low: Vec3, high: Vec3, aspect: f32) {
+        if let Projection::Orthographic { height, .. } = &mut self.camera.projection {
+            let size = (high - low).max(Vec3::splat(SMALLEST));
+            *height = (size.y.max(size.x / aspect) * 1.2).clamp(ZOOM[0], ZOOM[1]);
+            let center = (low + high) * 0.5;
+            self.camera.position = center.truncate().extend(FLAT_DISTANCE);
+            return self.jumped();
+        }
         let radius = (low.distance(high) * 0.5).max(SMALLEST);
         let up = (self.camera.fov_y * 0.5).tan();
         // The narrower side decides, with some air around.
@@ -45,10 +106,19 @@ impl View {
     /// From the eye through a point of the picture.
     pub fn ray(&self, at: Vec2, size: Vec2) -> Ray {
         let camera = &self.camera;
-        let y = (camera.fov_y * 0.5).tan();
-        let x = y * size.x / size.y;
         let from_center = at / size * 2.0 - 1.0;
         let up = camera.right().cross(camera.forward());
+        if let Some(height) = self.height() {
+            let y = height * 0.5;
+            let x = y * size.x / size.y;
+            return Ray {
+                origin: camera.position + camera.right() * x * from_center.x
+                    - up * y * from_center.y,
+                direction: camera.forward(),
+            };
+        }
+        let y = (camera.fov_y * 0.5).tan();
+        let x = y * size.x / size.y;
         Ray {
             origin: camera.position,
             direction: (camera.forward() + camera.right() * x * from_center.x
@@ -84,7 +154,10 @@ impl View {
     pub fn meters_per_point(&self, point: Vec3, size: Vec2) -> Option<f32> {
         let camera = &self.camera;
         let depth = (point - camera.position).dot(camera.forward());
-        (depth >= camera.near).then(|| 2.0 * depth * (camera.fov_y * 0.5).tan() / size.y)
+        let tall = self
+            .height()
+            .unwrap_or_else(|| 2.0 * depth * (camera.fov_y * 0.5).tan());
+        (depth >= camera.near).then(|| tall / size.y)
     }
 
     fn matrix(&self, size: Vec2) -> Mat4 {
@@ -189,6 +262,32 @@ mod tests {
             assert!((end.unwrap().x - 500.0).abs() < 0.1);
         }
         assert_eq!(view.meters_per_point(Vec3::splat(9.0), SIZE), None);
+    }
+
+    #[test]
+    fn a_flat_view_zooms_around_the_pointer_and_drags_what_it_shows() {
+        let mut view = View::flat(Vec2::new(2.0, 1.0), 10.0);
+        let middle = view.project(Vec3::new(2.0, 1.0, 0.0), SIZE).unwrap();
+        assert!(middle.abs_diff_eq(SIZE * 0.5, 0.01), "{middle}");
+        // Far or near, a thing has the same size.
+        for z in [0.0, -500.0, 500.0] {
+            let at = view.project(Vec3::new(2.0, 6.0, z), SIZE).unwrap();
+            assert!(at.abs_diff_eq(Vec2::new(400.0, 0.0), 0.01), "{z}: {at}");
+        }
+        let at = Vec2::new(100.0, 350.0);
+        let under = view.ray(at, SIZE).origin;
+        view.zoom(0.5, at, SIZE);
+        assert_eq!(view.height(), Some(5.0));
+        assert!(view.ray(at, SIZE).origin.abs_diff_eq(under, 1e-4));
+        assert!(view.ray(at, SIZE).direction.abs_diff_eq(Vec3::NEG_Z, 1e-6));
+        view.pan(Vec2::new(30.0, -45.0), SIZE);
+        let moved = view.project(under.truncate().extend(0.0), SIZE).unwrap();
+        assert!(
+            moved.abs_diff_eq(at + Vec2::new(30.0, -45.0), 0.01),
+            "{moved}"
+        );
+        let meters = view.meters_per_point(Vec3::ZERO, SIZE).unwrap();
+        assert!((meters - 5.0 / 450.0).abs() < 1e-7);
     }
 
     #[test]

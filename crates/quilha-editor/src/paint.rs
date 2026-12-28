@@ -151,7 +151,7 @@ struct Canvas {
 #[derive(PartialEq)]
 struct Drawn {
     revision: u64,
-    camera: [u32; 5],
+    camera: [u32; 6],
     shot: u64,
     size: (u32, u32),
     lighting: Lighting,
@@ -353,7 +353,16 @@ impl Workbench {
         let [x, y, z] = camera.position.to_array();
         let drawn = Drawn {
             revision: self.editor.revision(),
-            camera: [x, y, z, camera.yaw, camera.pitch].map(f32::to_bits),
+            camera: [
+                x,
+                y,
+                z,
+                camera.yaw,
+                camera.pitch,
+                // Of a flat view, which comes closer without moving.
+                self.editor.view.height().unwrap_or(0.0),
+            ]
+            .map(f32::to_bits),
             shot: camera.shot,
             size: canvas.size,
             lighting,
