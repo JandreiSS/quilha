@@ -458,9 +458,10 @@ fn steps(ui: &mut Ui, pass: &mut Pass<'_>) {
         ("degrees", &Snap::DEGREES[..], snap.degrees),
     ];
     for (name, choices, now) in lists {
+        let language = pass.language;
         let text = |step| match name {
-            "meters" => texts::distance(step),
-            _ => texts::angle(step),
+            "meters" => texts::distance(language, step),
+            _ => texts::angle(language, step),
         };
         let mark = format!("tools/snap/{name}");
         let combo = ComboBox::from_id_salt(&mark)
