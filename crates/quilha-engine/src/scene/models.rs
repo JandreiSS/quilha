@@ -83,7 +83,7 @@ pub(super) fn missing_clip(rig: &Rig, clip: &str, path: &str) -> Option<Problem>
 }
 
 /// Windows finds `Boat.glb` when asked for `boat.glb`, but Linux does not.
-fn wrong_case(file: &Path) -> Option<String> {
+pub(super) fn wrong_case(file: &Path) -> Option<String> {
     let real = file.canonicalize().ok()?;
     // Up to the first `..`, both paths end with the same folders.
     let written = file.components().rev();

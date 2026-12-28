@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use quilha_engine::glam::Vec3;
 use quilha_engine::render::RgbaImage;
 use quilha_engine::scene::{
-    Camera, Command, ComponentData, ComponentKind, DiskState, Document, EntityRecord,
-    LightFileError, LightStatus, Problem, SceneApp, SceneError, SceneErrors, Transform,
-    check_boxes, check_light, check_models,
+    Camera, Camera2d, Command, ComponentData, ComponentKind, DiskState, Document, EntityRecord,
+    LightFileError, LightStatus, Preview, Problem, SceneApp, SceneError, SceneErrors, Transform,
+    check_boxes, check_light, check_models, check_sprites,
 };
 use quilha_engine::{
     AssetKind, CaptureOptions, EngineError, Input, InputScript, ProfileOptions, Project,
@@ -69,10 +69,15 @@ impl Reply {
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct View {
-    /// Where the eye is, in the world: meters, +Y up.
+    /// Where the eye is, in the world: meters, +Y up. In a 2D scene, the middle
+    /// of the picture: x and y count, z does not.
     pub position: [f32; 3],
-    /// The point it looks at, in the world. Not the same as position.
-    pub target: [f32; 3],
+    /// The point it looks at, in the world. Not the same as position. Required
+    /// in a 3D scene, and not taken in a 2D one, which is seen from the front.
+    pub target: Option<[f32; 3]>,
+    /// Only of a 2D scene: meters that fit vertically in the picture. By
+    /// default, that of its Camera2d.
+    pub height: Option<f32>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -178,6 +183,9 @@ impl Desk {
             /// Only of models, and only with a scene open.
             #[serde(skip_serializing_if = "Option::is_none")]
             model_path: Option<String>,
+            /// As `model_path`, of images.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            image_path: Option<String>,
         }
         #[derive(Serialize)]
         struct Files {
@@ -197,6 +205,11 @@ impl Desk {
             model_path: scene
                 .filter(|_| asset.kind == AssetKind::Model)
                 .and_then(|scene| self.project.model_path(scene, &asset.path).ok()),
+            image_path: self
+                .open
+                .as_ref()
+                .filter(|_| asset.kind == AssetKind::Image)
+                .map(|open| seen_from_folder(folder_of(&open.name), &asset.path)),
             path: asset.path,
         });
         Reply::of(&Files {
@@ -445,6 +458,7 @@ impl Desk {
             let models = check_models(document);
             let readable = models.is_ok();
             add(models);
+            problems.extend(check_sprites(document).iter().map(explain_one));
             match check_light(document) {
                 Ok(status) => self.notes.extend(light_note(status)),
                 Err(error) if readable || !matches!(error, LightFileError::Model(_)) => {
@@ -476,15 +490,25 @@ impl Desk {
         let size = size(width, height)?;
         self.prepare()?;
         let Open { document, .. } = current(&mut self.open)?;
-        let mut app = match view {
-            Some(view) => SceneApp::from_document("", &seen_from(document, view)?),
-            None => SceneApp::from_document("", document),
-        };
+        // Sprites with nothing 3D and no camera are a 2D scene still without one.
+        let framed = framed(document, size);
+        if framed.is_some() {
+            self.notes.push(
+                "The scene has no camera, so the picture frames its sprites from the front. Add a \
+                 Camera2d to choose what is seen."
+                    .to_owned(),
+            );
+        }
+        let base = framed.as_ref().unwrap_or(document);
+        let seen = view.map(|view| seen_from(base, view)).transpose()?;
+        let mut app = SceneApp::from_document("", seen.as_ref().unwrap_or(base));
         let options = CaptureOptions {
             size,
             ..Default::default()
         };
         let image = quilha_engine::capture(&mut app, options).map_err(say)?;
+        self.note_missing_images();
+        let Open { document, .. } = current(&mut self.open)?;
         if let Ok(status) = check_light(document) {
             self.notes.extend(light_note(status));
         }
@@ -515,6 +539,9 @@ impl Desk {
             // As the paths of the project are given, and not the whole one.
             EngineError::NotOurLight { .. } => say(EngineError::NotOurLight {
                 path: light.clone().into(),
+            }),
+            EngineError::FlatBake { .. } => say(EngineError::FlatBake {
+                path: name.clone().into(),
             }),
             other => say(other),
         })?;
@@ -567,6 +594,9 @@ impl Desk {
         self.prepare()?;
         let Open { document, .. } = current(&mut self.open)?;
         let mut game = demo_catalog::open_game(document).map_err(say)?;
+        if options.image {
+            self.note_missing_images();
+        }
         if !options.image {
             quilha_engine::simulate(&mut game, inputs);
             return Reply::of(&game.report());
@@ -620,6 +650,15 @@ impl Desk {
         self.project
             .check_references(document)
             .map_err(|errors| explain(&errors))
+    }
+
+    /// An image that does not load leaves its sprites out of the picture
+    /// without failing it, so the caller is told.
+    fn note_missing_images(&mut self) {
+        if let Some(open) = &self.open {
+            let problems = check_sprites(&open.document);
+            self.notes.extend(problems.iter().map(explain_one));
+        }
     }
 
     fn may_leave(&self, discard_changes: bool) -> Result<(), String> {
@@ -771,8 +810,30 @@ fn decode(commands: Vec<Value>) -> Result<Vec<(String, Command)>, String> {
 /// The scene with its camera taken to `view`. Its lens stays, and so does its
 /// baked light, which does not depend on the camera.
 fn seen_from(document: &Document, view: View) -> Result<Document, String> {
+    let flat = components(document).any(|data| data.kind() == ComponentKind::Camera2d);
+    if flat {
+        if view.target.is_some() {
+            return Err(
+                "a 2D scene is seen from the front, so camera.target does not apply. Give \
+                 camera.position, the middle of the picture, and camera.height if you want"
+                    .to_owned(),
+            );
+        }
+        return flat_view(document, view.position, view.height);
+    }
+    if view.height.is_some() {
+        return Err(
+            "camera.height is for 2D scenes, those with a Camera2d. Give camera.position and \
+             camera.target"
+                .to_owned(),
+        );
+    }
+    let target = view.target.ok_or(
+        "camera.target is missing. A 3D scene needs camera.position and camera.target, the point \
+         to look at",
+    )?;
     let position = Vec3::from_array(view.position);
-    let direction = Vec3::from_array(view.target) - position;
+    let direction = Vec3::from_array(target) - position;
     let direction = direction.try_normalize().ok_or(
         "camera.position and camera.target are the same point, or too far apart. Look at a point \
          some meters away",
@@ -784,24 +845,56 @@ fn seen_from(document: &Document, view: View) -> Result<Document, String> {
     } else {
         (-direction.x).atan2(-direction.z).to_degrees()
     };
-
-    let mut seen = document.clone();
-    let mut commands = Vec::new();
-    let mut lens = ComponentData::Camera(Camera::default());
-    for entity in document.entities() {
-        if let Some(camera) = entity.component(ComponentKind::Camera) {
-            lens = camera.clone();
-            commands.push(Command::RemoveComponent {
-                entity: entity.id.clone(),
-                component: ComponentKind::Camera,
-            });
-        }
-    }
     let place = Transform {
         position: view.position,
         rotation: [pitch, yaw, 0.0],
         ..Default::default()
     };
+    let lens = ComponentData::Camera(Camera::default());
+    replace_camera(document, lens, place)
+}
+
+/// The 2D scene with its camera centered at `position`, showing `height` meters.
+fn flat_view(
+    document: &Document,
+    position: [f32; 3],
+    height: Option<f32>,
+) -> Result<Document, String> {
+    let mut lens = Camera2d::default();
+    for data in components(document) {
+        if let ComponentData::Camera2d(found) = data {
+            lens = found.clone();
+        }
+    }
+    lens.height = height.unwrap_or(lens.height);
+    let place = Transform {
+        position,
+        ..Default::default()
+    };
+    replace_camera(document, ComponentData::Camera2d(lens), place)
+}
+
+/// The scene with its camera of the kind of `lens` replaced by `lens` at
+/// `place`. A 3D one keeps the lens the scene had.
+fn replace_camera(
+    document: &Document,
+    mut lens: ComponentData,
+    place: Transform,
+) -> Result<Document, String> {
+    let kind = lens.kind();
+    let mut seen = document.clone();
+    let mut commands = Vec::new();
+    for entity in document.entities() {
+        if let Some(camera) = entity.component(kind) {
+            if kind == ComponentKind::Camera {
+                lens = camera.clone();
+            }
+            commands.push(Command::RemoveComponent {
+                entity: entity.id.clone(),
+                component: kind,
+            });
+        }
+    }
     commands.push(Command::Create {
         id: None,
         name: "View".to_owned(),
@@ -811,6 +904,63 @@ fn seen_from(document: &Document, view: View) -> Result<Document, String> {
     seen.apply_all(commands)
         .map_err(|error| explain(&error.errors))?;
     Ok(seen)
+}
+
+/// The scene with a 2D camera that frames its sprites, if it has sprites, no
+/// camera and nothing that a 2D scene cannot have.
+fn framed(document: &Document, (width, height): (u32, u32)) -> Option<Document> {
+    let is_camera = |data: &ComponentData| {
+        matches!(data.kind(), ComponentKind::Camera | ComponentKind::Camera2d)
+    };
+    if components(document).any(is_camera) {
+        return None;
+    }
+    let preview = Preview::new(document);
+    let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    for entity in document.entities() {
+        if entity.component(ComponentKind::Sprite).is_none() {
+            continue;
+        }
+        let (Some((from, to)), Some(matrix)) =
+            (preview.bounds(&entity.id), preview.matrix(&entity.id))
+        else {
+            continue;
+        };
+        for corner in [
+            from,
+            to,
+            Vec3::new(from.x, to.y, 0.0),
+            Vec3::new(to.x, from.y, 0.0),
+        ] {
+            let point = matrix.transform_point3(corner);
+            (low, high) = (low.min(point), high.max(point));
+        }
+    }
+    let middle = (low + high) * 0.5;
+    let extent = high - low;
+    let aspect = width as f32 / height as f32;
+    // A little room around them.
+    let fits = (extent.y.max(extent.x / aspect) * 1.1).clamp(0.1, 1000.0);
+    if !middle.is_finite() {
+        return None;
+    }
+    // Refused if something 3D is in the scene.
+    flat_view(document, middle.to_array(), Some(fits)).ok()
+}
+
+/// `path`, from the project folder, as written from `folder` of the same.
+fn seen_from_folder(folder: &str, path: &str) -> String {
+    let folder: Vec<&str> = folder.split('/').filter(|part| !part.is_empty()).collect();
+    let target: Vec<&str> = path.split('/').collect();
+    // The file name stays, even where a folder has the same one.
+    let common = folder
+        .iter()
+        .zip(&target[..target.len() - 1])
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut parts = vec![".."; folder.len() - common];
+    parts.extend(&target[common..]);
+    parts.join("/")
 }
 
 fn size(width: Option<u32>, height: Option<u32>) -> Result<(u32, u32), String> {

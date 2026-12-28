@@ -1,7 +1,7 @@
 //! The images of a 2D scene: read, sent to the GPU and turned into what to draw.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Component as PathPart, Path};
+use std::path::Path;
 
 use bevy_ecs::component::Component;
 use bevy_ecs::entity::Entity;
@@ -11,6 +11,7 @@ use glam::{Mat4, Vec3};
 use quilha_assets::{RgbaImage, load_image};
 use quilha_render::{self as render, Gpu, RenderError, Renderer, SpriteImageId, SpriteSheet};
 
+use super::models::wrong_case;
 use super::pick::{Ray, hit_square};
 use super::world::walk;
 use super::{ComponentData, Document, Problem, SceneError, Sprite, SpriteAnimation};
@@ -207,25 +208,6 @@ fn grid_problem(width: u32, height: u32, sheet: SpriteSheet) -> Option<String> {
     ))
 }
 
-/// Windows finds `Ball.png` when asked for `ball.png`, but Linux does not.
-fn wrong_case(file: &Path) -> Option<String> {
-    let real = file.canonicalize().ok()?;
-    // Up to the first `..`, both paths end with the same folders.
-    let written = file.components().rev();
-    for (written, real) in written.zip(real.components().rev()) {
-        let (PathPart::Normal(written), PathPart::Normal(real)) = (written, real) else {
-            break;
-        };
-        if written != real && written.eq_ignore_ascii_case(real) {
-            return Some(format!(
-                "the name on disk is {real:?}, not {written:?}. Write it with the same upper and \
-                 lower case, or the scene will not open on Linux"
-            ));
-        }
-    }
-    None
-}
-
 /// Every image that is missing, broken or does not fit its grid. Needs no GPU.
 pub fn check_sprites(document: &Document) -> Vec<SceneError> {
     let folder = document.path().and_then(Path::parent);
@@ -241,10 +223,7 @@ pub fn check_sprites(document: &Document) -> Vec<SceneError> {
             let file = folder.join(&sprite.image);
             let size = read.entry(&sprite.image).or_insert_with(|| {
                 let image = load_image(&file).map_err(|error| error.to_string())?;
-                match wrong_case(&file) {
-                    Some(problem) => Err(format!("{}: {problem}", file.display())),
-                    None => Ok(image.dimensions()),
-                }
+                wrong_case(&file).map_or_else(|| Ok(image.dimensions()), Err)
             });
             let message = match size {
                 Err(message) => message.clone(),

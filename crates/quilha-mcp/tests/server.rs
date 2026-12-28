@@ -321,6 +321,117 @@ fn closing_stdin_ends_the_program_even_in_the_middle_of_something() {
     assert!(saved.ends_with(")\n") && saved.contains("box-900"));
 }
 
+/// Where the message of a refused call, or a note, tells of a path leading out.
+fn says_outside(text: &str) {
+    assert!(text.contains("Sprite.image"), "{text}");
+    assert!(text.contains("leads out of the project folder"), "{text}");
+}
+
+fn pixel(png: &[u8], x: u32, y: u32) -> [u8; 4] {
+    image::load_from_memory(png)
+        .unwrap()
+        .into_rgba8()
+        .get_pixel(x, y)
+        .0
+}
+
+#[test]
+fn a_2d_scene_is_made_and_seen_with_the_tools() {
+    const BLUE_OF_DUSK: [u8; 4] = [63, 75, 97, 255];
+    const ORANGE: [u8; 4] = [200, 100, 50, 255];
+    const GREEN: [u8; 4] = [30, 160, 40, 255];
+    let folder = Folder::new("flat");
+    fs::create_dir(folder.file("art")).unwrap();
+    for (name, color) in [("ground.png", ORANGE), ("hero.png", GREEN)] {
+        let picture = image::RgbaImage::from_fn(8, 4, |_, _| color.into());
+        picture.save(folder.file("art").join(name)).unwrap();
+    }
+    let mut client = Client::open(&folder.0, "info");
+    client.done("new_scene", json!({"path": "scenes/flat.ron"}));
+    let files = client.done("list_files", json!({}));
+    assert_eq!(files["files"][0]["kind"], "image", "{files}");
+    assert_eq!(files["files"][0]["image_path"], "../art/ground.png");
+    let guide = client.done("schema", json!({}));
+    client.done("apply", json!({"commands": guide["flat_scene"]}));
+    let checked = client.done("check", json!({}));
+    assert_eq!(checked["ok"], true, "{checked}");
+
+    // At 16 pixels a meter, with the camera at (0, 3): the ground is at the
+    // bottom and the hero above it.
+    let size = json!({"width": 256, "height": 144});
+    let Some(png) = picture(&client.call("screenshot", size.clone())) else {
+        return;
+    };
+    let at = |png: &[u8]| [(128, 107), (128, 124), (8, 8)].map(|(x, y)| pixel(png, x, y));
+    assert_eq!(at(&png), [GREEN, ORANGE, BLUE_OF_DUSK]);
+
+    // From the request: the middle of the hero in the middle of the picture.
+    let camera = |camera: Value| json!({"width": 64, "height": 64, "camera": camera});
+    let close = camera(json!({"position": [0, 0.8, 9], "height": 4}));
+    let png = picture(&client.call("screenshot", close)).unwrap();
+    assert_eq!(pixel(&png, 32, 32), GREEN);
+    assert_eq!(pixel(&png, 4, 32), BLUE_OF_DUSK);
+    assert_eq!(pixel(&png, 4, 56), ORANGE);
+    let error = client.refused(
+        "screenshot",
+        camera(json!({"position": [0, 0, 5], "target": [0, 0, 0]})),
+    );
+    assert!(error.contains("camera.height"), "{error}");
+
+    let report = client.done("play", json!({"steps": 10}));
+    assert_eq!(report["step"], 10, "{report}");
+    assert_eq!(report["walker2d"]["id"], "hero", "{report}");
+    let shot = client.call("play", json!({"steps": 2, "image": true}));
+    assert_eq!(pixel(&picture(&shot).unwrap(), 4, 4), BLUE_OF_DUSK);
+    let profile = json!({"width": 64, "height": 36, "frames": 2});
+    let profile = client.done("profile", profile);
+    let passes: Vec<_> = profile["passes"].as_array().unwrap().iter().collect();
+    assert_eq!(passes.len(), 1, "{profile}");
+    assert_eq!(passes[0]["name"], "sprites");
+
+    client.done("save_scene", json!({}));
+    let error = client.refused("bake", json!({}));
+    assert!(error.contains("2D scene has no light to bake"), "{error}");
+    assert!(error.starts_with("scenes/flat.ron:"), "{error}");
+
+    // Sprites alone, without any camera, are framed; a missing image is told.
+    client.done("new_scene", json!({"path": "bare.ron"}));
+    let sprite = |name: &str, x: i32, image: &str| {
+        json!({"Create": {"name": name, "components": [
+            {"Transform": {"position": [x, 20, 0]}},
+            {"Sprite": {"image": image, "width": 2, "height": 2}}]}})
+    };
+    let commands = [
+        sprite("Left", 9, "art/ground.png"),
+        sprite("Right", 13, "art/hero.png"),
+        sprite("Gone", 11, "art/gone.png"),
+    ];
+    client.done("apply", json!({"commands": commands}));
+    let shot = client.call("screenshot", json!({"width": 128, "height": 64}));
+    let png = picture(&shot).unwrap();
+    assert_eq!([20, 108].map(|x| pixel(&png, x, 32)), [ORANGE, GREEN]);
+    let notes = shot.to_string();
+    assert!(notes.contains("no camera"), "{notes}");
+    assert!(notes.contains("gone.png"), "{notes}");
+    let checked = client.done("check", json!({}));
+    assert_eq!(checked["ok"], false, "{checked}");
+    let green = camera(json!({"position": [13, 20, 0], "height": 1}));
+    let png = picture(&client.call("screenshot", green)).unwrap();
+    assert_eq!(pixel(&png, 32, 32), GREEN);
+
+    // No tool reads an image outside of the project.
+    client.done(
+        "apply",
+        json!({"commands": [sprite("Out", 0, "../outside.png")]}),
+    );
+    let checked = client.done("check", json!({}));
+    says_outside(checked["problems"][0].as_str().unwrap());
+    for tool in ["screenshot", "play", "profile"] {
+        says_outside(&client.refused(tool, json!({})));
+    }
+    assert!(client.close().0.success());
+}
+
 /// The same room is made in the editor, which compares with the same file.
 #[test]
 fn a_room_made_with_the_tools_is_the_reference_byte_by_byte() {

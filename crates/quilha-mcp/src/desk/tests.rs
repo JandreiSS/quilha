@@ -528,7 +528,11 @@ fn a_picture_is_the_one_of_shot_and_can_be_taken_from_elsewhere() {
     assert!(own == shot.unwrap(), "differs from `quilha shot`");
 
     let mut from = |position, target| {
-        let view = View { position, target };
+        let view = View {
+            position,
+            target: Some(target),
+            height: None,
+        };
         let reply = desk.screenshot(size.0, size.1, Some(view)).unwrap();
         image::load_from_memory(&reply.image.unwrap())
             .unwrap()
@@ -546,7 +550,8 @@ fn a_picture_is_the_one_of_shot_and_can_be_taken_from_elsewhere() {
     assert_eq!(desk.open.as_ref().unwrap().document.entities().len(), 3);
     let view = View {
         position: [1.0; 3],
-        target: [1.0; 3],
+        target: Some([1.0; 3]),
+        height: None,
     };
     let error = desk.screenshot(None, None, Some(view)).unwrap_err();
     assert!(error.contains("same point"), "{error}");
@@ -563,7 +568,12 @@ fn a_view_looks_where_it_is_told() {
         ([0.0, -5.0, 0.0], [-90.0, 0.0]),
     ] {
         let position = [0.0; 3];
-        let seen = seen_from(&document, View { position, target }).unwrap();
+        let view = View {
+            position,
+            target: Some(target),
+            height: None,
+        };
+        let seen = seen_from(&document, view).unwrap();
         let data = seen.entities()[0].component(ComponentKind::Transform);
         let Some(ComponentData::Transform(place)) = data else {
             panic!("no place");

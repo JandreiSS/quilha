@@ -124,8 +124,9 @@ struct ScreenshotParams {
     width: Option<u32>,
     /// Pixels, from 16 to 1080. 720 by default.
     height: Option<u32>,
-    /// Looks from another place, without changing the scene. The field of view,
-    /// the exposure and the bloom are still those of its Camera.
+    /// Looks from another place, without changing the scene. In a 3D scene,
+    /// position and target; the field of view, the exposure and the bloom are
+    /// still those of its Camera. In a 2D scene, position and optionally height.
     camera: Option<View>,
 }
 
@@ -233,9 +234,10 @@ impl Server {
     }
 
     #[tool(
-        description = "Lists the scenes (.ron), 3D models (.gltf and .glb) and input scripts of the \
-                       project. With a scene open, each model also has its model_path: what to write \
-                       in Model.path of that scene.",
+        description = "Lists the scenes (.ron), 3D models (.gltf and .glb), images (.png) and input \
+                       scripts of the project. With a scene open, each model also has its model_path \
+                       and each image its image_path: what to write in Model.path or Sprite.image of \
+                       that scene.",
         annotations(title = "List files", read_only_hint = true, open_world_hint = false)
     )]
     async fn list_files(&self, context: RequestContext<RoleServer>) -> CallToolResult {
@@ -360,8 +362,8 @@ impl Server {
 
     #[tool(
         description = "Looks for problems in the open scene that `apply` does not see: model files \
-                       that are missing or broken, animation clips that do not exist, boxes of light \
-                       that cannot be baked, and baked light that is out of date. Returns ok and the \
+                       that are missing or broken, animation clips that do not exist, images that are \
+                       missing or do not fit their grid, boxes of light that cannot be baked, and baked light that is out of date. Returns ok and the \
                        problems, each with how to fix it.",
         annotations(title = "Check scene", read_only_hint = true, open_world_hint = false)
     )]
@@ -371,7 +373,8 @@ impl Server {
 
     #[tool(
         description = "Draws the open scene as it is now, saved or not, and returns a PNG picture. \
-                       It looks through the Camera of the scene, or from `camera`. Physics does not \
+                       It looks through the Camera or Camera2d of the scene, or from `camera`; \
+                       sprites in a scene without any are framed from the front. Physics does not \
                        run: use play for that. Look at the scene from more than one place before \
                        you call it done.",
         annotations(
@@ -394,7 +397,8 @@ impl Server {
     #[tool(
         description = "Works out the indirect light of the scene ahead of time and writes it next \
                        to its file, as room.light for room.ron. The scene needs a LightVolume or a \
-                       ReflectionProbe that covers a room, and must be saved. It can take from \
+                       ReflectionProbe that covers a room, and must be saved. 2D scenes have no light \
+                       to bake. It can take from \
                        seconds to minutes. Do it again after changing shapes, models, materials, \
                        lights or the sky.",
         annotations(
@@ -433,7 +437,7 @@ impl Server {
     #[tool(
         description = "Plays the open scene, saved or not, with physics and with what the player \
                        does in the script, without a window or sound, and returns where it ended: \
-                       the walker, whatever moves (world positions in meters, rotations in degrees), \
+                       the walker or the 2D walker, whatever moves (world positions in meters, rotations in degrees), \
                        the texts on the screen and the sounds. It does not change the scene. The \
                        same script always gives the same result.",
         annotations(title = "Play scene", read_only_hint = true, open_world_hint = false)

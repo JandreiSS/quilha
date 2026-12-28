@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 pub const INSTRUCTIONS: &str = "\
-Quilha is a 3D game engine. These tools edit its scenes (.ron files of a project folder), show them \
+Quilha is a game engine, 3D and 2D. These tools edit its scenes (.ron files of a project folder), show them \
 as pictures and play them, without opening a window.
 
 Order of work: `schema` (once, to learn the components and commands), `open_scene` or `new_scene`, \
@@ -31,8 +31,25 @@ and offset [0, -0.05, 0].
 - At most one Camera, Sun, Sky, Fog, LightVolume and Walker per scene. Without Sun or Sky, default \
 ones light it.
 - Paths of tools start at the project folder and use /, such as \"scenes/room.ron\". Model.path is \
-different: it starts at the folder of the scene file, such as \"../assets/boat.glb\". `list_files` \
-gives both.
+different: it starts at the folder of the scene file, such as \"../assets/boat.glb\". So does \
+Sprite.image. `list_files` gives them.
+
+2D scenes (`schema` has a whole example in `flat_scene`):
+- One Camera2d makes the scene 2D. It looks at the XY plane from the front, +X right and +Y up, and \
+shows `height` meters from top to bottom. Nothing 3D goes with it: no Camera, Shape, Model, \
+lights, sky or 3D physics.
+- A Sprite is a PNG of `width` x `height` meters, centered at the entity, in the exact colors of \
+the file. A larger `layer` is in front, then a larger `order`; Transform z does not count. Leave 2 \
+transparent pixels around each silhouette, but none on sides that join, as between ground pieces.
+- `columns` and `rows` cut the image into equal frames, counted from 0 at the top left. Both must \
+divide the size of the image exactly, with at most 256 frames. SpriteAnimation, on the same entity, \
+shows `count` frames from `first`.
+- Physics: BoxCollider2d and BallCollider2d are centered at the entity and have no offset: to shift \
+one, or a picture, put it on a child. They are solid and still without Body2d; with Body2d Dynamic \
+they fall. Everything only turns around Z, the third value of Transform.rotation.
+- Walker2d is a character with its entity at the feet and no Body2d: its picture is a child, half \
+its height above. The player moves it with Left and Right, runs with Fast and jumps with Jump or \
+Forward.
 
 A tool that fails says why and how to fix it, and changes nothing.";
 
@@ -41,15 +58,24 @@ A tool that fails says why and how to fix it, and changes nothing.";
 pub struct ComponentGuide {
     #[serde(flatten)]
     schema: ComponentSchema,
-    /// With every default.
+    /// With every default, but for the image of a `Sprite`, which has none.
     example: ComponentData,
 }
 
 pub fn component(kind: ComponentKind) -> ComponentGuide {
     ComponentGuide {
         schema: schema(kind),
-        example: kind.default_data(),
+        example: example(kind),
     }
+}
+
+/// The defaults, except where they are refused.
+fn example(kind: ComponentKind) -> ComponentData {
+    let mut data = kind.default_data();
+    if let ComponentData::Sprite(sprite) = &mut data {
+        sprite.image = "../art/hero.png".to_owned();
+    }
+    data
 }
 
 /// Everything there is to know before the first `apply`.
@@ -57,13 +83,41 @@ pub fn component(kind: ComponentKind) -> ComponentGuide {
 pub struct Guide {
     commands: Vec<CommandGuide>,
     components: Vec<ComponentGuide>,
+    /// The commands of a small 2D scene, for `apply`.
+    flat_scene: Value,
 }
 
 pub fn guide() -> Guide {
     Guide {
         commands: commands(),
         components: ComponentKind::ALL.iter().copied().map(component).collect(),
+        flat_scene: flat_scene(),
     }
+}
+
+/// A 2D level: a camera, ground and a character with its picture.
+pub fn flat_scene() -> Value {
+    json!([
+        {"Create": {"name": "Camera", "components": [
+            {"Transform": {"position": [0, 3, 0]}},
+            {"Camera2d": {"height": 9, "background": [0.05, 0.07, 0.12]}},
+        ]}},
+        {"Create": {"name": "Ground", "components": [
+            {"Transform": {"position": [0, -0.5, 0]}},
+            {"Sprite": {"image": "../art/ground.png", "width": 16, "height": 1}},
+            {"BoxCollider2d": {"width": 16, "height": 1}},
+        ]}},
+        {"Create": {"name": "Hero", "components": [
+            {"Transform": {"position": [0, 0, 0]}},
+            {"Walker2d": {"height": 1.6, "radius": 0.3}},
+        ]}},
+        {"Create": {"name": "Hero picture", "parent": "hero", "components": [
+            {"Transform": {"position": [0, 0.8, 0]}},
+            {"Sprite": {"image": "../art/hero.png", "width": 1.2, "height": 1.6, "columns": 4,
+                "layer": 1}},
+            {"SpriteAnimation": {"first": 0, "count": 4, "fps": 8}},
+        ]}},
+    ])
 }
 
 #[derive(Serialize)]
@@ -178,7 +232,24 @@ mod tests {
             let guide: Value = serde_json::from_str(&text).unwrap();
             assert_eq!(guide["name"], kind.name());
             let data: ComponentData = serde_json::from_value(guide["example"].clone()).unwrap();
-            assert_eq!(data, kind.default_data());
+            if kind != ComponentKind::Sprite {
+                assert_eq!(data, kind.default_data());
+            }
+            // Refused for what it needs around it, never for its own values.
+            let mut document = Document::new();
+            let command = json!({"Create": {"name": "A", "components": [guide["example"]]}});
+            let outcome = document.apply(serde_json::from_value(command).unwrap());
+            if kind == ComponentKind::Sprite {
+                outcome.unwrap();
+            }
         }
+    }
+
+    #[test]
+    fn the_2d_example_is_a_whole_scene() {
+        let mut document = Document::new();
+        let commands: Vec<Command> = serde_json::from_value(flat_scene()).unwrap();
+        document.apply_all(commands).unwrap();
+        assert_eq!(document.entities().len(), 4);
     }
 }
