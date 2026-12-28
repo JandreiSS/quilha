@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 quilha-core = { path = "crates/quilha-core" }
+quilha-experimental = { path = "crates/quilha-experimental" }
 quilha-render = { path = "crates/quilha-render" }
 quilha-assets = { path = "crates/quilha-assets" }
 quilha-engine = { path = "crates/quilha-engine" }

@@ -4,7 +4,17 @@ use std::sync::{Arc, OnceLock};
 use crate::{RenderError, WindowSurface};
 
 /// Used when the GPU has them; nothing may depend on them.
-const OPTIONAL_FEATURES: wgpu::Features = wgpu::Features::TIMESTAMP_QUERY;
+const OPTIONAL_FEATURES: wgpu::Features = wgpu::Features::TIMESTAMP_QUERY.union(RAY_FEATURES);
+
+/// All needed to trace rays: the queries, and any texture of the scene from one
+/// shader. Useless apart, so a GPU opens with all or none of them.
+const RAY_FEATURES: wgpu::Features = wgpu::Features::EXPERIMENTAL_RAY_QUERY
+    .union(wgpu::Features::TEXTURE_BINDING_ARRAY)
+    .union(wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING)
+    .union(wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY);
+
+/// Set to 0, opens every GPU as if it could not trace rays.
+const RAY_VARIABLE: &str = "QUILHA_RAY_QUERY";
 
 /// An open GPU, with or without a window.
 pub struct Gpu {
@@ -12,6 +22,8 @@ pub struct Gpu {
     pub(crate) adapter: wgpu::Adapter,
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
+    /// Why it cannot trace rays, if it cannot.
+    no_rays: Option<String>,
     /// Why the device was lost, once that happens.
     lost: Arc<OnceLock<String>>,
 }
@@ -116,6 +128,12 @@ impl Gpu {
         adapter: wgpu::Adapter,
         optional: wgpu::Features,
     ) -> Result<Self, RenderError> {
+        let variable = std::env::var(RAY_VARIABLE).ok();
+        let mut no_rays = missing_rays(
+            variable.as_deref(),
+            adapter.get_info().backend,
+            adapter.features() & optional,
+        );
         // The defaults suit old phones: 8K textures and 128 MiB per binding.
         let available = adapter.limits();
         let required_limits = wgpu::Limits {
@@ -124,13 +142,37 @@ impl Gpu {
             max_storage_buffer_binding_size: available.max_storage_buffer_binding_size,
             ..Default::default()
         };
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        let request = |has_rays: bool| {
+            let mut descriptor = wgpu::DeviceDescriptor {
                 label: Some("quilha"),
-                required_features: adapter.features() & optional,
-                required_limits,
+                required_features: adapter.features() & optional - RAY_FEATURES,
+                required_limits: required_limits.clone(),
                 ..Default::default()
-            }))?;
+            };
+            if has_rays {
+                descriptor.required_features |= RAY_FEATURES;
+                descriptor.experimental_features = quilha_experimental::experimental_features();
+                descriptor.required_limits = wgpu::Limits {
+                    max_binding_array_elements_per_shader_stage: available
+                        .max_binding_array_elements_per_shader_stage,
+                    ..required_limits
+                        .clone()
+                        .using_acceleration_structure_values(available.clone())
+                };
+            }
+            pollster::block_on(adapter.request_device(&descriptor))
+        };
+        let with_rays = match no_rays {
+            Some(_) => None,
+            // Nothing else may depend on an experimental feature.
+            None => request(true)
+                .inspect_err(|error| no_rays = Some(format!("the driver refused it: {error}")))
+                .ok(),
+        };
+        let (device, queue) = match with_rays {
+            Some(opened) => opened,
+            None => request(false)?,
+        };
         let lost = Arc::new(OnceLock::new());
         device.set_device_lost_callback({
             let lost = Arc::clone(&lost);
@@ -144,10 +186,16 @@ impl Gpu {
             adapter,
             device,
             queue,
+            no_rays,
             lost,
         };
         tracing::info!("GPU: {}", gpu.info());
         Ok(gpu)
+    }
+
+    /// Why this GPU cannot trace rays, or `None` if it can.
+    pub fn no_ray_tracing(&self) -> Option<&str> {
+        self.no_rays.as_deref()
     }
 
     /// For drawing along with a [`Renderer`](crate::Renderer), as a user
@@ -230,11 +278,26 @@ impl Gpu {
             driver: format!("{} {}", info.driver, info.driver_info)
                 .trim()
                 .to_owned(),
-            ray_query: self
-                .adapter
-                .features()
-                .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
+            ray_query: self.no_rays.is_none(),
         }
+    }
+}
+
+/// Why rays cannot be traced, or `None` if they can. wgpu 30 only documents ray
+/// queries for Vulkan.
+fn missing_rays(
+    variable: Option<&str>,
+    backend: wgpu::Backend,
+    features: wgpu::Features,
+) -> Option<String> {
+    if variable.map(str::trim) == Some("0") {
+        Some(format!("{RAY_VARIABLE} is 0"))
+    } else if backend != wgpu::Backend::Vulkan {
+        Some(format!("it needs Vulkan, and the backend is {backend}"))
+    } else if !features.contains(RAY_FEATURES) {
+        Some("the GPU or its driver does not have ray queries".to_owned())
+    } else {
+        None
     }
 }
 
@@ -261,6 +324,21 @@ fn no_adapter(candidates: &[wgpu::Backends]) -> RenderError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rays_need_vulkan_and_every_feature() {
+        let missing = |variable, backend, features| {
+            missing_rays(variable, backend, features).unwrap_or_default()
+        };
+        let vulkan = wgpu::Backend::Vulkan;
+        assert_eq!(missing(None, vulkan, RAY_FEATURES), "");
+        assert_eq!(missing(Some("1"), vulkan, RAY_FEATURES), "");
+        assert!(missing(Some("0"), vulkan, RAY_FEATURES).contains("QUILHA_RAY_QUERY"));
+        assert!(missing(None, wgpu::Backend::Dx12, RAY_FEATURES).contains("Vulkan"));
+        let query = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+        assert!(missing(None, vulkan, query).contains("driver"));
+        assert!(missing(None, vulkan, RAY_FEATURES - query).contains("driver"));
+    }
 
     #[test]
     fn backend_choice_is_validated() {

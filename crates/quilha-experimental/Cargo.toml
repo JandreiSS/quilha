@@ -1,0 +1,18 @@
+# The only crate of the workspace with `unsafe`. It does not take the lints of the
+# workspace, which forbid it, and has none of its own code to run.
+[package]
+name = "quilha-experimental"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+
+[dependencies]
+wgpu.workspace = true
