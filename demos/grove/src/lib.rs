@@ -321,7 +321,7 @@ impl Playing {
         sense::put(stage, self.walker, safe, 0.0);
         self.animator = Animator::default();
         self.follow = Follow::new(safe);
-        self.look(stage);
+        self.look_at_once(stage);
     }
 
     /// Everything back as at the start.
@@ -341,7 +341,7 @@ impl Playing {
         self.finished = false;
         self.menu.open();
         self.set_paused(stage, false);
-        self.look(stage);
+        self.look_at_once(stage);
     }
 
     fn follow_walker(&mut self, stage: &mut Stage) {
@@ -358,6 +358,15 @@ impl Playing {
         set_position(stage, self.camera, at);
         for (&group, (_, factor)) in self.groups.iter().zip(camera::GROUPS) {
             set_position(stage, group, camera::parallax(at, factor));
+        }
+    }
+
+    /// The same, after a jump to another place of the level: no sweep on the way.
+    fn look_at_once(&self, stage: &mut Stage) {
+        self.look(stage);
+        stage.cut(self.camera);
+        for &group in &self.groups {
+            stage.cut(group);
         }
     }
 
@@ -420,7 +429,7 @@ fn position(stage: &Stage, entity: Entity) -> Vec2 {
 }
 
 fn set_position(stage: &mut Stage, entity: Entity, at: Vec2) {
-    sense::glide(stage, entity);
+    stage.glide(entity);
     if let Some(mut place) = stage.world.get_mut::<Transform>(entity) {
         place.position[0] = at.x;
         place.position[1] = at.y;

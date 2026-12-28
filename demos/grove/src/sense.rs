@@ -27,11 +27,6 @@ pub fn ahead(_stage: &Stage, _walker: Entity, _feet: Vec2, _way: f32) -> Option<
     None
 }
 
-/// Says that the rules move `entity` in every step, so that it is drawn between
-/// two steps. The engine has no way to ask for that without a body yet, so for
-/// now the camera and what follows it jump from step to step.
-pub fn glide(_stage: &mut Stage, _entity: Entity) {}
-
 /// Puts a body or a walker elsewhere, at rest. `angle` is in radians.
 pub fn put(stage: &mut Stage, entity: Entity, at: Vec2, angle: f32) {
     stage.physics2d.place(stage.world, entity, at, angle);

@@ -86,6 +86,23 @@ impl Stage<'_> {
     pub fn step(&self) -> u64 {
         self.step
     }
+
+    /// Says that the rules move `entity`, as with a camera that follows someone:
+    /// from now on it is drawn between its places in the last two steps, as what
+    /// physics moves already is. Does nothing if it was said before.
+    pub fn glide(&mut self, entity: Entity) {
+        if self.world.get::<Motion>(entity).is_none() {
+            self.cut(entity);
+        }
+    }
+
+    /// As [`Stage::glide`], for what the rules have just put in another place:
+    /// it is drawn there at once, and not on the way.
+    pub fn cut(&mut self, entity: Entity) {
+        if let Some(before) = self.world.get::<Transform>(entity).cloned() {
+            self.world.entity_mut(entity).insert(Motion { before });
+        }
+    }
 }
 
 /// A [`Game`] over a scene, as an [`App`].
@@ -940,6 +957,44 @@ pub(crate) mod tests {
         let mut app = GameApp::open("Test", &document, Sees::default()).unwrap();
         simulate(&mut app, vec![Input::default(); 3]);
         assert_eq!(app.game().0, 1);
+    }
+
+    #[test]
+    fn what_the_rules_move_is_drawn_in_between_and_a_cut_is_not() {
+        struct Slides;
+        impl Game for Slides {
+            fn start(&mut self, _: &mut Stage) -> Result<(), EngineError> {
+                Ok(())
+            }
+            fn step(&mut self, stage: &mut Stage, input: &Input) {
+                let eye = stage.entity("eye").unwrap();
+                stage.glide(eye);
+                let far = input.is_down(Action::Jump);
+                let mut place = stage.world.get_mut::<Transform>(eye).unwrap();
+                place.position[0] += if far { 100.0 } else { 1.0 };
+                if far {
+                    stage.cut(eye);
+                }
+            }
+            fn overlay(&self) -> Overlay {
+                Overlay::default()
+            }
+        }
+        let text = r#"(version: 1, entities: [(id: "eye", name: "Eye", components: [Transform(), Camera()])])"#;
+        let document = Document::from_ron(text, "test.ron".as_ref()).unwrap();
+        let mut app = GameApp::open("Slides", &document, Slides).unwrap();
+        let x = |app: &GameApp<Slides>| match app.view() {
+            View::Scene(scene) => scene.camera.position.x,
+            _ => panic!("no scene"),
+        };
+        app.update(&Input::default(), FIXED_DT);
+        assert_eq!(x(&app), 1.0);
+        app.update(&Input::default(), FIXED_DT / 4.0);
+        assert!((x(&app) - 1.25).abs() < 1e-3, "{}", x(&app));
+        app.update(&Input::default(), FIXED_DT * 0.75);
+        let far = Input::default().with_held(Action::Jump);
+        app.update(&far, FIXED_DT / 4.0);
+        assert!((x(&app) - 102.0).abs() < 1e-3, "{}", x(&app));
     }
 
     /// `cargo test -p quilha-engine --lib -- --ignored --nocapture cost`
