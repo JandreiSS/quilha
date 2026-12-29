@@ -35,7 +35,8 @@ cargo run --release -- run cena.ron --lighting traced   luz por raios (padrão `
 cargo run --release -- shot cena.ron --reference 8192 --out out/ref.png   referência por caminhos, muito lenta; não combina com `--lighting`
 cargo run --release -- bake demos/model/scenes/proof-room.ron   luz da sala de prova
 QUILHA_UPDATE_GOLDEN=1 cargo test -p quilha-mcp --test server   regrava `proof-room.ron`
-cargo run --release -- run grove           abre o bosque, cena 2D com regras (o personagem ainda não anda: `docs/M9.md`)
+cargo run --release -- run grove           abre o bosque, demo 2D (A e D andam, Shift corre, Espaço pula, Esc pausa)
+cargo run --release -p demo-grove --example film -- roteiro.ron 200 20 1280x720 out/film   salva quadros do bosque (roteiro da fase: `demos/grove/scripts/walk.ron`)
 cargo run -p demo-grove --release --example make_grove   regera a arte do bosque (nomes das imagens depois de `--`)
 cargo run --release -- package demos/workshop/scenes/workshop.ron --name "Oficina" --out out/oficina   monta a pasta do jogo (`--skip-run`, `--overwrite`)
 cargo run --release -p quilha-engine --example sprite_scene   mede a CPU de 5.000 sprites animados
@@ -68,8 +69,10 @@ QUILHA_REQUIRE_GPU=1 cargo test --workspace
 
 - Mudança visual: gere a imagem com `shot`, **abra e olhe**. Para ver rastro ou cintilação, grave uma sequência com `cargo run --release -p demo-model --example flythrough -- cena.ron 60 1280x720 pasta`. Se for intencional, atualize as referências com `QUILHA_UPDATE_GOLDEN=1 cargo test -p demo-basic` (ou `demo-model`). `demo-model` também tem `reference.png` e `room.png`.
 - Oficina: `QUILHA_UPDATE_GOLDEN=1 cargo test -p demo-workshop` atualiza `demos/workshop/tests/golden/workshop.png` (passo 860 do roteiro, 480×270). Os testes longos são `cargo test -p demo-workshop --lib -- --ignored`, que levam minutos.
+- Bosque: `QUILHA_UPDATE_GOLDEN=1 cargo test -p demo-grove` atualiza `demos/grove/tests/golden/grove.png` (passo 150 de `walk.ron`, 480×270).
 - Luz por raios: `QUILHA_UPDATE_GOLDEN=1` também regrava `room-traced.png` e `reference-traced.png` (`demo-model`) e `workshop-traced.png` (`demo-workshop`). Comparação e cintilação: exemplos `compare_light` e `flicker`, em `demos/model/examples`.
 - Com `WGPU_BACKEND=dx12`, rode os testes com `-- --test-threads=1`: em paralelo, a camada de depuração do D3D12 às vezes derruba o processo de testes (ver `docs/M4.md`).
+- Nunca rode vários programas de teste ao mesmo tempo na placa: em 28/12/2026 isso derrubou o driver e o PC. O `cargo test` já roda um por vez. Teste de carga só com autorização do dono. Ver `docs/M9.md`.
 - As referências em `demos/*/tests/golden` foram geradas em uma NVIDIA com Vulkan e podem variar em outra GPU.
 - Nunca clique nem digite em janelas reais enquanto o dono usa o PC. Para conferir a janela, apenas capture a tela.
 
@@ -203,7 +206,7 @@ Componente novo: uma struct em `component.rs`, com `///` em cada campo (vira a d
 
 - Regras usam só o `Input` e o passo (`FIXED_DT`, 1/60 s), nunca o tempo real. A imagem interpola entre dois passos. Por isso um roteiro gravado (`run --record`) repete o jogo com `play`.
 - Na física, nunca iterar `HashMap` nem query sem ordenar: a repetição depende da ordem.
-- 2D: `Stage::glide(entity)` marca que as regras moveram a entidade, e ela é desenhada entre os dois passos. `Stage::cut(entity)` é para quem foi colocado em outro lugar. Os módulos `physics2d.rs` e `character2d.rs` ainda são cascas: `walk2d` e `Physics2d` não fazem nada. Ver `docs/M9.md`.
+- 2D: `Stage::glide(entity)` marca que as regras moveram a entidade, e ela é desenhada entre os dois passos. `Stage::cut(entity)` é para quem foi colocado em outro lugar. `Stage::physics2d` e `Stage::walk2d` são os pares 2D de `physics` e `walk`; o `rapier2d` fica em `physics2d.rs` e `physics2d/slide.rs`. O deslizamento do personagem é nosso, porque o controlador do `rapier2d` erra rampas para a esquerda: teste toda regra dele nos dois sentidos. Ver `docs/M9.md`.
 - Física atrás de `Physics`; o rapier fica em `physics.rs` e `character.rs`. `Body` (`Fixed`, `Dynamic`, `Kinematic`), `BoxCollider`, `BallCollider`, `CylinderCollider`, `MeshCollider`, `Walker` e `Animation` são componentes. `validate.rs` recusa combinações inválidas e diz como corrigir. Um `Walker` por cena. Use `MeshCollider` só em malha simples: milhares de triângulos em volta do personagem custam milissegundos por passo. Peça detalhada recebe caixas, como a plataforma da oficina. `bounce` é o quique (vale o maior dos dois que se tocam) e `rolling` freia a bola e o cilindro. O colisor é a forma na física: use o que mais se parece com o modelo (uma lata é um cilindro, não uma caixa).
 - Esqueleto: `Scene::poses` leva as juntas de cada malha. O shader de vértice (`common.wgsl`, `bend`) lê influências e juntas de buffers de armazenamento (bindings 14 e 15). A pose anterior dá o vetor de movimento. Limites: 1024 ossos por pele, 256 clipes.
 - Áudio fica mudo até `window_opened`. Teste e captura nunca tocam som.
