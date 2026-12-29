@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use quilha_core::FIXED_DT;
-use quilha_render::{FrameTimings, Gpu, Lighting, OffscreenTarget, Renderer, Resolution};
+use quilha_render::{FrameTimings, Gpu, Lighting, OffscreenTarget, Renderer, Resolution, View};
 use serde::{Serialize, Serializer};
 
 use crate::app::follow_choices;
@@ -52,7 +52,7 @@ pub struct Profile {
     /// The one that drew: a GPU without rays draws `traced` as `baked`.
     #[serde(serialize_with = "by_name")]
     pub lighting: Lighting,
-    /// As of the last frame.
+    /// The one that drew the last frame: a 2D scene always has every pixel.
     #[serde(serialize_with = "resolution_by_name")]
     pub resolution: Resolution,
     /// Width and height, in pixels, of what a 3D scene draws before its picture
@@ -162,6 +162,12 @@ pub fn profile_with(
     let info = gpu.info();
     let asked = renderer.lighting();
     let resolution = renderer.resolution();
+    let is_flat = matches!(app.view(), View::Scene(scene) if scene.backdrop.is_some());
+    let resolution = if is_flat {
+        Resolution::Native
+    } else {
+        resolution
+    };
     let (drawn_width, drawn_height) = resolution.drawn(options.size);
     Ok(Profile {
         device: Device {
@@ -234,7 +240,7 @@ fn spread(mut times: Vec<Duration>) -> Spread {
 
 #[cfg(test)]
 mod tests {
-    use quilha_render::{PassTiming, RenderError, View};
+    use quilha_render::{PassTiming, RenderError};
 
     use super::*;
     use crate::{Action, rays};

@@ -142,6 +142,10 @@ struct Order {
     paths: Option<Paths>,
 }
 
+/// Pictures of a still one that the GPU gets before it has to finish them, so that
+/// they do not pile up in the driver.
+const AT_ONCE: usize = 16;
+
 /// What to draw a picture for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Purpose {
@@ -859,6 +863,8 @@ impl Renderer {
             if let Some(reference) = &mut self.reference {
                 reference.advance();
                 // Thousands of them at once would be too much for the driver.
+                gpu.wait()?;
+            } else if purpose == Purpose::Still && (index + 1) % AT_ONCE == 0 {
                 gpu.wait()?;
             }
             if let Some((_, viewpoint)) = &prepared

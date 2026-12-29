@@ -254,12 +254,13 @@ impl Gpu {
         let internal = pollster::block_on(internal.pop());
         let validation = pollster::block_on(validation.pop());
         let memory = pollster::block_on(memory.pop());
-        // Scopes never see it, and it may cause any of the other errors.
-        self.check_lost()?;
-        // Running out of memory also causes validation errors: report the cause.
+        // It may also cause validation errors and the loss of the device: report the
+        // cause.
         if memory.is_some() {
             return Err(RenderError::OutOfMemory);
         }
+        // Scopes never see it, and it may cause any of the other errors.
+        self.check_lost()?;
         match validation.or(internal) {
             Some(error) => {
                 // What a lost device makes is not valid, and wgpu may only tell why
@@ -293,7 +294,7 @@ impl Gpu {
     /// promises that wgpu already knows: some drivers end the wait as if the work
     /// was done. Once lost it never comes back, so an answer now also vouches for
     /// all that was submitted before.
-    fn check_alive(&self) -> Result<(), RenderError> {
+    pub(crate) fn check_alive(&self) -> Result<(), RenderError> {
         let answer = self.checked(|| {
             let buffer = |label, usage| {
                 self.device.create_buffer(&wgpu::BufferDescriptor {
