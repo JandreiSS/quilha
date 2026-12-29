@@ -40,7 +40,7 @@ struct Globals {
     temporal: vec4f,
     // The next four are read through `view.wgsl`. World to right, up and back.
     view: mat4x4f,
-    // xy: pixels, zw: 1 / pixels
+    // Of what is drawn. xy: pixels, zw: 1 / pixels
     screen: vec4f,
     // xy: half of what fits in the picture, at 1 m or, if z is 0, anywhere
     lens: vec4f,
@@ -55,6 +55,11 @@ struct Globals {
     // `paths.wgsl`, how many paths it followed before. Only for that one, y: how
     // many to follow now, z: as x, but only of those in the average so far
     paths: vec4f,
+    // As `screen`, of the final picture, which may have more pixels.
+    output: vec4f,
+    // x: added to the mip of the textures of materials, y: pixels of the final
+    // picture per pixel drawn, along a side
+    detail: vec4f,
 }
 
 struct Instance {

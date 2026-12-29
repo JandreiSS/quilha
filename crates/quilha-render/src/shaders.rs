@@ -30,6 +30,7 @@ pub(crate) struct ShaderSources {
     reflections: Cow<'static, str>,
     fog: Cow<'static, str>,
     temporal: Cow<'static, str>,
+    upscale: Cow<'static, str>,
     bloom: Cow<'static, str>,
     tonemap: Cow<'static, str>,
     sprites: Cow<'static, str>,
@@ -71,6 +72,7 @@ impl ShaderSources {
         reflections: Cow::Borrowed(include_str!("shaders/reflections.wgsl")),
         fog: Cow::Borrowed(include_str!("shaders/fog.wgsl")),
         temporal: Cow::Borrowed(include_str!("shaders/temporal.wgsl")),
+        upscale: Cow::Borrowed(include_str!("shaders/upscale.wgsl")),
         bloom: Cow::Borrowed(include_str!("shaders/bloom.wgsl")),
         tonemap: Cow::Borrowed(include_str!("shaders/tonemap.wgsl")),
         sprites: Cow::Borrowed(include_str!("shaders/sprites.wgsl")),
@@ -120,6 +122,7 @@ impl ShaderSources {
             reflections: file("reflections.wgsl")?,
             fog: file("fog.wgsl")?,
             temporal: file("temporal.wgsl")?,
+            upscale: file("upscale.wgsl")?,
             bloom: file("bloom.wgsl")?,
             tonemap: file("tonemap.wgsl")?,
             sprites: file("sprites.wgsl")?,
@@ -271,6 +274,7 @@ impl ShaderSources {
                 ("common.wgsl", &self.common),
                 ("screen.wgsl", &self.screen),
                 ("temporal.wgsl", &self.temporal),
+                ("upscale.wgsl", &self.upscale),
             ],
         }
     }

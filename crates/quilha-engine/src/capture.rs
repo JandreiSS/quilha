@@ -1,7 +1,7 @@
 use quilha_core::FIXED_DT;
-use quilha_render::{Gpu, Lighting, OffscreenTarget, RenderError, Renderer, RgbaImage};
+use quilha_render::{Gpu, Lighting, OffscreenTarget, RenderError, Renderer, Resolution, RgbaImage};
 
-use crate::app::follow_lighting;
+use crate::app::follow_choices;
 use crate::{App, EngineError, Input};
 
 /// What lights a picture taken without a window.
@@ -28,6 +28,9 @@ pub struct CaptureOptions {
     /// Updates to simulate, at a fixed step, before the image is taken.
     pub frames: u32,
     pub light: CaptureLight,
+    /// How many pixels are drawn at first. The app may change it, and a reference
+    /// is always whole.
+    pub resolution: Resolution,
 }
 
 impl Default for CaptureOptions {
@@ -36,6 +39,7 @@ impl Default for CaptureOptions {
             size: (1280, 720),
             frames: 1,
             light: CaptureLight::default(),
+            resolution: Resolution::Native,
         }
     }
 }
@@ -43,16 +47,22 @@ impl Default for CaptureOptions {
 /// Simulates `app` with no input and returns its last frame.
 pub fn capture(app: &mut dyn App, options: CaptureOptions) -> Result<RgbaImage, EngineError> {
     let inputs = std::iter::repeat_n(Input::default(), options.frames as usize);
-    capture_after(app, inputs, options.size, options.light)
+    capture_after(app, inputs, options)
 }
 
-/// Runs one fixed step per input and returns the last frame.
+/// Runs one fixed step per input, instead of as many as `options` says, and
+/// returns the last frame.
 pub fn capture_after(
     app: &mut dyn App,
     inputs: impl IntoIterator<Item = Input>,
-    size: (u32, u32),
-    light: CaptureLight,
+    options: CaptureOptions,
 ) -> Result<RgbaImage, EngineError> {
+    let CaptureOptions {
+        size,
+        light,
+        resolution,
+        ..
+    } = options;
     let gpu = Gpu::headless()?;
     // Refused and created first, so that neither a GPU without rays nor a bad
     // size costs any simulation.
@@ -63,6 +73,7 @@ pub fn capture_after(
     }
     let target = OffscreenTarget::new(&gpu, size.0, size.1)?;
     let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+    renderer.set_resolution(resolution);
     if let CaptureLight::Mode(lighting) = light {
         renderer.set_lighting(lighting);
     }
@@ -77,11 +88,11 @@ pub fn capture_after(
     }?)
 }
 
-/// [`simulate`] for an app that draws, which may change the lighting on the way.
+/// [`simulate`] for an app that draws, which may change how on the way.
 fn advance(app: &mut dyn App, renderer: &mut Renderer, inputs: impl IntoIterator<Item = Input>) {
     for input in inputs {
         app.update(&input, FIXED_DT);
-        follow_lighting(app, renderer);
+        follow_choices(app, renderer);
     }
 }
 

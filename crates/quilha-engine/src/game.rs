@@ -4,7 +4,7 @@ use bevy_ecs::entity::Entity;
 use bevy_ecs::world::World;
 use glam::{EulerRot, Mat4, Vec2};
 use quilha_core::FIXED_DT;
-use quilha_render::{Gpu, Lighting, Overlay, OverlayItem, Renderer, View};
+use quilha_render::{Gpu, Lighting, Overlay, OverlayItem, Renderer, Resolution, View};
 use serde::Serialize;
 
 use crate::animation::advance;
@@ -64,6 +64,8 @@ pub struct Stage<'a> {
     /// it is chosen by whoever plays. [`Game::start`] comes before the choice
     /// made when the game was opened, which replaces what it sets.
     pub lighting: &'a mut Lighting,
+    /// How many pixels are drawn, with the same rules as the lighting.
+    pub resolution: &'a mut Resolution,
     /// Whether this GPU can trace rays. Only for telling the player. `false`
     /// only once a GPU is known not to: without one there is nothing to tell,
     /// and the same script gives the same texts.
@@ -127,6 +129,7 @@ pub struct GameApp<G> {
     pending: Input,
     recording: Option<InputScript>,
     lighting: Lighting,
+    resolution: Resolution,
     can_trace: bool,
     loaded: bool,
 }
@@ -155,6 +158,7 @@ impl<G: Game> GameApp<G> {
             pending: Input::default(),
             recording: None,
             lighting: Lighting::default(),
+            resolution: Resolution::default(),
             can_trace: true,
             loaded: false,
         };
@@ -169,6 +173,7 @@ impl<G: Game> GameApp<G> {
             paused: &mut app.paused,
             quit: &mut app.quit,
             lighting: &mut app.lighting,
+            resolution: &mut app.resolution,
             can_trace: app.can_trace,
             ids: &app.ids,
             step: 0,
@@ -217,6 +222,7 @@ impl<G: Game> GameApp<G> {
                 paused: &mut self.paused,
                 quit: &mut self.quit,
                 lighting: &mut self.lighting,
+                resolution: &mut self.resolution,
                 can_trace: self.can_trace,
                 ids: &self.ids,
                 step: self.steps,
@@ -272,6 +278,7 @@ impl<G: Game> App for GameApp<G> {
     fn load(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<(), EngineError> {
         self.scene.load(gpu, renderer)?;
         self.lighting = renderer.lighting();
+        self.resolution = renderer.resolution();
         self.can_trace = gpu.no_ray_tracing().is_none();
         self.loaded = true;
         self.refresh();
@@ -307,6 +314,10 @@ impl<G: Game> App for GameApp<G> {
     /// Once loaded, what the window chose or the rules changed it to.
     fn lighting(&self) -> Option<Lighting> {
         self.loaded.then_some(self.lighting)
+    }
+
+    fn resolution(&self) -> Option<Resolution> {
+        self.loaded.then_some(self.resolution)
     }
 
     fn window_mode(&self) -> WindowMode {
@@ -810,6 +821,7 @@ pub(crate) mod tests {
                     Lighting::Baked => Lighting::Traced,
                     Lighting::Traced => Lighting::Baked,
                 };
+                *stage.resolution = Resolution::Performance;
             }
             self.0 = Some((*stage.lighting, stage.can_trace));
         }
@@ -820,14 +832,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_rules_find_the_lighting_of_the_window_and_may_change_it() {
+    fn the_rules_find_what_the_window_draws_with_and_may_change_it() {
         let text = format!("(version: 1, entities: [{FLOOR}])");
         let document = Document::from_ron(&text, "test.ron".as_ref()).unwrap();
         let mut app = GameApp::open("Test", &document, Lights::default()).unwrap();
         simulate(&mut app, [Input::default()]);
         // Without a window there is no choice to keep, nor a GPU to blame.
         assert_eq!(app.game().0, Some((Lighting::Baked, true)));
-        assert_eq!(app.lighting(), None);
+        assert_eq!((app.lighting(), app.resolution()), (None, None));
 
         let gpu = match Gpu::headless() {
             Ok(gpu) => gpu,
@@ -841,13 +853,16 @@ pub(crate) mod tests {
         };
         let mut renderer = Renderer::new(&gpu, quilha_render::OffscreenTarget::FORMAT);
         renderer.set_lighting(Lighting::Traced);
+        renderer.set_resolution(Resolution::Quality);
         app.load(&gpu, &mut renderer).unwrap();
         assert_eq!(app.lighting(), Some(Lighting::Traced));
+        assert_eq!(app.resolution(), Some(Resolution::Quality));
         simulate(&mut app, [Input::default()]);
         let can = rays::can_trace(gpu.no_ray_tracing());
         assert_eq!(app.game().0, Some((Lighting::Traced, can)));
         simulate(&mut app, [Input::default().with_pressed(Action::Jump)]);
         assert_eq!(app.lighting(), Some(Lighting::Baked));
+        assert_eq!(app.resolution(), Some(Resolution::Performance));
     }
 
     #[test]

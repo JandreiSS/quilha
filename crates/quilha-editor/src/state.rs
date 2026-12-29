@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use quilha_engine::glam::{Mat4, Vec2, Vec3};
-use quilha_engine::render::{self, Camera, Gpu, Lighting, OffscreenTarget, RenderError, Renderer};
+use quilha_engine::render::{
+    self, Camera, Gpu, Lighting, OffscreenTarget, RenderError, Renderer, Resolution,
+};
 use quilha_engine::scene::{
     Command, ComponentData, ComponentKind, DiskState, Document, EntityRecord, FieldValue,
     LightStatus, Model, Preview, Problem, SceneErrors, Shape, Sprite, Transform, light_path,
@@ -229,6 +231,8 @@ pub struct Options {
     /// What lights the picture of the scene, and the game that is played. A GPU
     /// that cannot trace rays draws the baked light, whatever this says.
     pub lighting: Lighting,
+    /// How many pixels the picture of the scene, and the game, draw.
+    pub resolution: Resolution,
 }
 
 impl Default for Options {
@@ -240,6 +244,7 @@ impl Default for Options {
             colliders: Colliders::Selection,
             grid: false,
             lighting: Lighting::Baked,
+            resolution: Resolution::Native,
         }
     }
 }

@@ -11,7 +11,7 @@ use std::process::{Child, ChildStderr, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread::{self, JoinHandle};
 
-use quilha_engine::render::Lighting;
+use quilha_engine::render::{Lighting, Resolution};
 use quilha_engine::scene::{Document, SceneApp};
 use quilha_engine::{App, Input, RunOptions};
 
@@ -183,6 +183,7 @@ pub fn play(
     steps: Option<u64>,
     language: Language,
     lighting: Lighting,
+    resolution: Resolution,
 ) -> Result<(), EditorError> {
     let document = receive(&mut io::stdin().lock(), path)?;
     thread::spawn(|| {
@@ -199,6 +200,7 @@ pub fn play(
         None => {
             let options = RunOptions {
                 lighting,
+                resolution,
                 ..RunOptions::default()
             };
             quilha_engine::run(app.as_mut(), options)?;

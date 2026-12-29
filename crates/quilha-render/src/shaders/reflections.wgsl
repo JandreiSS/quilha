@@ -89,9 +89,9 @@ fn inside_picture(uv: vec2f) -> f32 {
     return room.x * room.y;
 }
 
-// The last picture, over this many pixels.
+// The last picture, over this many drawn pixels.
 fn last_color(uv: vec2f, width: f32) -> vec3f {
-    let level = log2(max(width, 1.0));
+    let level = log2(max(width * globals.detail.y, 1.0));
     let blurred = textureSampleLevel(pyramid, linear_sampler, uv, level - 1.0).rgb;
     if level >= 1.0 {
         return blurred;

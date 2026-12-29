@@ -5,12 +5,13 @@
 //! `cargo run --release -p demo-model --example flythrough -- scene.ron 60 1280x720 out/fly`
 //!
 //! `still.png` is a capture from where the camera ends, which the last frame
-//! should look like. A last argument is the lighting, `baked` or `traced`.
+//! should look like. Two more arguments are the lighting, `baked` or `traced`, and
+//! the resolution, which `still.png` does not follow: it is always `native`.
 
 use std::error::Error;
 use std::path::Path;
 
-use quilha_engine::render::{Gpu, OffscreenTarget, Renderer, Scene, View};
+use quilha_engine::render::{Gpu, OffscreenTarget, Renderer, Resolution, Scene, View};
 use quilha_engine::scene::{Document, SceneApp};
 use quilha_engine::{App, Input};
 
@@ -22,8 +23,10 @@ const TURN: f32 = 0.06;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
-    let [scene, frames, size, folder, lighting @ ..] = arguments.as_slice() else {
-        return Err("usage: flythrough SCENE.ron FRAMES WIDTHxHEIGHT FOLDER [LIGHTING]".into());
+    let [scene, frames, size, folder, rest @ ..] = arguments.as_slice() else {
+        return Err(
+            "usage: flythrough SCENE.ron FRAMES WIDTHxHEIGHT FOLDER [LIGHTING [RESOLUTION]]".into(),
+        );
     };
     let frames: u32 = frames.parse()?;
     let (width, height) = size
@@ -36,8 +39,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let gpu = Gpu::headless()?;
     let target = OffscreenTarget::new(&gpu, width.parse()?, height.parse()?)?;
     let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
-    if let Some(lighting) = lighting.first() {
+    if let Some(lighting) = rest.first() {
         renderer.set_lighting(lighting.parse()?);
+    }
+    if let Some(resolution) = rest.get(1) {
+        renderer.set_resolution(resolution.parse()?);
     }
     app.load(&gpu, &mut renderer)?;
 
@@ -47,6 +53,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let image = target.frame(&gpu, &mut renderer, View::Scene(&scene))?;
         image.save(folder.join(format!("{frame:04}.png")))?;
         if frame + 1 == frames {
+            renderer.set_resolution(Resolution::Native);
             let image = target.capture(&gpu, &mut renderer, View::Scene(&scene))?;
             image.save(folder.join("still.png"))?;
         }

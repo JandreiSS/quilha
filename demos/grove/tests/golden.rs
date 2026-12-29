@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use quilha_engine::render::{RenderError, RgbaImage};
 use quilha_engine::scene::Document;
-use quilha_engine::{CaptureLight, EngineError, InputScript, capture_after};
+use quilha_engine::{CaptureOptions, EngineError, InputScript, capture_after};
 
 const SIZE: (u32, u32) = (480, 270);
 /// The walker at the first lantern, just lit, and the light crate ahead.
@@ -35,7 +35,11 @@ fn draw() -> Option<RgbaImage> {
     let document = Document::open(path("scenes/grove.ron")).expect("the scene is valid");
     let mut game = demo_grove::open(&document).expect("the game starts");
     let inputs = script.inputs().take(STEP);
-    match capture_after(&mut game, inputs, SIZE, CaptureLight::default()) {
+    let options = CaptureOptions {
+        size: SIZE,
+        ..Default::default()
+    };
+    match capture_after(&mut game, inputs, options) {
         Ok(image) => Some(image),
         Err(EngineError::Render(RenderError::NoAdapter { .. }))
             if !enabled("QUILHA_REQUIRE_GPU") =>

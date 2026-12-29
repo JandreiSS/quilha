@@ -744,7 +744,7 @@ fn the_log_does_not_open_the_gate_by_itself() {
 #[test]
 #[ignore = "draws pictures to look at"]
 fn pictures() {
-    use quilha_engine::{CaptureLight, capture_after};
+    use quilha_engine::{CaptureOptions, capture_after};
 
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out/grove");
     std::fs::create_dir_all(&folder).expect("the folder is made");
@@ -760,8 +760,11 @@ fn pictures() {
         run.queue(move |playing, stage| sense::put(stage, playing.walker, at.into(), 0.0));
         let mut inputs = vec![Input::default(); 300];
         inputs.extend(keys.iter().map(|&key| Input::default().with_pressed(key)));
-        let light = CaptureLight::default();
-        let picture = capture_after(&mut run.0, inputs, size, light).expect("it is drawn");
+        let options = CaptureOptions {
+            size,
+            ..Default::default()
+        };
+        let picture = capture_after(&mut run.0, inputs, options).expect("it is drawn");
         let path = folder.join(format!("t4b-{name}.png"));
         picture.save(path).expect("it is saved");
     };

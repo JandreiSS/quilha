@@ -1,5 +1,6 @@
 //! The text of `quilha profile`.
 
+use quilha_engine::render::Resolution;
 use quilha_engine::{Profile, Times};
 
 use crate::{CliError, print};
@@ -55,7 +56,7 @@ fn table(profile: &Profile) -> String {
             "{width}x{height}, {} frames after {} of warm-up, times in ms",
             profile.frames, profile.warmup
         ),
-        lighting(profile),
+        lighting(profile) + &drawn(profile),
         String::new(),
         line("pass", header.map(str::to_owned)),
     ];
@@ -83,6 +84,18 @@ fn lighting(profile: &Profile) -> String {
     } else {
         format!("{used} light, as this GPU cannot do {asked}")
     }
+}
+
+/// Of a picture that is drawn smaller than it is shown.
+fn drawn(profile: &Profile) -> String {
+    if profile.resolution == Resolution::Native {
+        return String::new();
+    }
+    let [width, height] = profile.drawn_size;
+    format!(
+        ", {} resolution: 3D in {width}x{height}",
+        profile.resolution
+    )
 }
 
 #[cfg(test)]
@@ -116,6 +129,8 @@ mod tests {
             warmup: 30,
             asked_lighting: Lighting::Traced,
             lighting: Lighting::Baked,
+            resolution: Resolution::Native,
+            drawn_size: [2560, 1440],
             total: times(10.0),
             update: Spread {
                 median: 0.25,
@@ -144,6 +159,16 @@ mod tests {
              total           120      10.000    20.000    50.000      30.000    40.000"
         );
         assert!(table(&measured(false)).ends_with("50.000           -         -"));
+        let small = Profile {
+            resolution: Resolution::Performance,
+            drawn_size: [1280, 720],
+            ..measured(true)
+        };
+        let text = table(&small);
+        assert!(
+            text.contains(", performance resolution: 3D in 1280x720\n"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -157,6 +182,8 @@ mod tests {
             "warmup": 30,
             "asked_lighting": "traced",
             "lighting": "baked",
+            "resolution": "native",
+            "drawn_size": [2560, 1440],
             "total": {
                 "cpu": { "median": 10.0, "p95": 20.0, "max": 50.0 },
                 "gpu": { "median": 30.0, "p95": 40.0, "max": 60.0 },

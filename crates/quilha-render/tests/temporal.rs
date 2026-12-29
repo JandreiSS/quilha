@@ -4,10 +4,10 @@
 
 #![allow(clippy::unwrap_used, reason = "helpers of tests may panic too")]
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 use quilha_render::{
-    Camera, Effects, Gpu, Material, Object, OffscreenTarget, Projection, RenderError, Renderer,
-    RgbaImage, Scene, Shape, Sky, Sun, View,
+    Camera, Effects, Gpu, Material, Object, OffscreenTarget, Overlay, OverlayItem, Place,
+    Projection, RenderError, Renderer, Resolution, RgbaImage, Scene, Shape, Sky, Sun, View,
 };
 
 const SIZE: u32 = 96;
@@ -388,4 +388,135 @@ fn reflections_follow_a_change_of_exposure() {
     let frame = studio.frame(&exposed(-2.0));
     let error = difference(&frame, &studio.still(&exposed(-2.0)));
     assert!(error < 1.0, "{error}");
+}
+
+const FEWER: [Resolution; 3] = [
+    Resolution::Quality,
+    Resolution::Balanced,
+    Resolution::Performance,
+];
+
+/// The final picture has details that no drawn one has.
+#[test]
+fn frames_with_fewer_pixels_become_the_whole_picture() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    for projection in PROJECTIONS {
+        let scene = scene(projection, tiles(projection, Vec3::ZERO));
+        studio.renderer.set_resolution(Resolution::Native);
+        let whole = studio.still(&scene);
+        for resolution in FEWER {
+            studio.renderer.set_resolution(resolution);
+            let first = difference(&studio.frame(&scene), &whole);
+            let last = difference(&studio.film(80, |_| scene.clone()), &whole);
+            let still = difference(&studio.still(&scene), &whole);
+            println!("{projection:?} {resolution}: {first} {last} {still}");
+            assert!(last < 0.6 * first, "{resolution}: {first}, {last}");
+            assert!(last < 1.8 && still < 1.5, "{resolution}: {last}, {still}");
+        }
+    }
+}
+
+#[test]
+fn what_moves_brings_its_history_along_with_fewer_pixels() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let pixel = VIEW / SIZE as f32;
+    for resolution in FEWER {
+        for along in [Vec3::X, Vec3::Y] {
+            let step = along * pixel * 2.3;
+            let things = |frame: f32| scene(ORTHOGRAPHIC, tiles(ORTHOGRAPHIC, step * frame));
+            let unknown = |frame: f32| {
+                let mut scene = things(frame);
+                scene.objects.iter_mut().for_each(|object| object.key = 0);
+                scene
+            };
+            studio.renderer.set_resolution(Resolution::Native);
+            let whole = studio.still(&things(29.0));
+            studio.renderer.set_resolution(resolution);
+            let moved = difference(&studio.film(30, things), &whole);
+            studio.still(&things(0.0));
+            let lost = difference(&studio.film(30, unknown), &whole);
+            println!("{resolution} {along}: {moved} {lost}");
+            assert!(moved < 5.0 && lost > 1.5 * moved, "{moved}, {lost}");
+        }
+    }
+}
+
+/// Nothing of how a picture was drawn before may show in one with another
+/// resolution, nor in a still one.
+#[test]
+fn a_change_of_resolution_is_a_cut() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let moment = |frame| {
+        scene(
+            Projection::Perspective,
+            tiles(Projection::Perspective, Vec3::X * 0.1 * frame),
+        )
+    };
+    for (from, to) in [
+        (Resolution::Native, Resolution::Performance),
+        (Resolution::Performance, Resolution::Native),
+        (Resolution::Quality, Resolution::Balanced),
+    ] {
+        studio.renderer = Renderer::new(&studio.gpu, OffscreenTarget::FORMAT);
+        studio.renderer.set_resolution(to);
+        let still = studio.still(&moment(0.0));
+        let expected = studio.film(2, moment);
+        studio.renderer.set_resolution(from);
+        studio.film(5, moment);
+        studio.renderer.set_resolution(to);
+        assert!(studio.film(2, moment) == expected, "{from} to {to}");
+        assert!(studio.still(&moment(0.0)) == still, "{from} to {to}");
+    }
+}
+
+#[test]
+fn what_goes_over_the_picture_has_every_pixel() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mut scene = scene(Projection::Perspective, Vec::new());
+    scene.overlay = Overlay {
+        items: vec![OverlayItem::Text {
+            place: Place {
+                anchor: Vec2::splat(0.5),
+                offset: Vec2::ZERO,
+            },
+            size: 300.0,
+            color: Vec4::new(1.0, 0.0, 0.0, 1.0),
+            text: "Ag".to_owned(),
+        }],
+    };
+    let whole = studio.still(&scene);
+    for resolution in FEWER {
+        studio.renderer.set_resolution(resolution);
+        for image in [studio.still(&scene), studio.film(3, |_| scene.clone())] {
+            let most = image.iter().zip(whole.iter()).map(|(a, b)| a.abs_diff(*b));
+            let most = most.max().unwrap();
+            // What is behind it is not the same to the last bit.
+            assert!(most <= 2, "{resolution}: {most}");
+        }
+    }
+}
+
+#[test]
+fn the_smallest_pictures_can_have_fewer_pixels() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let mut scene = mirrored(Projection::Perspective, 0.2);
+    scene.effects = Effects::default();
+    for resolution in FEWER {
+        studio.renderer.set_resolution(resolution);
+        for size in [(1, 1), (2, 1), (3, 5), (17, 2)] {
+            for _ in 0..3 {
+                studio.sized_frame(&scene, size);
+            }
+        }
+    }
 }

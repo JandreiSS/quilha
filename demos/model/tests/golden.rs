@@ -38,6 +38,7 @@ fn draw_with(app: &mut dyn App, lighting: Lighting) -> Option<RgbaImage> {
             size: SIZE,
             frames: 1,
             light: CaptureLight::Mode(lighting),
+            ..Default::default()
         },
     ) {
         Ok(image) => Some(image),

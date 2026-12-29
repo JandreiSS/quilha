@@ -996,6 +996,8 @@ fn the_menu_stops_the_game_changes_the_volume_and_quits() {
         "Volume",
         "Luz",
         "Pré-calculada",
+        "Resolução",
+        "Nativa",
         "Sair",
     ];
     assert_eq!(report.texts, texts);

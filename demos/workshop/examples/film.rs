@@ -4,12 +4,14 @@
 //! `cargo run --release -p demo-workshop --example film -- demos/workshop/scripts/tour.ron 200 20 1280x720 out/film`
 //!
 //! saves the 20 frames after step 200. `still.png` is a capture of the last,
-//! which it should look like. A last argument is the lighting, `baked` or `traced`.
+//! which it should look like. Two more arguments are the lighting, `baked` or
+//! `traced`, and the resolution, which `still.png` does not follow: it is always
+//! `native`.
 
 use std::error::Error;
 use std::path::Path;
 
-use quilha_engine::render::{Gpu, OffscreenTarget, Renderer};
+use quilha_engine::render::{Gpu, OffscreenTarget, Renderer, Resolution};
 use quilha_engine::scene::Document;
 use quilha_engine::{App, InputScript};
 
@@ -19,8 +21,10 @@ const WARMUP: usize = 30;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
-    let [script, skip, frames, size, folder, lighting @ ..] = arguments.as_slice() else {
-        return Err("usage: film SCRIPT.ron SKIP FRAMES WIDTHxHEIGHT FOLDER [LIGHTING]".into());
+    let [script, skip, frames, size, folder, rest @ ..] = arguments.as_slice() else {
+        return Err(
+            "usage: film SCRIPT.ron SKIP FRAMES WIDTHxHEIGHT FOLDER [LIGHTING [RESOLUTION]]".into(),
+        );
     };
     let (skip, frames): (usize, usize) = (skip.parse()?, frames.parse()?);
     let (width, height) = size
@@ -34,8 +38,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let gpu = Gpu::headless()?;
     let target = OffscreenTarget::new(&gpu, width.parse()?, height.parse()?)?;
     let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
-    if let Some(lighting) = lighting.first() {
+    if let Some(lighting) = rest.first() {
         renderer.set_lighting(lighting.parse()?);
+    }
+    if let Some(resolution) = rest.get(1) {
+        renderer.set_resolution(resolution.parse()?);
     }
     game.load(&gpu, &mut renderer)?;
 
@@ -49,6 +56,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             image.save(folder.join(format!("{:04}.png", step + 1)))?;
         }
     }
+    renderer.set_resolution(Resolution::Native);
     let image = target.capture(&gpu, &mut renderer, game.view())?;
     image.save(folder.join("still.png"))?;
     Ok(())

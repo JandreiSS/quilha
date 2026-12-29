@@ -23,6 +23,7 @@ mod profiler;
 mod rays;
 mod reflections;
 mod renderer;
+mod resolution;
 mod scene;
 mod screen;
 mod shaders;
@@ -45,6 +46,7 @@ pub use offscreen::OffscreenTarget;
 pub use overlay::{Overlay, OverlayItem, Place, point_size, text_width};
 pub use profiler::{FrameTimings, PassTiming};
 pub use renderer::Renderer;
+pub use resolution::Resolution;
 pub use scene::{
     Camera, Effects, Fog, Light, LightKind, Material, MeshInstance, Object, Pose, Projection,
     Scene, Shape, Sky, Sun, View,

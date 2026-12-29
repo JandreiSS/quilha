@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use demo_basic::{BasicDemo, TriangleDemo};
 use demo_model::{AssetError, ModelDemo};
-use quilha_engine::render::Lighting;
+use quilha_engine::render::{Lighting, Resolution};
 use quilha_engine::scene::{BatchError, Document, LightFileError, SceneApp, SceneErrors};
 use quilha_engine::{
     App, CaptureLight, CaptureOptions, EngineError, Game, GameApp, Input, InputScript,
@@ -67,9 +67,13 @@ enum Command {
         /// Light of the picture of --out: baked or traced [default: baked]
         #[arg(long, value_name = "MODE")]
         lighting: Option<Lighting>,
+        /// Pixels drawn of the picture of --out: native, quality, balanced or
+        /// performance [default: native]
+        #[arg(long, value_name = "MODE")]
+        resolution: Option<Resolution>,
         /// Draw the picture of --out as the reference: the mean of N unfiltered
         /// pictures. Slow, and only on a GPU that traces rays
-        #[arg(long, value_name = "N", requires = "out", conflicts_with = "lighting")]
+        #[arg(long, value_name = "N", requires = "out", conflicts_with_all = ["lighting", "resolution"])]
         #[arg(value_parser = clap::value_parser!(u32).range(1..))]
         reference: Option<u32>,
     },
@@ -85,7 +89,7 @@ enum Command {
         out: PathBuf,
         /// Draw the reference: the mean of N unfiltered pictures. Slow, and only
         /// on a GPU that traces rays
-        #[arg(long, value_name = "N", conflicts_with = "lighting")]
+        #[arg(long, value_name = "N", conflicts_with_all = ["lighting", "resolution"])]
         #[arg(value_parser = clap::value_parser!(u32).range(1..))]
         reference: Option<u32>,
     },
@@ -189,6 +193,11 @@ struct ViewArgs {
     /// frame; a GPU without them stays baked and says why)
     #[arg(long, value_name = "MODE", default_value_t)]
     lighting: Lighting,
+    /// Pixels drawn before the picture gets to its size, only of a 3D scene:
+    /// native, quality (67% of each side), balanced (58%) or performance (50%).
+    /// The fewer, the faster
+    #[arg(long, value_name = "MODE", default_value_t)]
+    resolution: Resolution,
 }
 
 impl ViewArgs {
@@ -475,6 +484,7 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
                 size: view.size,
                 frames,
                 lighting: view.lighting,
+                resolution: view.resolution,
                 ..RunOptions::default()
             };
             match record {
@@ -490,18 +500,27 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
             out,
             size,
             lighting,
+            resolution,
             reference,
         }) => {
             let script = read_script(&input)?;
             let inputs = script.inputs().take(steps.unwrap_or(usize::MAX));
             let mut app = game.open()?;
             if let Some(out) = out {
-                let light = capture_light(lighting.unwrap_or_default(), reference);
-                let image = quilha_engine::capture_after(&mut app, inputs, size, light)?;
+                let options = CaptureOptions {
+                    size,
+                    light: capture_light(lighting.unwrap_or_default(), reference),
+                    resolution: resolution.unwrap_or_default(),
+                    ..CaptureOptions::default()
+                };
+                let image = quilha_engine::capture_after(&mut app, inputs, options)?;
                 save(&image, &out)?;
             } else {
                 if lighting.is_some() {
                     tracing::warn!("--lighting only changes a picture: add --out to draw one");
+                }
+                if resolution.is_some() {
+                    tracing::warn!("--resolution only changes a picture: add --out to draw one");
                 }
                 quilha_engine::simulate(&mut app, inputs);
             }
@@ -517,6 +536,7 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
                 size: view.size,
                 frames,
                 light: capture_light(view.lighting, reference),
+                resolution: view.resolution,
             };
             let image = quilha_engine::capture(view.open()?.as_mut(), options)?;
             save(&image, &out)?;
@@ -534,6 +554,7 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
             let options = ProfileOptions {
                 size: view.size,
                 lighting: view.lighting,
+                resolution: view.resolution,
                 frames: frames.unwrap_or(if script.is_some() {
                     (inputs.len() as u32).saturating_sub(defaults.warmup).max(1)
                 } else {
@@ -575,7 +596,8 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
     Ok(())
 }
 
-/// `--reference` wins: the command line refuses it next to `--lighting`.
+/// `--reference` wins: the command line refuses it next to `--lighting`, and next
+/// to `--resolution`, for a reference has every pixel.
 fn capture_light(lighting: Lighting, reference: Option<u32>) -> CaptureLight {
     match reference {
         Some(samples) => CaptureLight::Reference { samples },
@@ -714,6 +736,16 @@ mod tests {
             panic!("play takes --lighting");
         };
         assert_eq!(lighting, Some(Lighting::Traced));
+        let sharp = with(&["--resolution", "balanced"]);
+        let Ok(Some(Command::Play { resolution, .. })) = sharp else {
+            panic!("play takes --resolution");
+        };
+        assert_eq!(resolution, Some(Resolution::Balanced));
+        let view = ["quilha", "profile", "--resolution", "performance"];
+        let Ok(Some(Command::Profile { view, .. })) = parse(&view) else {
+            panic!("profile takes --resolution");
+        };
+        assert_eq!(view.resolution, Resolution::Performance);
 
         let refused = |args: Result<Option<Command>, clap::Error>| match args {
             Ok(_) => panic!("it was accepted"),
@@ -778,6 +810,7 @@ mod tests {
             size: (1, 1),
             file: None,
             lighting: Lighting::Baked,
+            resolution: Resolution::Native,
         };
         let record = |game| run_recording(&view, game, RunOptions::default(), Path::new("a.ron"));
         let error = record(false).unwrap_err().to_string();
@@ -834,6 +867,7 @@ mod tests {
                 size: (1, 1),
                 file: Some(file.into()),
                 lighting: Lighting::Baked,
+                resolution: Resolution::Native,
             };
             view.open().err().map(|error| error.to_string())
         };
@@ -844,6 +878,7 @@ mod tests {
             size: (1, 1),
             file: Some("boat.glb".into()),
             lighting: Lighting::Baked,
+            resolution: Resolution::Native,
         };
         let error = scene.open().err().unwrap().to_string();
         assert!(error.contains("--file"), "{error}");

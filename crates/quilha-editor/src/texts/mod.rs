@@ -16,6 +16,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use quilha_engine::AssetKind;
+use quilha_engine::render::Resolution;
 use quilha_engine::scene::LightStatus;
 use serde::{Deserialize, Serialize};
 
@@ -281,6 +282,7 @@ pub mod label {
     pub const NOT_FOR_THIS: Text = text("Not possible here", "Não é possível aqui");
     pub const INTERFACE_SIZE: Text = text("Size of the interface", "Tamanho da interface");
     pub const RAY_LIGHT: Text = text("Ray-traced light", "Luz por raios");
+    pub const RESOLUTION: Text = text("Resolution", "Resolução");
     pub const LIGHT_AND_NOTICES: Text = text("Light and messages", "Luz e avisos");
     pub const OBJECT: Text = text("Object", "Objeto");
     pub const WORLD: Text = text("World", "Mundo");
@@ -332,6 +334,12 @@ pub mod note {
     pub const RAY_LIGHT_HELP: Text = text(
         "Traces the light that bounces in every frame, so that it follows what changes",
         "Traça a cada quadro a luz que rebate, que assim acompanha o que muda",
+    );
+    pub const RESOLUTION_HELP: Text = text(
+        "Part of each side of the picture that is drawn in every frame. The rest comes from the \
+         frames before: faster, and less sharp in what moves",
+        "Parte de cada lado da imagem que é desenhada a cada quadro. O resto vem dos quadros \
+         anteriores: mais rápido, e menos nítido no que se move",
     );
     pub const SCALE_HELP: Text = text(
         "Ctrl+= makes it larger, Ctrl+- smaller and Ctrl+0 goes back to 100%. Sizes for which \
@@ -596,6 +604,16 @@ pub mod cli {
          Sem ela, vale a escolhida no editor; com --shot, baked",
     );
     pub const LIGHTING_VALUE: Text = text("MODE", "MODO");
+    pub const RESOLUTION: Text = text(
+        "Pixels drawn: native, quality (67% of each side), balanced (58%) or performance (50%). \
+         Only for this time. Without it, the one chosen in the editor; with --shot, native",
+        "Pixels desenhados: native (todos), quality (67% de cada lado), balanced (58%) ou \
+         performance (50%). Só desta vez. Sem ela, vale a escolhida no editor; com --shot, native",
+    );
+    pub const BAD_RESOLUTION: Text = text(
+        "use native, quality, balanced or performance",
+        "use native, quality, balanced ou performance",
+    );
     pub const BAD_LIGHTING: Text = text("use baked or traced", "use baked ou traced");
     pub const BAD_PNG: Text = text(
         "use a name that ends in .png, such as out/editor.png",
@@ -1057,6 +1075,15 @@ pub fn colliders(colliders: Colliders) -> Text {
         Colliders::None => text("None", "Nenhum"),
         Colliders::Selection => text("Of the selection", "Da seleção"),
         Colliders::All => text("All", "Todos"),
+    }
+}
+
+pub fn resolution(resolution: Resolution) -> Text {
+    match resolution {
+        Resolution::Native => text("Native", "Nativa"),
+        Resolution::Quality => text("Quality", "Qualidade"),
+        Resolution::Balanced => text("Balanced", "Equilíbrio"),
+        Resolution::Performance => text("Performance", "Desempenho"),
     }
 }
 

@@ -29,7 +29,7 @@ fn vs_main(
     let margin = select(0.0, 1.0, detail.w == BOX);
     let corner = vec2f(f32(index & 1u), f32(index >> 1u));
     let at = corner * (place.zw + 2.0 * margin) - margin;
-    let uv = (place.xy + at) * globals.screen.zw;
+    let uv = (place.xy + at) * globals.output.zw;
     let position = vec4f(uv * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0), 0.0, 1.0);
     return Varyings(position, at, place.zw, color, detail);
 }

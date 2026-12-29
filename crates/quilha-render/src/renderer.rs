@@ -36,13 +36,15 @@ use crate::shadows::{
     CASCADES, LOCAL_MAPS, MapArray, ShadowMaps, ShadowView, cascades, local_views,
 };
 use crate::sprites::SpritePainter;
-use crate::temporal::{STILL_SAMPLES, Step, TRACED_WARM_UP, Temporal, Viewpoint, WARM_UP};
+use crate::temporal::{
+    STILL_SAMPLES, Step, TRACED_WARM_UP, Temporal, Viewpoint, WARM_UP, still_samples,
+};
 use crate::texture::{MipmapGenerator, Texture};
 use crate::uniforms::{Globals, GpuLight, Instance, is_mirrored};
 use crate::{
     BakedLight, ColorSpace, Effects, FrameTimings, Gpu, Light, LightHandle, Lighting, MaterialData,
-    MaterialHandle, MeshData, MeshHandle, MeshInstance, Pose, RenderError, Sampling, Scene, Shape,
-    Sky, SpriteImageId, SpriteSheet, TextureData, TextureHandle, VertexJoints, View,
+    MaterialHandle, MeshData, MeshHandle, MeshInstance, Pose, RenderError, Resolution, Sampling,
+    Scene, Shape, Sky, SpriteImageId, SpriteSheet, TextureData, TextureHandle, VertexJoints, View,
 };
 
 const TRIANGLE_BACKGROUND: wgpu::Color = wgpu::Color {
@@ -114,6 +116,7 @@ pub struct Renderer {
     excess_shadows_reported: bool,
     /// The one asked for. [`Renderer::traces`] tells whether it is possible.
     lighting: Lighting,
+    resolution: Resolution,
     no_rays_reported: bool,
     /// Only while the light is traced.
     rays: Option<Rays>,
@@ -329,6 +332,7 @@ impl Renderer {
             excess_lights_reported: false,
             excess_shadows_reported: false,
             lighting: Lighting::default(),
+            resolution: Resolution::default(),
             no_rays_reported: false,
             rays: None,
             ray_pipelines: None,
@@ -485,6 +489,17 @@ impl Renderer {
         } else {
             self.lighting
         }
+    }
+
+    /// Chooses how many of the pixels are drawn, starting with the next picture. A
+    /// reference is always whole, and so are scenes in 2D.
+    pub fn set_resolution(&mut self, resolution: Resolution) {
+        // The next frame notices, and starts again.
+        self.resolution = resolution;
+    }
+
+    pub fn resolution(&self) -> Resolution {
+        self.resolution
     }
 
     /// Whether the next picture traces rays.
@@ -766,6 +781,10 @@ impl Renderer {
             _ => self.traces(gpu),
         };
         self.is_traced = false;
+        let resolution = match purpose {
+            Purpose::Reference(_) => Resolution::Native,
+            _ => self.resolution,
+        };
         let prepared = match view {
             View::Triangle => {
                 self.temporal.cut();
@@ -780,7 +799,8 @@ impl Renderer {
                 None
             }
             View::Scene(scene) => {
-                let viewpoint = Viewpoint::new(&scene.camera, size);
+                let viewpoint = Viewpoint::at(&scene.camera, size, resolution);
+                let size = viewpoint.size;
                 self.temporal.begin(&gpu.device, &viewpoint, is_still);
                 self.upload_flat(gpu, scene, &viewpoint);
                 let globals = self.upload(gpu, scene, &viewpoint);
@@ -797,7 +817,10 @@ impl Renderer {
         if !traces {
             self.rays = None;
         }
-        let pictures = pictures_of(view, purpose, size, self.is_traced);
+        let drawn = prepared
+            .as_ref()
+            .map_or(size, |(_, viewpoint)| viewpoint.size);
+        let pictures = pictures_of(view, purpose, size, self.is_traced, resolution);
         for (index, &(step, mut order)) in pictures.iter().enumerate() {
             if let Some((globals, viewpoint)) = &prepared {
                 let moment = self.temporal.moment(step, viewpoint);
@@ -822,12 +845,9 @@ impl Renderer {
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             // Out of `self` while the passes borrow it.
             let mut pool = std::mem::take(&mut self.pool);
-            let recorded = self.passes(gpu, target, size, view, order).execute(
-                gpu,
-                &mut pool,
-                profiler.as_deref_mut(),
-                &mut encoder,
-            );
+            let recorded = self
+                .passes(gpu, target, [drawn, size], view, order)
+                .execute(gpu, &mut pool, profiler.as_deref_mut(), &mut encoder);
             self.pool = pool;
             recorded.map_err(|error: GraphError| RenderError::Passes(error.to_string()))?;
             gpu.queue.submit([encoder.finish()]);
@@ -898,12 +918,13 @@ impl Renderer {
         self.instances.capacity = 0;
     }
 
-    /// Everything a picture draws, from the first pass to `target`.
+    /// Everything a picture draws, from the first pass to `target`. The sizes are of
+    /// what is drawn in 3D and of the final picture.
     fn passes<'f>(
         &'f self,
         gpu: &'f Gpu,
         target: &'f wgpu::TextureView,
-        size: (u32, u32),
+        [size, output]: [(u32, u32); 2],
         view: View<'_>,
         order: Order,
     ) -> Graph<'f> {
@@ -1020,8 +1041,12 @@ impl Renderer {
                     fog::passes(&mut graph, screen, lit, pipelines, size, [depth, hdr]);
                 }
                 let inputs = [hdr, history, depth, motion];
-                let temporal = &pipelines.temporal;
-                screen.pass(&mut graph, "temporal", temporal, &inputs, joined);
+                if size == output {
+                    let temporal = &pipelines.temporal;
+                    screen.pass(&mut graph, "temporal", temporal, &inputs, joined);
+                } else {
+                    screen.pass(&mut graph, "upscale", &pipelines.upscale, &inputs, joined);
+                }
                 let has_bloom = order.is_last && scene.effects.bloom > 0.0;
                 let mut spread = None;
                 // The next picture reflects this one.
@@ -1029,7 +1054,7 @@ impl Renderer {
                     let pyramid = self.temporal.pyramid();
                     let levels = bloom::halve(&mut graph, screen, pipelines, joined, pyramid);
                     if has_bloom {
-                        spread = bloom::join(&mut graph, screen, pipelines, &levels, size);
+                        spread = bloom::join(&mut graph, screen, pipelines, &levels, output);
                     }
                 }
                 if order.is_last {
@@ -1277,12 +1302,12 @@ impl Renderer {
         if has_foreign {
             self.report_foreign_handle();
         }
-        self.overlay.prepare(gpu, &scene.overlay, viewpoint.size);
+        self.overlay.prepare(gpu, &scene.overlay, viewpoint.output);
     }
 
     /// Sends everything about the 3D scene but the globals, which it returns.
     fn upload(&mut self, gpu: &Gpu, scene: &Scene, viewpoint: &Viewpoint) -> Globals {
-        let aspect = viewpoint.size.0 as f32 / viewpoint.size.1 as f32;
+        let aspect = viewpoint.aspect();
         let clusters = clusters::assign(&scene.camera, aspect, &scene.lights);
         self.upload_lamps(gpu, &scene.lights, &clusters);
         let listed = self.list_draws(scene);
@@ -1625,6 +1650,7 @@ fn pictures_of(
     purpose: Purpose,
     size: (u32, u32),
     is_traced: bool,
+    resolution: Resolution,
 ) -> Vec<(Step, Order)> {
     let still = |sample, has_last| Step::Still { sample, has_last };
     let steps: Vec<_> = match (view, purpose) {
@@ -1639,7 +1665,7 @@ fn pictures_of(
                 _ => 0,
             };
             let first = (0..warm_up).map(|picture| (picture, picture > 0));
-            let rest = (0..STILL_SAMPLES).map(|sample| (sample, warm_up + sample > 0));
+            let rest = (0..still_samples(resolution)).map(|sample| (sample, warm_up + sample > 0));
             let all = first.chain(rest);
             all.map(|(sample, has_last)| (still(sample, has_last), None))
                 .collect()
@@ -1892,6 +1918,7 @@ mod tests {
                 ("reflections.wgsl", REFLECTIONS),
                 ("fog.wgsl", FOG),
                 ("temporal.wgsl", TEMPORAL),
+                ("upscale.wgsl", UPSCALE),
                 ("bloom.wgsl", BLOOM),
                 ("tonemap.wgsl", TONEMAP),
                 ("sprites.wgsl", SPRITES),
@@ -1946,6 +1973,7 @@ mod tests {
     const REFLECTIONS: &str = include_str!("shaders/reflections.wgsl");
     const FOG: &str = include_str!("shaders/fog.wgsl");
     const TEMPORAL: &str = include_str!("shaders/temporal.wgsl");
+    const UPSCALE: &str = include_str!("shaders/upscale.wgsl");
     const BLOOM: &str = include_str!("shaders/bloom.wgsl");
     const SCENE: &str = include_str!("shaders/scene.wgsl");
     const CAPTURE: &str = include_str!("shaders/capture.wgsl");
@@ -2078,6 +2106,13 @@ mod tests {
                 (
                     "temporal.wgsl",
                     edited(TEMPORAL, "fn fs_main(", "fn renamed(").into_bytes(),
+                ),
+            ),
+            (
+                "upscale entry",
+                (
+                    "upscale.wgsl",
+                    edited(UPSCALE, "fn fs_upscale(", "fn renamed(").into_bytes(),
                 ),
             ),
             (

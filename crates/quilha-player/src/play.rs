@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 
 use clap::Parser;
 use clap::error::ErrorKind;
-use quilha_engine::render::{Lighting, RenderError};
+use quilha_engine::render::RenderError;
 use quilha_engine::scene::{Document, SceneErrors, check_sprites};
 use quilha_engine::{
-    CaptureLight, EngineError, Input, InputScript, RunOptions, ScriptError, capture_after, run,
+    CaptureOptions, EngineError, Input, InputScript, RunOptions, ScriptError, capture_after, run,
     simulate,
 };
 
@@ -217,8 +217,11 @@ fn play(args: &Args, folder: &Path) -> Result<(), PlayerError> {
     };
     match &args.out {
         Some(out) => {
-            let light = CaptureLight::Mode(Lighting::Baked);
-            let image = capture_after(&mut app, inputs, args.size, light)?;
+            let options = CaptureOptions {
+                size: args.size,
+                ..Default::default()
+            };
+            let image = capture_after(&mut app, inputs, options)?;
             let saved = |reason: String| PlayerError::Save {
                 path: out.clone(),
                 reason,

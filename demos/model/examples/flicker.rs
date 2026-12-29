@@ -7,7 +7,7 @@
 //! in the values that a screen shows, from 0 to 255. `slow` is the same after
 //! averaging squares of 16 x 16 pixels, which is what makes stains seem to boil.
 //! Saves the last frame and, for each lighting, `NAME-flicker.png`: the standard
-//! deviation, 64 times as bright.
+//! deviation, 64 times as bright. A last argument is the resolution.
 
 use std::error::Error;
 use std::path::Path;
@@ -22,8 +22,8 @@ const SQUARE: u32 = 16;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
-    let [scene, size, folder] = arguments.as_slice() else {
-        return Err("usage: flicker SCENE.ron WIDTHxHEIGHT FOLDER".into());
+    let [scene, size, folder, resolution @ ..] = arguments.as_slice() else {
+        return Err("usage: flicker SCENE.ron WIDTHxHEIGHT FOLDER [RESOLUTION]".into());
     };
     let (width, height) = size
         .split_once('x')
@@ -35,6 +35,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let gpu = Gpu::headless()?;
     let target = OffscreenTarget::new(&gpu, width.parse()?, height.parse()?)?;
     let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+    if let Some(resolution) = resolution.first() {
+        renderer.set_resolution(resolution.parse()?);
+    }
     app.load(&gpu, &mut renderer)?;
 
     println!("light    mean    99%     most    slow mean  slow most");

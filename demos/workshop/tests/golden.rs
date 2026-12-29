@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use quilha_engine::render::{Gpu, Lighting, RenderError, RgbaImage};
 use quilha_engine::scene::{Document, LightStatus, check_light, check_models};
-use quilha_engine::{CaptureLight, EngineError, InputScript, capture_after};
+use quilha_engine::{CaptureLight, CaptureOptions, EngineError, InputScript, capture_after};
 
 const SIZE: (u32, u32) = (480, 270);
 /// A crate in the hands, its hint, and the figure waving.
@@ -48,12 +48,12 @@ fn draw(document: &Document, lighting: Lighting) -> Option<RgbaImage> {
     let text = std::fs::read_to_string(&file).expect("the tour can be read");
     let script = InputScript::from_ron(&text, &file).expect("the tour is valid");
     let mut game = demo_workshop::open(document).expect("the game starts");
-    match capture_after(
-        &mut game,
-        script.inputs().take(STEP),
-        SIZE,
-        CaptureLight::Mode(lighting),
-    ) {
+    let options = CaptureOptions {
+        size: SIZE,
+        light: CaptureLight::Mode(lighting),
+        ..Default::default()
+    };
+    match capture_after(&mut game, script.inputs().take(STEP), options) {
         Ok(image) => Some(image),
         Err(EngineError::Render(RenderError::NoAdapter { .. }))
             if !enabled("QUILHA_REQUIRE_GPU") =>
