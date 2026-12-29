@@ -19,6 +19,7 @@ mod things;
 mod trees;
 mod walker;
 
+use demo_grove::poses;
 use paint::Canvas;
 
 type Picture = fn() -> Canvas;
@@ -63,8 +64,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("thicket-2", || trees::thicket(89)),
         ("bough", || trees::bough(97)),
         ("walker", || {
-            sheet(walker::COLUMNS, walker::ROWS, walker::walker)
+            sheet(poses::COLUMNS, poses::ROWS, walker::walker)
         }),
+        ("scarf", walker::scarf_tails),
         ("crate-light", things::crate_light),
         ("crate-heavy", things::crate_heavy),
         ("ball", things::ball),

@@ -439,7 +439,8 @@ fn the_same_inputs_give_the_same_game() {
             .map(|id| run.at(id))
             .collect();
         let frame = run.sprite("walker-picture").frame;
-        (run.report(), places, frame)
+        let tails = run.look(|playing, _| playing.scarf.points());
+        (run.report(), places, frame, tails)
     };
     assert_eq!(play(), play());
 }
@@ -776,4 +777,173 @@ fn pictures() {
     shoot("end-4x3", narrow, (53.0, 2.8), true, &[]);
     shoot("menu", wide, (6.0, 0.0), false, &[Action::Pause]);
     shoot("finished", wide, (52.0, 2.8), true, &[]);
+}
+
+/// The feet, the points of both tails and whether the walker faces left.
+type Hanging = (Vec2, [Vec<Vec2>; 2], bool);
+
+fn hanging(run: &mut Run) -> Hanging {
+    run.look(|playing, stage| {
+        let feet = position(stage, playing.walker);
+        (feet, playing.scarf.points(), playing.facing_left)
+    })
+}
+
+fn tail_length(points: &[Vec2]) -> f32 {
+    points
+        .windows(2)
+        .map(|pair| pair[0].distance(pair[1]))
+        .sum()
+}
+
+/// Meters of the tails.
+const TAILS: [f32; 2] = [0.525, 0.375];
+
+fn assert_whole(points: &[Vec<Vec2>; 2]) {
+    for (points, long) in points.iter().zip(TAILS) {
+        let now = tail_length(points);
+        assert!((now - long).abs() < 1e-3, "{now} and not {long}");
+        for (i, three) in points.windows(3).enumerate() {
+            let turn = (three[1] - three[0]).angle_to(three[2] - three[1]);
+            assert!(turn.abs() < 0.51, "a fold of {turn} at {i}");
+        }
+    }
+}
+
+/// Standing, running, turning, jumping, falling and pushing.
+fn restless() -> Vec<Input> {
+    use Action::{Fast, Jump, Left, Right};
+    let parts: [(usize, &[Action]); 13] = [
+        (40, &[]),
+        (40, &[Right]),
+        (30, &[]),
+        (25, &[Left, Fast]),
+        (20, &[Right, Fast]),
+        // Turning again and again, before it settles.
+        (4, &[Left]),
+        (5, &[Right]),
+        (6, &[Left]),
+        (45, &[Right, Fast, Jump]),
+        (90, &[Right]),
+        (20, &[Left, Jump]),
+        (30, &[Left]),
+        (60, &[]),
+    ];
+    let mut inputs = Vec::new();
+    for (count, held) in parts {
+        for step in 0..count {
+            let mut input = Input::default();
+            for &action in held {
+                input = input.with_held(action);
+                if action == Jump && step == 0 {
+                    input = input.with_pressed(Jump);
+                }
+            }
+            inputs.push(input);
+        }
+    }
+    inputs
+}
+
+#[test]
+fn the_scarf_never_stretches_folds_or_jumps() {
+    let mut run = Run::new();
+    run.wait(1);
+    let seen = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let inputs = restless();
+    for _ in &inputs {
+        let seen = seen.clone();
+        run.queue(move |playing, stage| {
+            let feet = position(stage, playing.walker);
+            let hanging: Hanging = (feet, playing.scarf.points(), playing.facing_left);
+            seen.borrow_mut().push(hanging);
+        });
+    }
+    simulate(&mut run.0, inputs);
+    let seen = seen.borrow();
+    assert!(seen.iter().any(|(_, _, left)| *left));
+    let mut most = 0.0_f32;
+    for pair in seen.windows(2) {
+        let [(feet, points, _), (then, moved, _)] = pair else {
+            unreachable!();
+        };
+        assert_whole(moved);
+        for (points, moved) in points.iter().zip(moved) {
+            // Of the neck, from the feet.
+            let knot = (points[0] - *feet).distance(moved[0] - *then);
+            assert!(knot < 0.031, "{knot}");
+            for (a, b) in points.iter().zip(moved) {
+                most = most.max((*a - *feet).distance(*b - *then));
+            }
+        }
+    }
+    // Meters in a step, over the walker, who turns and runs the other way.
+    assert!(most < 0.2, "{most}");
+    assert!(most > 0.02, "it does not move");
+}
+
+#[test]
+fn the_scarf_follows_flies_and_settles_behind() {
+    let mut run = Run::new();
+    run.wait(60);
+    let tip = |run: &mut Run| {
+        let (feet, points, _) = hanging(run);
+        points[0][8] - feet
+    };
+    let still = tip(&mut run);
+    assert!(still.x < -0.2 && still.y < 0.75, "{still}");
+    run.hold(&[Action::Right], 60);
+    let running = tip(&mut run);
+    assert!(running.x < -0.42 && running.y > still.y + 0.1, "{running}");
+    run.wait(120);
+    let after = tip(&mut run);
+    assert!(after.distance(still) < 0.15, "{after} and not {still}");
+    run.hold(&[Action::Left], 3);
+    run.wait(150);
+    let left = tip(&mut run);
+    assert!(left.x > 0.2, "to the other side: {left}");
+    // Falling, it goes up.
+    run.stand(2.0, 7.0);
+    run.wait(40);
+    let (feet, points, _) = hanging(&mut run);
+    assert!(feet.y > 0.5, "still in the air");
+    assert!(points[0][8].y > points[0][0].y + 0.2);
+}
+
+#[test]
+fn the_scarf_goes_whole_to_where_the_walker_is_put() {
+    let mut run = Run::new();
+    run.wait(1);
+    let (home, first, _) = hanging(&mut run);
+    run.hold(&[Action::Right, Action::Fast], 90);
+    // Off the level: back to the lantern, or to the start.
+    run.stand(12.0, -6.0);
+    let (feet, points, _) = hanging(&mut run);
+    assert_whole(&points);
+    assert!(points[0].iter().all(|point| point.distance(feet) < 1.5));
+
+    run.hold(&[Action::Right], 60);
+    run.press(Action::Pause);
+    let (_, before, _) = hanging(&mut run);
+    assert_eq!(hanging(&mut run).1, before, "it stops with the game");
+    run.press(Action::Back);
+    // Restarting is not a step of the game: seen before the next one.
+    run.press(Action::Confirm);
+    let (feet, points, left) = hanging(&mut run);
+    assert!(feet.distance(home) < 0.02 && !left, "{feet}");
+    assert_whole(&points);
+    for (a, b) in points.iter().flatten().zip(first.iter().flatten()) {
+        assert!(a.distance(*b) < 0.02, "{a} and not {b}");
+    }
+    // Every piece is at its place, and not on the way to it.
+    let far = run.look(|playing, stage| {
+        let feet = position(stage, playing.walker);
+        let pieces = playing.scarf.entities();
+        assert_eq!(pieces.len(), 2 * (scarf::LONG + scarf::SHORT));
+        let away = pieces
+            .iter()
+            .map(|&piece| position(stage, piece).distance(feet));
+        away.fold(0.0, f32::max)
+    });
+    assert!(far < 1.5, "{far}");
 }

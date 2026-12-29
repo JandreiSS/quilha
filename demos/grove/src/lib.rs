@@ -4,6 +4,8 @@ mod camera;
 mod figure;
 mod level;
 mod menu;
+pub mod poses;
+pub mod scarf;
 mod sense;
 mod sounds;
 mod stray;
@@ -24,6 +26,7 @@ use camera::Follow;
 use figure::{Animator, Event, Seen};
 use level::Level;
 use menu::{Choice, MARKS, Menu};
+use scarf::Scarf;
 
 /// The scene of the game, from the root of the repository.
 pub const SCENE: &str = "demos/grove/scenes/grove.ron";
@@ -63,6 +66,9 @@ struct Playing {
     groups: [Entity; 6],
     follow: Follow,
     animator: Animator,
+    /// The frame that the animator chose.
+    frame: u32,
+    scarf: Scarf,
     facing_left: bool,
     level: Level,
     /// The walker and what moves, where each one was at the start: meters and
@@ -156,6 +162,8 @@ impl Game for Grove {
             groups,
             follow: Follow::new(feet),
             animator: Animator::default(),
+            frame: 0,
+            scarf: Scarf::new(stage, feet)?,
             facing_left: false,
             level: Level::new(stage, feet)?,
             home,
@@ -215,6 +223,8 @@ impl Playing {
         if position(stage, self.walker).y < level::BOTTOM {
             self.respawn(stage);
         }
+        let feet = position(stage, self.walker);
+        self.scarf.step(stage, feet, self.frame, self.facing_left);
         self.follow_walker(stage);
     }
 
@@ -258,6 +268,7 @@ impl Playing {
             velocity,
             pushing,
         });
+        self.frame = shown.frame;
         set_frame(stage, self.picture, shown.frame);
         set_flip(stage, self.picture, self.facing_left);
         if let Some(mut lamp) = stage.world.get_mut::<Transform>(self.glow) {
@@ -321,6 +332,9 @@ impl Playing {
         let safe = self.level.safe();
         sense::put(stage, self.walker, safe, 0.0);
         self.animator = Animator::default();
+        self.frame = 0;
+        set_frame(stage, self.picture, 0);
+        self.scarf.restart(stage, safe, self.facing_left);
         self.follow = Follow::new(safe);
         self.look_at_once(stage);
     }
@@ -335,8 +349,10 @@ impl Playing {
         self.follow = Follow::new(feet);
         self.animator = Animator::default();
         self.facing_left = false;
+        self.frame = 0;
         set_flip(stage, self.picture, false);
         set_frame(stage, self.picture, 0);
+        self.scarf.restart(stage, feet, false);
         self.hits.clear();
         self.played = 0;
         self.finished = false;

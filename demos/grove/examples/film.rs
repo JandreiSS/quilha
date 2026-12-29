@@ -4,7 +4,8 @@
 //! `cargo run --release -p demo-grove --example film -- demos/grove/scripts/walk.ron 200 20 1280x720 out/film`
 //!
 //! saves 20 frames after step 200. A last argument saves one in every so many
-//! steps.
+//! steps. For each one it writes the step and where the walker and the camera
+//! are, in meters, to cut the picture around the walker.
 
 use std::error::Error;
 use std::path::Path;
@@ -43,6 +44,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         if step >= skip && (step - skip).is_multiple_of(every) {
             let image = target.frame(&gpu, &mut renderer, game.view())?;
             image.save(folder.join(format!("{:04}.png", step + 1)))?;
+            let report = game.report();
+            let walker = report.walker2d.map_or([0.0; 2], |walker| walker.position);
+            let camera = report.entities.iter().find(|entity| entity.id == "camera");
+            let camera = camera.map_or([0.0; 3], |camera| camera.position);
+            let ([x, y], [left, up, _]) = (walker, camera);
+            println!("{} {x} {y} {left} {up}", step + 1);
         }
     }
     Ok(())

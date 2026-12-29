@@ -1,218 +1,17 @@
 //! The one who carries the light: a small person with a red cape, seen from the
 //! side and facing right.
 
-use std::f32::consts::TAU;
-
 use quilha_engine::glam::{Vec2, vec2};
+
+use demo_grove::poses::{Foot, HIP, pose};
+use demo_grove::scarf::{LONG, PIECE, SHORT, THICK};
 
 use crate::paint::{
     Canvas, Look, closed, curve, hex, mix, noise, oval, polygon, smooth, stroke, turned,
 };
 use crate::things::lamp;
 
-/// The frames, from the top left, line by line: 0 to 5 breathe, 6 to 13 walk, 14 and 15 rise, 16 and 17 fall, 18 to 23 push.
-pub const COLUMNS: usize = 6;
-pub const ROWS: usize = 4;
-
-const HIP: Vec2 = vec2(0.0, 0.5);
 const BONE: f32 = 0.24;
-
-#[derive(Clone, Copy)]
-struct Foot {
-    /// Of the ankle.
-    at: Vec2,
-    /// Degrees; the toes go up with a larger one.
-    pitch: f32,
-}
-
-struct Pose {
-    /// How far the body is from where it stands.
-    shift: Vec2,
-    /// Degrees that the body leans forward.
-    lean: f32,
-    near: Foot,
-    far: Foot,
-    near_hand: Vec2,
-    far_hand: Vec2,
-    /// Degrees that the lamp swings.
-    lamp: f32,
-    /// How far back and up the end of the cape goes.
-    cape: Vec2,
-    /// Where the scarf flies to, and the moment of its wave, from 0 to 1.
-    scarf: Vec2,
-    wave: f32,
-}
-
-const ANKLE: f32 = 0.075;
-
-fn stand(x: f32) -> Foot {
-    Foot {
-        at: vec2(x, ANKLE),
-        pitch: 0.0,
-    }
-}
-
-/// A leg at some moment of the step: half of it on the ground, going back.
-fn step(moment: f32, reach: f32, lift: f32) -> Foot {
-    let t = moment.rem_euclid(1.0);
-    if t < 0.5 {
-        let k = t * 2.0;
-        let x = reach * (1.0 - 2.0 * k);
-        // It lands on the heel and leaves from the toes.
-        let heel = smooth(0.62, 1.0, k);
-        let pitch = 20.0 * smooth(0.22, 0.0, k) - 42.0 * heel;
-        Foot {
-            at: vec2(x, ANKLE + 0.075 * heel + 0.012 * smooth(0.22, 0.0, k)),
-            pitch,
-        }
-    } else {
-        let k = (t - 0.5) * 2.0;
-        let x = -reach + 2.0 * reach * (k * k * (3.0 - 2.0 * k));
-        let up = (k * std::f32::consts::PI).sin();
-        Foot {
-            at: vec2(x, ANKLE + 0.075 * (1.0 - k).powi(2) + up * lift),
-            pitch: -46.0 + 66.0 * smooth(0.1, 0.95, k),
-        }
-    }
-}
-
-fn pose(frame: usize) -> Pose {
-    match frame {
-        0..=5 => {
-            let t = frame as f32 / 6.0;
-            let breath = (t * TAU).sin();
-            Pose {
-                shift: vec2(0.0, 0.007 * breath - 0.004),
-                lean: 1.0 - 0.8 * breath,
-                near: stand(-0.07),
-                far: stand(0.1),
-                near_hand: vec2(-0.02, 0.49 + 0.008 * breath),
-                far_hand: vec2(0.31, 0.69 + 0.013 * breath),
-                lamp: 3.0 * (t * TAU + 0.8).sin(),
-                cape: vec2(0.012 * breath, 0.004 * breath),
-                scarf: vec2(-0.27, -0.27),
-                wave: t,
-            }
-        }
-        6..=13 => {
-            let t = (frame - 6) as f32 / 8.0;
-            let swing = (t * TAU).cos();
-            let bob = -(t * 2.0 * TAU).cos();
-            Pose {
-                shift: vec2(0.01, 0.022 * bob - 0.022),
-                lean: 8.0 - 1.5 * bob,
-                near: step(t, 0.3, 0.13),
-                far: step(t + 0.5, 0.3, 0.13),
-                near_hand: vec2(
-                    0.02 - 0.25 * swing,
-                    0.53 + 0.06 * swing * swing - 0.035 * swing,
-                ),
-                far_hand: vec2(0.33 + 0.035 * swing, 0.73 + 0.02 * bob),
-                lamp: -9.0 + 10.0 * (t * 2.0 * TAU - 0.7).sin(),
-                cape: vec2(
-                    -0.12 - 0.03 * bob,
-                    0.035 + 0.025 * (t * 2.0 * TAU - 1.2).sin(),
-                ),
-                scarf: vec2(-0.47, -0.05 + 0.03 * bob),
-                wave: t,
-            }
-        }
-        14 => Pose {
-            shift: vec2(0.02, 0.06),
-            lean: 6.0,
-            near: Foot {
-                at: vec2(-0.16, 0.06),
-                pitch: -55.0,
-            },
-            far: Foot {
-                at: vec2(0.17, 0.27),
-                pitch: -12.0,
-            },
-            near_hand: vec2(-0.27, 0.72),
-            far_hand: vec2(0.33, 0.95),
-            lamp: -4.0,
-            cape: vec2(-0.05, -0.05),
-            scarf: vec2(-0.3, -0.33),
-            wave: 0.1,
-        },
-        15 => Pose {
-            shift: vec2(0.01, 0.07),
-            lean: 4.0,
-            near: Foot {
-                at: vec2(-0.09, 0.2),
-                pitch: -42.0,
-            },
-            far: Foot {
-                at: vec2(0.14, 0.31),
-                pitch: -20.0,
-            },
-            near_hand: vec2(-0.3, 0.8),
-            far_hand: vec2(0.32, 0.98),
-            lamp: 4.0,
-            cape: vec2(-0.09, 0.0),
-            scarf: vec2(-0.36, -0.22),
-            wave: 0.35,
-        },
-        16 => Pose {
-            shift: vec2(0.0, 0.05),
-            lean: 0.0,
-            near: Foot {
-                at: vec2(-0.13, 0.19),
-                pitch: -28.0,
-            },
-            far: Foot {
-                at: vec2(0.13, 0.2),
-                pitch: -14.0,
-            },
-            near_hand: vec2(-0.34, 0.92),
-            far_hand: vec2(0.35, 0.96),
-            lamp: 6.0,
-            cape: vec2(-0.16, 0.12),
-            scarf: vec2(-0.37, 0.1),
-            wave: 0.6,
-        },
-        17 => Pose {
-            shift: vec2(0.0, 0.04),
-            lean: -2.0,
-            near: Foot {
-                at: vec2(-0.12, 0.08),
-                pitch: -18.0,
-            },
-            far: Foot {
-                at: vec2(0.14, 0.14),
-                pitch: 4.0,
-            },
-            near_hand: vec2(-0.36, 1.01),
-            far_hand: vec2(0.36, 1.0),
-            lamp: 10.0,
-            cape: vec2(-0.2, 0.24),
-            scarf: vec2(-0.3, 0.33),
-            wave: 0.85,
-        },
-        _ => {
-            let t = (frame - 18) as f32 / 6.0;
-            let bob = -(t * 2.0 * TAU).cos();
-            Pose {
-                shift: vec2(-0.17, 0.012 * bob - 0.045),
-                lean: 21.0,
-                near: Foot {
-                    at: step(t, 0.2, 0.08).at - vec2(0.19, 0.0),
-                    ..step(t, 0.2, 0.08)
-                },
-                far: Foot {
-                    at: step(t + 0.5, 0.2, 0.08).at - vec2(0.19, 0.0),
-                    ..step(t + 0.5, 0.2, 0.08)
-                },
-                near_hand: vec2(0.27, 0.79),
-                far_hand: vec2(-0.4, 0.62 + 0.01 * bob),
-                lamp: 6.0 * (t * TAU).sin(),
-                cape: vec2(-0.05 - 0.02 * bob, 0.02),
-                scarf: vec2(-0.3, -0.22 + 0.03 * bob),
-                wave: t,
-            }
-        }
-    }
-}
 
 /// The knee or the elbow between two ends, `bend` to one side or the other.
 fn joint(from: Vec2, to: Vec2, bone: f32, bend: f32) -> Vec2 {
@@ -227,9 +26,7 @@ pub fn walker(frame: usize, _: usize) -> Canvas {
     // Twice as fine, for the small details of the face.
     let mut canvas = Canvas::new(vec2(-0.9, -0.12), vec2(0.9, 1.68), 320.0);
     let up = |x: f32, y: f32| turned(vec2(x, y), HIP, -pose.lean) + pose.shift;
-    let (neck, hip) = (up(0.0, 0.88), HIP + pose.shift);
-
-    scarf_tails(&mut canvas, neck, &pose);
+    let hip = HIP + pose.shift;
     let shoulder = up(0.03, 0.82);
     let far_look = Look::new(0x241d38, 0x5a2a42, 0x9a4a48, 0.03);
     arm(
@@ -372,39 +169,60 @@ fn arm(canvas: &mut Canvas, shoulder: Vec2, hand: Vec2, look: &Look) {
     canvas.solid(&mask, look, |_, color| color);
 }
 
-/// Points of a tail of the scarf, that waves as it goes away from the neck.
-fn tail(neck: Vec2, pose: &Pose, long: f32, late: f32) -> Vec<Vec2> {
-    let pull = pose.scarf * long;
-    let side = pull.normalize_or_zero().perp();
-    let points: Vec<Vec2> = (0..6)
-        .map(|i| {
-            let t = i as f32 / 5.0;
-            let wave = ((pose.wave - t * 0.75 + late) * TAU).sin() * t * 0.055;
-            // It starts level with the shoulders and then follows the wind.
-            let sag = vec2(-0.05, 0.03) * (1.0 - t) * t * 2.0;
-            neck + vec2(-0.05, 0.015) + pull * t + side * wave + sag
-        })
-        .collect();
-    curve(&points, 4)
+/// The tails of the scarf in thin pieces, from the neck to the tip, that the
+/// game lays one after the other along a line that bends: first those of the
+/// long tail and then those of the short one, which is behind it. The first line
+/// is lit from the left of who goes from the neck to the tip and the second one
+/// from the right, for the game to mix as a piece turns.
+pub fn scarf_tails() -> Canvas {
+    let lit = [Vec2::Y, Vec2::NEG_Y].map(|sun| (tail(LONG, 0.0, sun), tail(SHORT, 0.38, sun)));
+    super::sheet(LONG + SHORT, 2, |index, _| {
+        let (long, short) = &lit[index / (LONG + SHORT)];
+        let piece = index % (LONG + SHORT);
+        let (tail, piece, last) = match piece.checked_sub(LONG) {
+            None => (long, piece, LONG - 1),
+            Some(piece) => (short, piece, SHORT - 1),
+        };
+        let middle = (piece as f32 + 0.5) * PIECE;
+        let half = demo_grove::scarf::PICTURE * 0.5;
+        let mut part = tail.cut(vec2(middle, 0.0) - half, vec2(middle, 0.0) + half);
+        // Each one goes well under its neighbors and ends softly, so that no
+        // edge shows where the line bends.
+        part.fade(|p| {
+            let away = p.x - middle;
+            if piece == last && away > 0.0 {
+                1.0
+            } else {
+                smooth(half.x * 0.95, PIECE * 1.1, away.abs())
+            }
+        });
+        part.halved()
+    })
 }
 
-fn scarf_tails(canvas: &mut Canvas, neck: Vec2, pose: &Pose) {
-    for (long, late, dark) in [(0.8, 0.22, 0.38), (1.08, 0.0, 0.0)] {
-        let line = tail(neck, pose, long, late);
-        let mask = canvas.shape(|p| stroke(p, &line, 0.03, 0.052));
-        canvas.tint_mask(&mask.blurred(4.0), |_| (hex(0x2a1830), 0.5));
-        let wool = Look::new(0x7d4a3e, 0xe0a13c, 0xffe08a, 0.032).rim(0xfff0c0, 0.006);
-        let wool = wool.faded(hex(0x5a3040), dark);
-        let last = line[line.len() - 1];
-        let along = (last - line[line.len() - 3]).normalize_or_zero();
-        canvas.solid(&mask, &wool, |p, color| {
-            let back = (last - p).dot(along);
-            // Two stripes near the end.
-            let stripe = smooth(0.012, 0.007, (back - 0.025).abs())
-                + smooth(0.012, 0.007, (back - 0.065).abs());
-            mix(color, hex(0xb84438), stripe.min(1.0) * 0.85) * (1.0 + noise(p * 70.0, 507) * 0.07)
-        });
-    }
+/// A tail laid straight, with its neck at the origin and its tip to the right.
+fn tail(pieces: usize, dark: f32, sun: Vec2) -> Canvas {
+    let long = pieces as f32 * PIECE;
+    let mut canvas = Canvas::new(vec2(-0.1, -0.1), vec2(long + 0.1, 0.1), 640.0);
+    canvas.sun = sun;
+    // Round at the tip, which is the end of the last piece.
+    let line = [vec2(-0.05, 0.0), vec2(long - THICK, 0.0)];
+    let mask = canvas.shape(|p| stroke(p, &line, 0.032, THICK));
+    // No line of light at the edge: mixed with the shade of the other light it
+    // would be gray.
+    let wool = Look::new(0x8a4e3c, 0xe8aa42, 0xffe594, 0.04);
+    let wool = wool.faded(hex(0x5a3040), dark);
+    canvas.solid(&mask, &wool, |p, color| {
+        let back = long - THICK - p.x;
+        // Two stripes near the end.
+        let stripe =
+            smooth(0.012, 0.007, (back - 0.025).abs()) + smooth(0.012, 0.007, (back - 0.065).abs());
+        let ribs = (p.x * 210.0).sin() * 0.05 + noise(p * 70.0, 507) * 0.06;
+        mix(color, hex(0xb84438), stripe.min(1.0) * 0.85) * (1.0 + ribs)
+    });
+    // In the shadow of the hood and the cape.
+    canvas.tint(|p| (hex(0x2a1830), 0.6 * smooth(0.15, 0.02, p.x)));
+    canvas
 }
 
 /// The scarf around the neck, over the cape.

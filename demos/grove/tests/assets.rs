@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use demo_grove::poses;
 use quilha_engine::scene::{ComponentData, ComponentKind, Document, check_sprites};
 
 fn document() -> Document {
@@ -29,6 +30,7 @@ fn the_scene_has_what_the_game_uses() {
         ("camera", ComponentKind::Camera2d),
         ("walker", ComponentKind::Walker2d),
         ("walker-picture", ComponentKind::Sprite),
+        ("walker-scarf", ComponentKind::Sprite),
         ("walker-glow", ComponentKind::Sprite),
         ("plate", ComponentKind::BoxCollider2d),
         ("gate", ComponentKind::Body2d),
@@ -74,5 +76,6 @@ fn the_walker_has_its_frames() {
     let Some(ComponentData::Sprite(sprite)) = picture else {
         panic!("the walker is not drawn");
     };
-    assert_eq!((sprite.columns, sprite.rows), (6.0, 4.0));
+    let sheet = (sprite.columns as usize, sprite.rows as usize);
+    assert_eq!(sheet, (poses::COLUMNS, poses::ROWS));
 }

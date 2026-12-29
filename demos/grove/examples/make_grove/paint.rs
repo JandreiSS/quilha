@@ -8,7 +8,7 @@ use quilha_engine::glam::{Vec2, Vec3, Vec4, vec2, vec3};
 /// Linear RGB.
 pub type Rgb = Vec3;
 
-/// Where the light of the sun comes from, in every picture.
+/// Where the light of the sun comes from.
 pub const SUN: Vec2 = vec2(0.77, 0.64);
 
 /// A color as it is written in drawing programs.
@@ -309,6 +309,8 @@ pub struct Canvas {
     pub top: f32,
     /// Pixels per meter.
     pub density: f32,
+    /// Where the light comes from: [`SUN`], but for what the game turns.
+    pub sun: Vec2,
     pub pixels: Vec<Vec4>,
 }
 
@@ -323,6 +325,7 @@ impl Canvas {
             left: from.x,
             top: to.y,
             density,
+            sun: SUN,
             pixels: vec![Vec4::ZERO; width * height],
         }
     }
@@ -464,10 +467,11 @@ impl Canvas {
         let soft = (look.bulge * self.density).max(1.0);
         let (round, edge) = (mask.blurred(soft), (look.rim_width * self.density).max(0.7));
         let thin = (look.rim_width > 0.0).then(|| mask.blurred(edge));
+        let sun = self.sun;
         let slope = |mask: &Mask, x: isize, y: isize, size: f32| {
             let across = mask.at(x - 1, y) - mask.at(x + 1, y);
             let up = mask.at(x, y + 1) - mask.at(x, y - 1);
-            vec2(across, up).dot(SUN) * 1.25 * size
+            vec2(across, up).dot(sun) * 1.25 * size
         };
         let (left, top, density) = (self.left, self.top, self.density);
         rows(&mut self.pixels, self.width, |y, pixels| {
