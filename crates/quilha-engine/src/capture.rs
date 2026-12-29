@@ -208,6 +208,40 @@ mod tests {
         }
     }
 
+    /// Loses the GPU, as when its driver is restarted, before the picture.
+    struct Loses;
+
+    impl App for Loses {
+        fn title(&self) -> &str {
+            "loses"
+        }
+
+        fn load(&mut self, gpu: &Gpu, _: &mut Renderer) -> Result<(), EngineError> {
+            gpu.device().destroy();
+            Ok(())
+        }
+
+        fn update(&mut self, _: &Input, _: f32) {}
+
+        fn view(&self) -> View<'_> {
+            View::Triangle
+        }
+    }
+
+    #[test]
+    fn no_picture_comes_from_a_lost_gpu() {
+        match capture(&mut Loses, CaptureOptions::default()) {
+            Err(EngineError::Render(RenderError::DeviceLost(_))) => {}
+            Err(EngineError::Render(RenderError::NoAdapter { .. }))
+                if std::env::var("QUILHA_REQUIRE_GPU").is_err() =>
+            {
+                eprintln!("SKIPPED: no GPU available");
+            }
+            Err(error) => panic!("{error}"),
+            Ok(_) => panic!("a picture that nothing drew"),
+        }
+    }
+
     #[test]
     fn simulating_runs_one_fixed_step_per_input() {
         let mut app = Steps::default();

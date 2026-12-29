@@ -183,6 +183,41 @@ fn failed_frames_are_errors_and_leave_the_renderer_usable() {
     assert_same(again.as_raw(), &expected);
 }
 
+/// The driver takes the GPU away when it stops responding. Destroying the device
+/// leaves wgpu as it is then: it takes any work and does none of it.
+fn assert_lost<T>(found: Result<T, RenderError>, when: &str) {
+    match found {
+        Err(RenderError::DeviceLost(cause)) => assert!(!cause.is_empty(), "{when}"),
+        Err(error) => panic!("{when}: {error}"),
+        Ok(_) => panic!("{when}: nothing was drawn, and there was no error"),
+    }
+}
+
+#[test]
+fn a_lost_gpu_is_an_error_and_never_a_black_picture() {
+    let scene = scene(0.0);
+    let view = View::Scene(&scene);
+    for when in ["capture", "frame", "profile", "read"] {
+        let Some(gpu) = open_gpu() else { return };
+        let target = OffscreenTarget::new(&gpu, SIZE.0, SIZE.1).unwrap();
+        let mut renderer = new_renderer(&gpu);
+        let drawn = target.capture(&gpu, &mut renderer, view).unwrap();
+        assert!(drawn.pixels().any(|pixel| pixel.0[0] > 0));
+
+        gpu.device().destroy();
+        match when {
+            "capture" => assert_lost(target.capture(&gpu, &mut renderer, view), when),
+            "frame" => assert_lost(target.frame(&gpu, &mut renderer, view), when),
+            "profile" => assert_lost(target.profile(&gpu, &mut renderer, view), when),
+            // The picture was ready, but nothing brings it here.
+            _ => assert_lost(target.read_image(&gpu), when),
+        }
+        // It stays so.
+        assert_lost(target.read_image(&gpu), when);
+        assert_lost(target.capture(&gpu, &mut renderer, view), when);
+    }
+}
+
 #[test]
 fn sampled_targets_refuse_impossible_sizes() {
     let Some(gpu) = open_gpu() else { return };
