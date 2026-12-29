@@ -173,6 +173,7 @@ fn menus(language: Language) {
         ("menubar/edit", "menu-edit"),
         ("menubar/create", "menu-create"),
         ("menubar/view/colliders", "menu-view"),
+        ("menubar/view/resolution", "menu-resolution"),
         ("tools/snap/meters", "menu-snap"),
         ("inspector/SpotLight/menu", "menu-component"),
     ] {
