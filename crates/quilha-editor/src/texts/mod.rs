@@ -165,6 +165,14 @@ pub fn no_ray_light(language: Language, reason: &str) -> String {
     )
 }
 
+pub fn no_dlss(language: Language, reason: &str) -> String {
+    say!(
+        language,
+        "This computer has no DLSS ({reason}), so Quilha enlarges the picture",
+        "Este computador não tem DLSS ({reason}), então a Quilha amplia a imagem",
+    )
+}
+
 /// Labels of buttons and panels.
 pub mod label {
     use super::{Text, text};
@@ -283,6 +291,7 @@ pub mod label {
     pub const INTERFACE_SIZE: Text = text("Size of the interface", "Tamanho da interface");
     pub const RAY_LIGHT: Text = text("Ray-traced light", "Luz por raios");
     pub const RESOLUTION: Text = text("Resolution", "Resolução");
+    pub const DLSS: Text = text("NVIDIA DLSS", "NVIDIA DLSS");
     pub const LIGHT_AND_NOTICES: Text = text("Light and messages", "Luz e avisos");
     pub const OBJECT: Text = text("Object", "Objeto");
     pub const WORLD: Text = text("World", "Mundo");
@@ -340,6 +349,11 @@ pub mod note {
          frames before: faster, and less sharp in what moves",
         "Parte de cada lado da imagem que é desenhada a cada quadro. O resto vem dos quadros \
          anteriores: mais rápido, e menos nítido no que se move",
+    );
+    pub const DLSS_HELP: Text = text(
+        "NVIDIA DLSS finds the pixels that are not drawn and smooths the edges, instead of Quilha",
+        "O NVIDIA DLSS acha os pixels que não são desenhados e suaviza as bordas, no lugar da \
+         Quilha",
     );
     pub const SCALE_HELP: Text = text(
         "Ctrl+= makes it larger, Ctrl+- smaller and Ctrl+0 goes back to 100%. Sizes for which \
@@ -614,6 +628,13 @@ pub mod cli {
         "use native, quality, balanced or performance",
         "use native, quality, balanced ou performance",
     );
+    pub const UPSCALER: Text = text(
+        "Who finds the pixels that are not drawn: own (Quilha) or dlss (NVIDIA). Only for this \
+         time. Without it, the one chosen in the editor",
+        "Quem acha os pixels que não são desenhados: own (a Quilha) ou dlss (NVIDIA). Só desta \
+         vez. Sem ela, vale o escolhido no editor",
+    );
+    pub const BAD_UPSCALER: Text = text("use own or dlss", "use own ou dlss");
     pub const BAD_LIGHTING: Text = text("use baked or traced", "use baked ou traced");
     pub const BAD_PNG: Text = text(
         "use a name that ends in .png, such as out/editor.png",

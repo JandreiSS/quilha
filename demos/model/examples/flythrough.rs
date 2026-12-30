@@ -25,7 +25,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let [scene, frames, size, folder, rest @ ..] = arguments.as_slice() else {
         return Err(
-            "usage: flythrough SCENE.ron FRAMES WIDTHxHEIGHT FOLDER [LIGHTING [RESOLUTION]]".into(),
+            "usage: flythrough SCENE.ron FRAMES WIDTHxHEIGHT FOLDER [LIGHTING [RESOLUTION [UPSCALER]]]".into(),
         );
     };
     let frames: u32 = frames.parse()?;
@@ -44,6 +44,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     if let Some(resolution) = rest.get(1) {
         renderer.set_resolution(resolution.parse()?);
+    }
+    if let Some(upscaler) = rest.get(2) {
+        renderer.set_upscaler(upscaler.parse()?);
     }
     app.load(&gpu, &mut renderer)?;
 

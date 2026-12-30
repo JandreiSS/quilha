@@ -1,15 +1,23 @@
 //! The pause menu, for the keyboard and the mouse.
 
 use quilha_engine::glam::{Vec2, Vec4};
-use quilha_engine::render::{Lighting, OverlayItem, Place, Resolution, text_width};
+use quilha_engine::render::{Lighting, OverlayItem, Place, Resolution, Upscaler, text_width};
 use quilha_engine::{Action, Input};
 
-const ITEMS: [&str; 5] = ["Continuar", "Volume", "Luz", "Resolução", "Sair"];
+const ITEMS: [&str; 6] = [
+    "Continuar",
+    "Volume",
+    "Luz",
+    "Resolução",
+    "Ampliação",
+    "Sair",
+];
 const CONTINUE: usize = 0;
 const VOLUME: usize = 1;
 const LIGHT: usize = 2;
 const RESOLUTION: usize = 3;
-const QUIT: usize = 4;
+const UPSCALER: usize = 4;
+const QUIT: usize = 5;
 /// The volume has as many marks.
 pub const MARKS: u32 = 10;
 
@@ -34,6 +42,7 @@ pub enum Choice {
     Volume(u32),
     Lighting(Lighting),
     Resolution(Resolution),
+    Upscaler(Upscaler),
 }
 
 pub struct Menu {
@@ -42,6 +51,8 @@ pub struct Menu {
     lighting: Lighting,
     can_trace: bool,
     resolution: Resolution,
+    upscaler: Upscaler,
+    has_dlss: bool,
     cursor: Option<Vec2>,
 }
 
@@ -53,6 +64,8 @@ impl Menu {
             lighting: Lighting::default(),
             can_trace: true,
             resolution: Resolution::default(),
+            upscaler: Upscaler::default(),
+            has_dlss: true,
             cursor: None,
         }
     }
@@ -72,6 +85,12 @@ impl Menu {
     /// How many pixels are drawn now, which may have been chosen outside too.
     pub fn show_resolution(&mut self, resolution: Resolution) {
         self.resolution = resolution;
+    }
+
+    /// Who finds the other pixels now, by the same rules.
+    pub fn show_upscaler(&mut self, upscaler: Upscaler, has_dlss: bool) {
+        self.upscaler = upscaler;
+        self.has_dlss = has_dlss;
     }
 
     pub fn open(&mut self) {
@@ -113,6 +132,11 @@ impl Menu {
         if self.selected == LIGHT && (input.pressed(Action::Left) || input.pressed(Action::Right)) {
             return Some(self.switch_lighting());
         }
+        if self.selected == UPSCALER
+            && (input.pressed(Action::Left) || input.pressed(Action::Right))
+        {
+            return Some(self.switch_upscaler());
+        }
         if self.selected == RESOLUTION {
             if input.pressed(Action::Left) {
                 return Some(self.turn_resolution(Resolution::ALL.len() - 1));
@@ -137,6 +161,10 @@ impl Menu {
                 self.selected = RESOLUTION;
                 Some(self.turn_resolution(1))
             }
+            UPSCALER => {
+                self.selected = UPSCALER;
+                Some(self.switch_upscaler())
+            }
             QUIT => Some(Choice::Quit),
             _ => None,
         }
@@ -150,6 +178,23 @@ impl Menu {
             Lighting::Traced => Lighting::Baked,
         };
         Choice::Lighting(self.lighting)
+    }
+
+    /// By the rules of the light.
+    fn switch_upscaler(&mut self) -> Choice {
+        self.upscaler = match self.upscaler {
+            Upscaler::Own => Upscaler::Dlss,
+            Upscaler::Dlss => Upscaler::Own,
+        };
+        Choice::Upscaler(self.upscaler)
+    }
+
+    fn upscaler_name(&self) -> &'static str {
+        match (self.upscaler, self.has_dlss) {
+            (Upscaler::Own, _) => "Quilha",
+            (Upscaler::Dlss, true) => "NVIDIA DLSS",
+            (Upscaler::Dlss, false) => "DLSS (sem suporte)",
+        }
     }
 
     /// Goes so many ahead in the list, which starts again after its end.
@@ -221,6 +266,7 @@ impl Menu {
             let value = match index {
                 LIGHT => Some(self.lighting_name()),
                 RESOLUTION => Some(self.resolution_name()),
+                UPSCALER => Some(self.upscaler_name()),
                 _ => None,
             };
             // The word goes to the left of what it is set to, both centered.
@@ -307,6 +353,12 @@ mod tests {
         );
         assert_eq!(press(&mut menu, Action::Confirm), drawn(Resolution::Native));
         press(&mut menu, Action::Back);
+        let dlss = Some(Choice::Upscaler(Upscaler::Dlss));
+        let own = Some(Choice::Upscaler(Upscaler::Own));
+        assert_eq!(press(&mut menu, Action::Right), dlss);
+        assert_eq!(press(&mut menu, Action::Left), own);
+        assert_eq!(press(&mut menu, Action::Confirm), dlss);
+        press(&mut menu, Action::Back);
         assert_eq!(press(&mut menu, Action::Confirm), Some(Choice::Quit));
         press(&mut menu, Action::Back);
         assert_eq!(press(&mut menu, Action::Confirm), Some(Choice::Resume));
@@ -344,6 +396,11 @@ mod tests {
             let fewer = Some(Choice::Resolution(Resolution::Quality));
             assert_eq!(menu.step(&click(place_of(name))), fewer, "{name}");
         }
+        for name in ["Ampliação", "Quilha"] {
+            menu.show_upscaler(Upscaler::Own, true);
+            let dlss = Some(Choice::Upscaler(Upscaler::Dlss));
+            assert_eq!(menu.step(&click(place_of(name))), dlss, "{name}");
+        }
         assert_eq!(
             menu.step(&click(place_of("Volume"))),
             Some(Choice::Volume(0))
@@ -380,7 +437,7 @@ mod tests {
         assert_eq!(menu.selected, QUIT);
         menu.step(&over_quit.clone().with_pressed(Action::Forward));
         menu.step(&over_quit);
-        assert_eq!(menu.selected, RESOLUTION);
+        assert_eq!(menu.selected, UPSCALER);
     }
 
     #[test]
@@ -410,6 +467,10 @@ mod tests {
         assert_eq!(shown(&menu, "Luz"), "Raios");
         menu.show_lighting(Lighting::Traced, false);
         assert_eq!(shown(&menu, "Luz"), "Raios (sem suporte)");
+        menu.show_upscaler(Upscaler::Dlss, true);
+        assert_eq!(shown(&menu, "Ampliação"), "NVIDIA DLSS");
+        menu.show_upscaler(Upscaler::Dlss, false);
+        assert_eq!(shown(&menu, "Ampliação"), "DLSS (sem suporte)");
         let names = Resolution::ALL.map(|resolution| {
             menu.show_resolution(resolution);
             shown(&menu, "Resolução")

@@ -3,7 +3,9 @@
 use std::time::{Duration, Instant};
 
 use quilha_core::FIXED_DT;
-use quilha_render::{FrameTimings, Gpu, Lighting, OffscreenTarget, Renderer, Resolution, View};
+use quilha_render::{
+    FrameTimings, Gpu, Lighting, OffscreenTarget, Renderer, Resolution, Upscaler, View,
+};
 use serde::{Serialize, Serializer};
 
 use crate::app::follow_choices;
@@ -23,6 +25,8 @@ pub struct ProfileOptions {
     pub lighting: Lighting,
     /// How many pixels are drawn at first. The app may change it.
     pub resolution: Resolution,
+    /// Who finds the others at first. The app may change it.
+    pub upscaler: Upscaler,
 }
 
 impl Default for ProfileOptions {
@@ -33,6 +37,7 @@ impl Default for ProfileOptions {
             warmup: 30,
             lighting: Lighting::Baked,
             resolution: Resolution::Native,
+            upscaler: Upscaler::Own,
         }
     }
 }
@@ -58,6 +63,10 @@ pub struct Profile {
     /// Width and height, in pixels, of what a 3D scene draws before its picture
     /// gets to `size`.
     pub drawn_size: [u32; 2],
+    /// Who joined the pictures of the last frame: a GPU without DLSS draws `dlss` as
+    /// `own`.
+    #[serde(serialize_with = "upscaler_by_name")]
+    pub upscaler: Upscaler,
     /// The whole frame. Its CPU time goes up to submitting the work, without
     /// waiting for the GPU; its GPU time, from the start of the first pass to
     /// the end of the last.
@@ -70,6 +79,10 @@ pub struct Profile {
 
 fn by_name<S: Serializer>(lighting: &Lighting, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(lighting.name())
+}
+
+fn upscaler_by_name<S: Serializer>(upscaler: &Upscaler, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(upscaler.name())
 }
 
 fn resolution_by_name<S: Serializer>(
@@ -137,6 +150,7 @@ pub fn profile_with(
     let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
     renderer.set_lighting(options.lighting);
     renderer.set_resolution(options.resolution);
+    renderer.set_upscaler(options.upscaler);
     app.load(&gpu, &mut renderer)?;
 
     let mut inputs = inputs.into_iter();
@@ -163,10 +177,10 @@ pub fn profile_with(
     let asked = renderer.lighting();
     let resolution = renderer.resolution();
     let is_flat = matches!(app.view(), View::Scene(scene) if scene.backdrop.is_some());
-    let resolution = if is_flat {
-        Resolution::Native
+    let (resolution, upscaler) = if is_flat {
+        (Resolution::Native, Upscaler::Own)
     } else {
-        resolution
+        (resolution, renderer.upscaler_in_use())
     };
     let (drawn_width, drawn_height) = resolution.drawn(options.size);
     Ok(Profile {
@@ -182,6 +196,7 @@ pub fn profile_with(
         lighting: renderer.lighting_in_use(&gpu),
         resolution,
         drawn_size: [drawn_width, drawn_height],
+        upscaler,
         total,
         update: spread(updates),
         passes,
@@ -300,6 +315,7 @@ mod tests {
             warmup: 0,
             lighting: Lighting::Traced,
             resolution: Resolution::Quality,
+            upscaler: Upscaler::Own,
         };
         let profile = match profile(&mut Triangle::default(), options) {
             Ok(profile) => profile,

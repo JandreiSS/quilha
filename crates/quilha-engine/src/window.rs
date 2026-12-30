@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use glam::Vec2;
 use quilha_core::FrameClock;
-use quilha_render::{Gpu, Lighting, Renderer, Resolution, WindowSurface, point_size};
+use quilha_render::{Gpu, Lighting, Renderer, Resolution, Upscaler, WindowSurface, point_size};
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
@@ -29,6 +29,8 @@ pub struct RunOptions {
     pub lighting: Lighting,
     /// How many pixels are drawn at first. The app may change it.
     pub resolution: Resolution,
+    /// Who finds the others at first. The app may change it.
+    pub upscaler: Upscaler,
     /// The title of the window, kept as it is. `None` shows the title of the app
     /// with the frame rate.
     pub title: Option<&'static str>,
@@ -41,6 +43,7 @@ impl Default for RunOptions {
             frames: None,
             lighting: Lighting::Baked,
             resolution: Resolution::Native,
+            upscaler: Upscaler::Own,
             title: None,
         }
     }
@@ -116,6 +119,7 @@ impl State {
         let mut renderer = Renderer::new(&gpu, surface.format());
         renderer.set_lighting(options.lighting);
         renderer.set_resolution(options.resolution);
+        renderer.set_upscaler(options.upscaler);
         Ok(Self {
             surface,
             renderer,

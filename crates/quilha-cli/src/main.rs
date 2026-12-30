@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use demo_basic::{BasicDemo, TriangleDemo};
 use demo_model::{AssetError, ModelDemo};
-use quilha_engine::render::{Lighting, Resolution};
+use quilha_engine::render::{Lighting, Resolution, Upscaler};
 use quilha_engine::scene::{BatchError, Document, LightFileError, SceneApp, SceneErrors};
 use quilha_engine::{
     App, CaptureLight, CaptureOptions, EngineError, Game, GameApp, Input, InputScript,
@@ -31,6 +31,11 @@ enum Command {
     Run {
         #[command(flatten)]
         view: ViewArgs,
+        /// Who finds the pixels that are not drawn: own, or dlss, which is of NVIDIA
+        /// (a program built without it, or a GPU that does not have it, stays own
+        /// and says why)
+        #[arg(long, value_name = "NAME", default_value_t)]
+        upscaler: Upscaler,
         /// Close after this many frames
         #[arg(long)]
         frames: Option<u64>,
@@ -106,6 +111,11 @@ enum Command {
     Profile {
         #[command(flatten)]
         view: ViewArgs,
+        /// Who finds the pixels that are not drawn: own, or dlss, which is of NVIDIA
+        /// (a program built without it, or a GPU that does not have it, stays own
+        /// and says why)
+        #[arg(long, value_name = "NAME", default_value_t)]
+        upscaler: Upscaler,
         /// Frames to measure [default: 120, or up to the end of --input]
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         frames: Option<u32>,
@@ -476,6 +486,7 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
         None => quilha_engine::run(&mut BasicDemo::default(), RunOptions::default())?,
         Some(Command::Run {
             view,
+            upscaler,
             frames,
             game,
             record,
@@ -485,6 +496,7 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
                 frames,
                 lighting: view.lighting,
                 resolution: view.resolution,
+                upscaler,
                 ..RunOptions::default()
             };
             match record {
@@ -544,6 +556,7 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
         }
         Some(Command::Profile {
             view,
+            upscaler,
             frames,
             input,
             json,
@@ -555,6 +568,7 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
                 size: view.size,
                 lighting: view.lighting,
                 resolution: view.resolution,
+                upscaler,
                 frames: frames.unwrap_or(if script.is_some() {
                     (inputs.len() as u32).saturating_sub(defaults.warmup).max(1)
                 } else {

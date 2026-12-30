@@ -5,7 +5,7 @@ use egui::{
     Align, Align2, Button, Color32, CornerRadius, Layout, Margin, Popup, Rect, Response, RichText,
     Sense, Ui, pos2, vec2,
 };
-use quilha_engine::render::{Lighting, Resolution};
+use quilha_engine::render::{Lighting, Resolution, Upscaler};
 use quilha_engine::scene::{ComponentKind, LightStatus};
 use quilha_engine::{Asset, AssetKind};
 
@@ -516,7 +516,30 @@ fn resolutions(ui: &mut Ui, pass: &mut Pass<'_>) {
                 pass.editor.options.resolution = resolution;
             }
         }
+        dlss(ui, pass);
     });
+}
+
+/// Off and out of reach where there is none, as the light of the rays.
+fn dlss(ui: &mut Ui, pass: &mut Pass<'_>) {
+    let language = pass.language;
+    let missing = pass.editor.no_dlss();
+    let help = match missing {
+        Some(reason) => texts::no_dlss(language, reason),
+        None => note::DLSS_HELP.get(language).to_owned(),
+    };
+    let enabled = missing.is_none();
+    let is_on = enabled && pass.editor.options.upscaler == Upscaler::Dlss;
+    ui.separator();
+    let item = Item {
+        enabled,
+        ..Item::choice(label::DLSS.get(language), is_on)
+    };
+    let response = item.show(ui, pass, "menubar/view/resolution/dlss");
+    let response = response.on_hover_text(&help).on_disabled_hover_text(&help);
+    if response.clicked() {
+        pass.editor.options.upscaler = if is_on { Upscaler::Own } else { Upscaler::Dlss };
+    }
 }
 
 fn choice(ui: &mut Ui, pass: &mut Pass<'_>, mark: &str, label: Text, on: bool) -> bool {

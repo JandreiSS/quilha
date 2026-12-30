@@ -1,6 +1,6 @@
 //! The text of `quilha profile`.
 
-use quilha_engine::render::Resolution;
+use quilha_engine::render::{Resolution, Upscaler};
 use quilha_engine::{Profile, Times};
 
 use crate::{CliError, print};
@@ -88,14 +88,16 @@ fn lighting(profile: &Profile) -> String {
 
 /// Of a picture that is drawn smaller than it is shown.
 fn drawn(profile: &Profile) -> String {
-    if profile.resolution == Resolution::Native {
-        return String::new();
+    let mut text = String::new();
+    if profile.resolution != Resolution::Native {
+        let [width, height] = profile.drawn_size;
+        let resolution = profile.resolution;
+        text = format!(", {resolution} resolution: 3D in {width}x{height}");
     }
-    let [width, height] = profile.drawn_size;
-    format!(
-        ", {} resolution: 3D in {width}x{height}",
-        profile.resolution
-    )
+    if profile.upscaler == Upscaler::Dlss {
+        text.push_str(", DLSS");
+    }
+    text
 }
 
 #[cfg(test)]
@@ -131,6 +133,7 @@ mod tests {
             lighting: Lighting::Baked,
             resolution: Resolution::Native,
             drawn_size: [2560, 1440],
+            upscaler: Upscaler::Own,
             total: times(10.0),
             update: Spread {
                 median: 0.25,
@@ -162,11 +165,12 @@ mod tests {
         let small = Profile {
             resolution: Resolution::Performance,
             drawn_size: [1280, 720],
+            upscaler: Upscaler::Dlss,
             ..measured(true)
         };
         let text = table(&small);
         assert!(
-            text.contains(", performance resolution: 3D in 1280x720\n"),
+            text.contains(", performance resolution: 3D in 1280x720, DLSS\n"),
             "{text}"
         );
     }
@@ -184,6 +188,7 @@ mod tests {
             "lighting": "baked",
             "resolution": "native",
             "drawn_size": [2560, 1440],
+            "upscaler": "own",
             "total": {
                 "cpu": { "median": 10.0, "p95": 20.0, "max": 50.0 },
                 "gpu": { "median": 30.0, "p95": 40.0, "max": 60.0 },

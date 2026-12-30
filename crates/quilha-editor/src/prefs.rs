@@ -7,7 +7,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use quilha_engine::render::{Lighting, Resolution};
+use quilha_engine::render::{Lighting, Resolution, Upscaler};
 use serde::{Deserialize, Serialize};
 
 use crate::gizmo::{Axes, Snap};
@@ -40,6 +40,9 @@ pub struct Preferences {
     pub lighting: Lighting,
     #[serde(with = "by_name")]
     pub resolution: Resolution,
+    /// As chosen, also on a computer without DLSS.
+    #[serde(with = "by_name")]
+    pub upscaler: Upscaler,
     pub panels: PanelSizes,
     /// Whole paths of scenes, from the last to the first.
     pub recent: Vec<String>,
@@ -97,6 +100,7 @@ impl Default for Preferences {
             grid: false,
             lighting: Lighting::default(),
             resolution: Resolution::default(),
+            upscaler: Upscaler::default(),
             panels: PanelSizes::default(),
             recent: Vec::new(),
         };
@@ -115,6 +119,7 @@ impl Preferences {
         self.grid = options.grid;
         self.lighting = options.lighting;
         self.resolution = options.resolution;
+        self.upscaler = options.upscaler;
     }
 
     /// Anyone may have written the file.
@@ -151,6 +156,8 @@ pub struct Store {
     lighting: Lighting,
     /// The same for how many pixels it draws.
     resolution: Resolution,
+    /// The same for who enlarges it.
+    upscaler: Upscaler,
     /// The last scene that was looked at.
     scene: Option<PathBuf>,
 }
@@ -178,6 +185,7 @@ impl Store {
             language: preferences.language.unwrap_or_else(Language::system),
             lighting: preferences.lighting,
             resolution: preferences.resolution,
+            upscaler: preferences.upscaler,
             preferences,
             scene: None,
         }
@@ -207,9 +215,11 @@ impl Store {
             grid: chosen.grid,
             lighting: chosen.lighting,
             resolution: chosen.resolution,
+            upscaler: chosen.upscaler,
         };
         self.lighting = chosen.lighting;
         self.resolution = chosen.resolution;
+        self.upscaler = chosen.upscaler;
     }
 
     /// Lights a started editor as the command asks, without choosing it.
@@ -222,6 +232,12 @@ impl Store {
     pub fn draw_only_now(&mut self, editor: &mut Editor, resolution: Resolution) {
         self.resolution = resolution;
         editor.options.resolution = resolution;
+    }
+
+    /// The same for who enlarges it.
+    pub fn enlarge_only_now(&mut self, editor: &mut Editor, upscaler: Upscaler) {
+        self.upscaler = upscaler;
+        editor.options.upscaler = upscaler;
     }
 
     /// Writes what is different from the last time.
@@ -238,6 +254,11 @@ impl Store {
             now.resolution = self.preferences.resolution;
         } else {
             self.resolution = editor.options.resolution;
+        }
+        if editor.options.upscaler == self.upscaler {
+            now.upscaler = self.preferences.upscaler;
+        } else {
+            self.upscaler = editor.options.upscaler;
         }
         if editor.language != self.language {
             self.language = editor.language;
@@ -395,6 +416,7 @@ mod tests {
         editor.options.snap.degrees = 22.5;
         editor.options.lighting = Lighting::Traced;
         editor.options.resolution = Resolution::Balanced;
+        editor.options.upscaler = Upscaler::Dlss;
         editor.perform(Edit::New {
             path: "a.ron".to_owned(),
             discard: true,
@@ -454,6 +476,8 @@ mod tests {
         store.start(&mut editor, None);
         store.light_only_now(&mut editor, Lighting::Traced);
         store.draw_only_now(&mut editor, Resolution::Quality);
+        store.enlarge_only_now(&mut editor, Upscaler::Dlss);
+        assert_eq!(editor.options.upscaler, Upscaler::Dlss);
         assert_eq!(editor.options.resolution, Resolution::Quality);
         assert_eq!(editor.options.lighting, Lighting::Traced);
         editor.options.grid = false;
@@ -461,6 +485,7 @@ mod tests {
         assert!(!folder.store().preferences().grid);
         assert_eq!(folder.store().preferences().lighting, Lighting::Baked);
         assert_eq!(folder.store().preferences().resolution, Resolution::Native);
+        assert_eq!(folder.store().preferences().upscaler, Upscaler::Own);
 
         // Chosen in the menu, one way and back.
         for chosen in [Lighting::Baked, Lighting::Traced] {

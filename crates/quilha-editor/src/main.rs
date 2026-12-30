@@ -10,7 +10,8 @@ use quilha_editor::{
     open_window, play,
 };
 use quilha_engine::Project;
-use quilha_engine::render::{Lighting, Resolution};
+use quilha_engine::RunOptions;
+use quilha_engine::render::{Lighting, Resolution, Upscaler};
 
 /// Its texts are in [`command`], in the language of the user.
 #[derive(Args)]
@@ -31,6 +32,8 @@ struct Cli {
     lighting: Option<Lighting>,
     #[arg(long)]
     resolution: Option<Resolution>,
+    #[arg(long, conflicts_with = "shot")]
+    upscaler: Option<Upscaler>,
     /// Opens the window without taking the focus, for who only looks at it
     #[arg(long, hide = true, conflicts_with_all = ["shot", "play"])]
     inactive: bool,
@@ -81,6 +84,11 @@ fn command(language: Language) -> clap::Command {
             arg.help(help::RESOLUTION.get(language))
                 .value_name(help::LIGHTING_VALUE.get(language))
                 .value_parser(move |text: &str| parse_resolution(text, language))
+        })
+        .mut_arg("upscaler", |arg| {
+            arg.help(help::UPSCALER.get(language))
+                .value_name(help::LIGHTING_VALUE.get(language))
+                .value_parser(move |text: &str| parse_upscaler(text, language))
         })
 }
 
@@ -179,9 +187,13 @@ fn run(cli: Cli, language: &mut Language) -> Result<(), CliError> {
 
     if cli.play {
         let path = cli.scene.as_deref().map(Path::new);
-        let lighting = cli.lighting.unwrap_or_default();
-        let resolution = cli.resolution.unwrap_or_default();
-        return Ok(play(path, cli.steps, *language, lighting, resolution)?);
+        let options = RunOptions {
+            lighting: cli.lighting.unwrap_or_default(),
+            resolution: cli.resolution.unwrap_or_default(),
+            upscaler: cli.upscaler.unwrap_or_default(),
+            ..RunOptions::default()
+        };
+        return Ok(play(path, cli.steps, *language, options)?);
     }
     match shot {
         Some(shot) => save_shot(&cli, &shot, *language),
@@ -200,6 +212,9 @@ fn edit(cli: &Cli, language: &mut Language) -> Result<(), CliError> {
     }
     if let Some(resolution) = cli.resolution {
         store.draw_only_now(&mut editor, resolution);
+    }
+    if let Some(upscaler) = cli.upscaler {
+        store.enlarge_only_now(&mut editor, upscaler);
     }
     if let Some(path) = &cli.scene {
         editor.perform(Edit::Open {
@@ -262,6 +277,11 @@ fn parse_lighting(text: &str, language: Language) -> Result<Lighting, String> {
 
 fn parse_resolution(text: &str, language: Language) -> Result<Resolution, String> {
     let bad = |_| help::BAD_RESOLUTION.get(language).to_owned();
+    text.parse().map_err(bad)
+}
+
+fn parse_upscaler(text: &str, language: Language) -> Result<Upscaler, String> {
+    let bad = |_| help::BAD_UPSCALER.get(language).to_owned();
     text.parse().map_err(bad)
 }
 

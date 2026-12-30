@@ -7,7 +7,8 @@
 //! in the values that a screen shows, from 0 to 255. `slow` is the same after
 //! averaging squares of 16 x 16 pixels, which is what makes stains seem to boil.
 //! Saves the last frame and, for each lighting, `NAME-flicker.png`: the standard
-//! deviation, 64 times as bright. A last argument is the resolution.
+//! deviation, 64 times as bright. Two more arguments are the resolution and
+//! the upscaler, `own` or `dlss`.
 
 use std::error::Error;
 use std::path::Path;
@@ -22,8 +23,8 @@ const SQUARE: u32 = 16;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
-    let [scene, size, folder, resolution @ ..] = arguments.as_slice() else {
-        return Err("usage: flicker SCENE.ron WIDTHxHEIGHT FOLDER [RESOLUTION]".into());
+    let [scene, size, folder, rest @ ..] = arguments.as_slice() else {
+        return Err("usage: flicker SCENE.ron WIDTHxHEIGHT FOLDER [RESOLUTION [UPSCALER]]".into());
     };
     let (width, height) = size
         .split_once('x')
@@ -35,8 +36,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let gpu = Gpu::headless()?;
     let target = OffscreenTarget::new(&gpu, width.parse()?, height.parse()?)?;
     let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
-    if let Some(resolution) = resolution.first() {
+    if let Some(resolution) = rest.first() {
         renderer.set_resolution(resolution.parse()?);
+    }
+    if let Some(upscaler) = rest.get(1) {
+        renderer.set_upscaler(upscaler.parse()?);
     }
     app.load(&gpu, &mut renderer)?;
 

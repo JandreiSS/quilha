@@ -89,6 +89,7 @@ impl Jobs {
         let mut program = (self.program)().map_err(|error| cannot_play(&error))?;
         program.args(["--lighting", options.lighting.name()]);
         program.args(["--resolution", options.resolution.name()]);
+        program.args(["--upscaler", options.upscaler.name()]);
         let wake = Arc::clone(&self.wake);
         self.playing = Some(Playing::start(program, document, language, move || {
             wake();

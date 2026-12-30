@@ -4,7 +4,7 @@ use bevy_ecs::entity::Entity;
 use bevy_ecs::world::World;
 use glam::{EulerRot, Mat4, Vec2};
 use quilha_core::FIXED_DT;
-use quilha_render::{Gpu, Lighting, Overlay, OverlayItem, Renderer, Resolution, View};
+use quilha_render::{Gpu, Lighting, Overlay, OverlayItem, Renderer, Resolution, Upscaler, View};
 use serde::Serialize;
 
 use crate::animation::advance;
@@ -66,10 +66,14 @@ pub struct Stage<'a> {
     pub lighting: &'a mut Lighting,
     /// How many pixels are drawn, with the same rules as the lighting.
     pub resolution: &'a mut Resolution,
+    /// Who finds the others, with the same rules.
+    pub upscaler: &'a mut Upscaler,
     /// Whether this GPU can trace rays. Only for telling the player. `false`
     /// only once a GPU is known not to: without one there is nothing to tell,
     /// and the same script gives the same texts.
     pub can_trace: bool,
+    /// Whether this GPU seems to have DLSS, with the same rules.
+    pub has_dlss: bool,
     ids: &'a [(String, Entity)],
     step: u64,
 }
@@ -130,7 +134,9 @@ pub struct GameApp<G> {
     recording: Option<InputScript>,
     lighting: Lighting,
     resolution: Resolution,
+    upscaler: Upscaler,
     can_trace: bool,
+    has_dlss: bool,
     loaded: bool,
 }
 
@@ -159,7 +165,9 @@ impl<G: Game> GameApp<G> {
             recording: None,
             lighting: Lighting::default(),
             resolution: Resolution::default(),
+            upscaler: Upscaler::default(),
             can_trace: true,
+            has_dlss: true,
             loaded: false,
         };
         let (world, files) = app.scene.world_and_files()?;
@@ -174,7 +182,9 @@ impl<G: Game> GameApp<G> {
             quit: &mut app.quit,
             lighting: &mut app.lighting,
             resolution: &mut app.resolution,
+            upscaler: &mut app.upscaler,
             can_trace: app.can_trace,
+            has_dlss: app.has_dlss,
             ids: &app.ids,
             step: 0,
         })?;
@@ -223,7 +233,9 @@ impl<G: Game> GameApp<G> {
                 quit: &mut self.quit,
                 lighting: &mut self.lighting,
                 resolution: &mut self.resolution,
+                upscaler: &mut self.upscaler,
                 can_trace: self.can_trace,
+                has_dlss: self.has_dlss,
                 ids: &self.ids,
                 step: self.steps,
             },
@@ -279,7 +291,9 @@ impl<G: Game> App for GameApp<G> {
         self.scene.load(gpu, renderer)?;
         self.lighting = renderer.lighting();
         self.resolution = renderer.resolution();
+        self.upscaler = renderer.upscaler();
         self.can_trace = gpu.no_ray_tracing().is_none();
+        self.has_dlss = gpu.no_dlss().is_none();
         self.loaded = true;
         self.refresh();
         Ok(())
@@ -318,6 +332,10 @@ impl<G: Game> App for GameApp<G> {
 
     fn resolution(&self) -> Option<Resolution> {
         self.loaded.then_some(self.resolution)
+    }
+
+    fn upscaler(&self) -> Option<Upscaler> {
+        self.loaded.then_some(self.upscaler)
     }
 
     fn window_mode(&self) -> WindowMode {
@@ -822,6 +840,7 @@ pub(crate) mod tests {
                     Lighting::Traced => Lighting::Baked,
                 };
                 *stage.resolution = Resolution::Performance;
+                *stage.upscaler = Upscaler::Dlss;
             }
             self.0 = Some((*stage.lighting, stage.can_trace));
         }
@@ -840,6 +859,7 @@ pub(crate) mod tests {
         // Without a window there is no choice to keep, nor a GPU to blame.
         assert_eq!(app.game().0, Some((Lighting::Baked, true)));
         assert_eq!((app.lighting(), app.resolution()), (None, None));
+        assert_eq!(app.upscaler(), None);
 
         let gpu = match Gpu::headless() {
             Ok(gpu) => gpu,
@@ -857,12 +877,14 @@ pub(crate) mod tests {
         app.load(&gpu, &mut renderer).unwrap();
         assert_eq!(app.lighting(), Some(Lighting::Traced));
         assert_eq!(app.resolution(), Some(Resolution::Quality));
+        assert_eq!(app.upscaler(), Some(Upscaler::Own));
         simulate(&mut app, [Input::default()]);
         let can = rays::can_trace(gpu.no_ray_tracing());
         assert_eq!(app.game().0, Some((Lighting::Traced, can)));
         simulate(&mut app, [Input::default().with_pressed(Action::Jump)]);
         assert_eq!(app.lighting(), Some(Lighting::Baked));
         assert_eq!(app.resolution(), Some(Resolution::Performance));
+        assert_eq!(app.upscaler(), Some(Upscaler::Dlss));
     }
 
     #[test]
