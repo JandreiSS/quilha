@@ -10,6 +10,7 @@ Engine de jogos em Rust, 2D e 3D, feita para ser usada por pessoas e por IA. O f
 
 - **3D realista:** materiais PBR, sombras, reflexos, névoa, bloom e luz indireta pré-calculada.
 - **Ray tracing opcional:** luz indireta e reflexos por raios, em placas compatíveis, com Vulkan. Nas outras, vale a luz pré-calculada.
+- **Mais quadros por segundo:** o 3D pode ser desenhado em resolução menor e ampliado pela própria Quilha, sem depender da marca da placa. O DLSS da NVIDIA é opcional.
 - **2D:** sprites, animação por quadros, camadas, física e personagem de plataforma.
 - **Jogo:** física, personagem, animação com esqueleto, áudio, menus e gravação de partidas para repetir em testes.
 - **Editor visual:** hierarquia, inspetor, alças, arquivos, desfazer e teste do jogo, em português e inglês.
@@ -72,6 +73,7 @@ Testou em outra placa ou no Linux? Conte o resultado em uma [issue](https://gith
 - [Editor e servidor MCP](docs/M7.md)
 - [Ray tracing](docs/M8.md)
 - [2D e empacotamento](docs/M9.md)
+- [Resolução, ampliação e DLSS](docs/M10.md)
 - [Comandos, arquitetura e convenções](CLAUDE.md)
 
 ## Licença
