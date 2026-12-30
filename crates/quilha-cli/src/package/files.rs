@@ -24,8 +24,9 @@ pub(super) fn inside(path: &Path, root: &Path) -> Result<PathBuf, CliError> {
     }
     real.strip_prefix(&root).map(Path::to_owned).map_err(|_| {
         fail(format!(
-            "{} is outside the repository, so the package cannot keep its place beside the \
-             scene. Move it into the repository",
+            "{} is outside the folder of the project, so the package cannot keep its place \
+             beside the scene. Move it into the project, or run the command from a folder that \
+             has both",
             path.display()
         ))
     })
@@ -117,6 +118,9 @@ mod tests {
         let error = files_of(&open(), &root.join("a/scenes"))
             .unwrap_err()
             .to_string();
-        assert!(error.contains("outside the repository"), "{error}");
+        assert!(
+            error.contains("outside the folder of the project"),
+            "{error}"
+        );
     }
 }

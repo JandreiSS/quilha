@@ -3,6 +3,7 @@
 
 mod build;
 mod files;
+mod install;
 mod licenses;
 mod output;
 mod readme;
@@ -18,6 +19,8 @@ use quilha_engine::scene::{Document, LightStatus, check_light, light_path};
 use quilha_player::{DATA_FOLDER, MANIFEST_FILE, Manifest, check_name};
 
 use crate::{CliError, scene};
+
+pub use install::installable;
 
 pub struct PackageOptions {
     pub scene: PathBuf,
@@ -39,7 +42,12 @@ pub struct PackageSummary {
 pub fn package(options: &PackageOptions) -> Result<PackageSummary, CliError> {
     check_name(&options.name)
         .map_err(|why| fail(format!("--name {:?} cannot be used: {why}", options.name)))?;
-    let root = build::workspace_root()?;
+    // An installed Quilha brings the player, and needs no Rust.
+    let prebuilt = install::prebuilt();
+    let root = match &prebuilt {
+        Some(_) => std::env::current_dir().map_err(|e| io_fail("find", Path::new("."), &e))?,
+        None => build::workspace_root()?,
+    };
     let out = output::check_out(&options.out, &root, options.overwrite)?;
 
     // Before the minutes that compiling takes.
@@ -49,13 +57,21 @@ pub fn package(options: &PackageOptions) -> Result<PackageSummary, CliError> {
     let files = files::files_of(&document, &root)?;
     let scene = files::inside(&options.scene, &root)?;
 
-    let triple = build::host_triple()?;
-    let program = build::build_player(&root, &triple)?;
-    let licenses = licenses::licenses(&root, &triple)?;
-
     let staging = output::Staging::new(&out)?;
-    let exe = assemble(staging.path(), options, &root, &program, &files, &scene)?;
-    licenses.write(staging.path())?;
+    let exe = match &prebuilt {
+        Some(folder) => {
+            let program = folder.join(build::executable(build::PLAYER.name));
+            install::copy_licenses(folder, staging.path())?;
+            assemble(staging.path(), options, &root, &program, &files, &scene)?
+        }
+        None => {
+            let triple = build::host_triple()?;
+            let programs = build::build(&root, &triple, &[build::PLAYER])?;
+            let licenses = licenses::licenses(&root, &triple, &[build::PLAYER.package])?;
+            licenses.write(staging.path())?;
+            assemble(staging.path(), options, &root, &programs[0], &files, &scene)?
+        }
+    };
 
     let needles = scan::Needles::of_this_machine(&root)?;
     let found = scan::find_personal_paths(staging.path(), &needles)?;

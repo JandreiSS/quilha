@@ -11,7 +11,7 @@ use quilha_engine::scene::{Command, ComponentData};
 use super::assets::Assets;
 use super::icons::{self, Icon};
 use super::{Act, Pass, SHORTCUTS, hierarchy, inspector, salted, theme, widgets};
-use crate::state::{Answer, Edit, Editor, Question, Template, with_extension};
+use crate::state::{Answer, Edit, Editor, Question, Template, Updating, with_extension};
 use crate::texts::{self, Language, Text, fold, label, note};
 
 pub enum Dialog {
@@ -103,6 +103,9 @@ pub fn show(
         return ask(ctx, pass, dialog, &question);
     }
     let Some(open) = dialog else {
+        if let Some(updating) = pass.editor.updating().cloned() {
+            update(ctx, pass, &updating);
+        }
         return;
     };
     let width = match open {
@@ -593,6 +596,94 @@ fn key_line(ui: &mut Ui, keys: &str, text: &str) -> Response {
     let place = Rect::from_min_max(rect.min, pos2(right - theme::S2, rect.bottom()));
     widgets::line(ui, place, text, theme::font(theme::BODY), theme::WEAK);
     response
+}
+
+/// The search for a new version of the editor, in one dialog from start to end.
+fn update(ctx: &egui::Context, pass: &mut Pass<'_>, updating: &Updating) {
+    let language = pass.language;
+    let (icon, color, title) = match updating {
+        Updating::Looking => (Icon::Info, theme::ACCENT, label::UPDATE_LOOKING),
+        Updating::Current => (Icon::Good, theme::GOOD, label::UPDATE_CURRENT),
+        Updating::Found(_) => (Icon::Update, theme::ACCENT, label::UPDATE_FOUND),
+        Updating::Fetching(_) => (Icon::Update, theme::ACCENT, label::UPDATE_FETCHING),
+        Updating::Failed(_) => (Icon::Warning, theme::WARNING, label::UPDATE_FAILED),
+    };
+    let shown = modal(ctx, "update").show(ctx, |ui| {
+        ui.set_width(480.0);
+        ui.horizontal_top(|ui| {
+            icons::show(ui, icon, 32.0, color);
+            ui.add_space(theme::S1);
+            ui.vertical(|ui| {
+                ui.label(theme::heading(title.get(language)));
+                about_update(ui, language, updating);
+            });
+        });
+        ui.add_space(theme::S4);
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), theme::ROW),
+            Layout::right_to_left(Align::Center),
+            |ui| {
+                let mut option = |ui: &mut Ui, name: &str, label: Text, main: bool| {
+                    let label = label.get(language);
+                    let response = widgets::wide_button(ui, None, label, true, main, None);
+                    pass.mark(ui, &format!("update/{name}"), &response);
+                    response.clicked()
+                };
+                let mut edit = None;
+                if matches!(updating, Updating::Found(_)) {
+                    if option(ui, "now", label::UPDATE_NOW, true) {
+                        edit = Some(Edit::Update { discard: false });
+                    }
+                    if option(ui, "later", label::UPDATE_LATER, false) {
+                        edit = Some(Edit::LeaveUpdate);
+                    }
+                    if option(ui, "skip", label::UPDATE_SKIP, false) {
+                        edit = Some(Edit::SkipUpdate);
+                    }
+                } else if !matches!(updating, Updating::Fetching(_))
+                    && option(ui, "close", label::CLOSE, false)
+                {
+                    edit = Some(Edit::LeaveUpdate);
+                }
+                pass.edits.extend(edit);
+            },
+        );
+    });
+    if shown.should_close() && !matches!(updating, Updating::Fetching(_)) {
+        pass.edits.push(Edit::LeaveUpdate);
+    }
+}
+
+fn about_update(ui: &mut Ui, language: Language, updating: &Updating) {
+    let this = env!("CARGO_PKG_VERSION");
+    match updating {
+        Updating::Looking => {
+            ui.spinner();
+        }
+        Updating::Current => {
+            ui.label(texts::version(language, this));
+        }
+        Updating::Found(release) => {
+            let new = release.number.to_string();
+            ui.label(theme::small(texts::versions(language, this, &new)));
+            ui.add_space(theme::S2);
+            // As long as whoever published it wanted.
+            let height = (ui.ctx().content_rect().height() - 280.0).clamp(60.0, 260.0);
+            ScrollArea::vertical().max_height(height).show(ui, |ui| {
+                ui.label(release.notes.get(language));
+            });
+            ui.add_space(theme::S2);
+            ui.label(theme::small(note::UPDATE_HOW.get(language)));
+        }
+        Updating::Fetching(_) => {
+            ui.label(note::UPDATE_FETCHING.get(language));
+            ui.add_space(theme::S2);
+            ui.spinner();
+        }
+        Updating::Failed(why) => {
+            ui.label(why.get(language));
+        }
+    }
 }
 
 fn ask(ctx: &egui::Context, pass: &mut Pass<'_>, dialog: &mut Option<Dialog>, question: &Question) {

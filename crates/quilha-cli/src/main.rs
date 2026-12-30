@@ -164,12 +164,13 @@ enum Command {
     },
     /// Make the folder that is given to a player
     ///
-    /// Compiles the player, copies the scene with everything it refers to and
-    /// writes the licenses. It then makes sure that no path of this machine went
-    /// along, and runs the result from another folder. Run it from the root of
-    /// the repository. The first time takes some minutes.
+    /// Copies the player, the scene with everything it refers to and the
+    /// licenses. It then makes sure that no path of this machine went along, and
+    /// runs the result from another folder. An installed Quilha brings the player:
+    /// run it from the folder of the project. In the repository, run it from the
+    /// root; it compiles the player, which takes some minutes the first time.
     Package {
-        /// Scene file ending in .ron, inside the repository
+        /// Scene file ending in .ron, inside the folder where this is run
         #[arg(value_parser = parse_ron)]
         scene: PathBuf,
         /// Of the game: the title of its window and the name of its program
@@ -184,6 +185,13 @@ enum Command {
         /// Do not try the package, which needs a GPU
         #[arg(long)]
         skip_run: bool,
+    },
+    /// Make the folder that the installers of Quilha give to people
+    #[command(hide = true)]
+    Installable {
+        /// Folder to make
+        #[arg(long, short)]
+        out: PathBuf,
     },
     /// Show the GPU in use
     Info,
@@ -601,6 +609,10 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
             let megabytes = summary.bytes as f64 / 1e6;
             tracing::info!("{} files, {megabytes:.1} MB", summary.files);
             print(&summary.out.display().to_string())?;
+        }
+        Some(Command::Installable { out }) => {
+            package::installable(&out)?;
+            print(&out.display().to_string())?;
         }
         Some(Command::Info) => {
             let gpu = render::Gpu::headless().map_err(EngineError::from)?;

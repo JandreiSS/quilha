@@ -41,6 +41,8 @@ epaint_default_fonts = "=0.36.2"
 gltf = { version = "1.4", default-features = false, features = ["extras", "names", "utils"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 kira = { version = "0.12.6", default-features = false, features = ["cpal"] }
+# Checks who signed an update of the editor. It has no dependencies.
+minisign-verify = "0.3.2"
 percent-encoding = "2"
 pollster = "0.4"
 rapier2d = "0.36.1"

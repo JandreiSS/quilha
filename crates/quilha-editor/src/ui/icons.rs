@@ -45,7 +45,7 @@ icons! {
     Check, Down, Right, More, Reset, Play, Stop, Bake, Frame, ToRoot, OpenAll, CloseAll,
     // How it is shown.
     Snap, Axes, Grid, Colliders, Tiles, Lines, PanelLeft, PanelRight, PanelBottom, Language, InterfaceSize,
-    Keyboard,
+    Keyboard, Update,
     // What is told.
     Info, Warning, Error, Good, MouseLeft, MouseRight, MouseWheel,
 }
@@ -618,6 +618,11 @@ impl Pen<'_> {
                     self.dot([x, 7.0], 0.8);
                 }
                 self.line(&[[5.0, 10.0], [11.0, 10.0]]);
+            }
+            Icon::Update => {
+                self.line(&[[8.0, 2.0], [8.0, 10.0]]);
+                self.line(&[[4.0, 7.0], [8.0, 11.0], [12.0, 7.0]]);
+                self.line(&[[2.0, 11.0], [2.0, 14.0], [14.0, 14.0], [14.0, 11.0]]);
             }
             Icon::Info => {
                 self.ball([8.0, 8.0], 6.0);

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Quilha
+Comment=Engine de jogos 2D e 3D
+Exec=quilha-editor
+Icon=quilha
+Categories=Development;
+Terminal=false

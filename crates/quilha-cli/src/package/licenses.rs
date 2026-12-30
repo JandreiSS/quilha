@@ -13,6 +13,9 @@ use crate::CliError;
 /// Copies of the standard texts, for crates that bring none.
 const MIT: &str = include_str!("../../licenses/MIT.txt");
 const APACHE: &str = include_str!("../../licenses/Apache-2.0.txt");
+const BOOST: &str = include_str!("../../licenses/BSL-1.0.txt");
+/// Quilha may be used under this one or Apache-2.0. A game goes with this.
+const OURS: &str = include_str!("../../../../LICENSE-MIT");
 
 /// Licenses that let a program be given away, with what `LICENCAS.txt` brings.
 const ACCEPTED: &[&str] = &[
@@ -206,8 +209,8 @@ fn files_in(folder: &Path, license_file: Option<&Path>) -> Result<(Vec<PathBuf>,
     Ok((files.into_iter().collect(), licensed))
 }
 
-/// The standard texts for a crate that brings none, if MIT and Apache-2.0 are
-/// all it needs.
+/// The standard texts for a crate that brings none, if MIT, Apache-2.0 or
+/// BSL-1.0 is all it needs.
 fn standard_texts(package: &Package, extra: &[&str]) -> Option<Vec<String>> {
     let expression = package.license.as_deref()?;
     let holders = if package.authors.is_empty() {
@@ -228,6 +231,8 @@ fn standard_texts(package: &Package, extra: &[&str]) -> Option<Vec<String>> {
         Some(vec![apache()])
     } else if with(&["MIT", "Apache-2.0"]) {
         Some(vec![mit(), apache()])
+    } else if with(&["BSL-1.0"]) {
+        Some(vec![format!("Copyright {holders}\n\n{BOOST}")])
     } else {
         None
     }
@@ -275,13 +280,12 @@ fn collect(crates: &[Package]) -> Result<Licenses, CliError> {
         }
         if !licensed {
             let standard = standard_texts(package, extra).ok_or_else(|| {
-                unknown("it brings no license file, and is not only MIT or Apache-2.0")
+                unknown("it brings no license file, and is not only MIT, Apache-2.0 or BSL-1.0")
             })?;
             texts.extend(standard);
         }
         for text in texts {
-            let text = text.replace("\r\n", "\n").trim().to_owned();
-            licenses.texts.entry(text).or_default().insert(name.clone());
+            licenses.add(&text, &name);
         }
         if expression.contains("MPL-2.0") {
             licenses.notes.push(format!(
@@ -316,9 +320,14 @@ fn collect(crates: &[Package]) -> Result<Licenses, CliError> {
 }
 
 impl Licenses {
+    fn add(&mut self, text: &str, name: &str) {
+        let text = text.replace("\r\n", "\n").trim().to_owned();
+        self.texts.entry(text).or_default().insert(name.to_owned());
+    }
+
     fn text(&self) -> String {
         let line = "=".repeat(72);
-        let mut out = "Licenças do que está dentro do programa deste jogo.\n\nA biblioteca padrão \
+        let mut out = "Licenças do que está dentro deste programa.\n\nA biblioteca padrão \
                        do Rust está em licencas/rust-std.html.\n"
             .to_owned();
         for note in &self.notes {
@@ -344,9 +353,9 @@ impl Licenses {
     }
 }
 
-/// The licenses of the crates of the player for `triple`, and of the standard
-/// library.
-pub(super) fn licenses(root: &Path, triple: &str) -> Result<Licenses, CliError> {
+/// The licenses of Quilha, of the crates of `programs` for `triple`, and of the
+/// standard library.
+pub(super) fn licenses(root: &Path, triple: &str, programs: &[&str]) -> Result<Licenses, CliError> {
     let text = build::output(build::cargo().current_dir(root).args([
         "metadata",
         "--format-version=1",
@@ -356,7 +365,14 @@ pub(super) fn licenses(root: &Path, triple: &str) -> Result<Licenses, CliError> 
         triple,
     ]))?;
     let metadata: Metadata = serde_json::from_str(&text)?;
-    let mut licenses = collect(&crates_of(&metadata, "quilha-player")?)?;
+    let mut crates = Vec::new();
+    for program in programs {
+        crates.extend(crates_of(&metadata, program)?);
+    }
+    crates.sort_by(|a, b| (&a.name, &a.version).cmp(&(&b.name, &b.version)));
+    crates.dedup_by(|a, b| a.id == b.id);
+    let mut licenses = collect(&crates)?;
+    licenses.add(OURS, &format!("Quilha {}", env!("CARGO_PKG_VERSION")));
 
     let sysroot = build::output(
         Command::new("rustc")

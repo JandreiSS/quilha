@@ -1,6 +1,6 @@
 # Quilha
 
-Engine de jogos em Rust, 2D e 3D, com foco inicial em 3D realista e feita para ser operada por pessoas e por IA. Plano e marcos: `docs/PLANO.md`. Marco atual (DLSS e resolução interna): `docs/M10.md`. O jogo de RPG do dono é um projeto separado: nada dele entra aqui.
+Engine de jogos em Rust, 2D e 3D, com foco inicial em 3D realista e feita para ser operada por pessoas e por IA. Plano e marcos: `docs/PLANO.md`. Marco atual (instaladores e atualizações): `docs/M11.md`. O jogo de RPG do dono é um projeto separado: nada dele entra aqui.
 
 ## Comandos
 
@@ -41,6 +41,7 @@ cargo run --release -- run grove           abre o bosque, demo 2D (A e D andam, 
 cargo run --release -p demo-grove --example film -- roteiro.ron 200 20 1280x720 out/film   salva quadros do bosque (roteiro da fase: `demos/grove/scripts/walk.ron`)
 cargo run -p demo-grove --release --example make_grove   regera a arte do bosque (nomes das imagens depois de `--`)
 cargo run --release -- package demos/workshop/scenes/workshop.ron --name "Oficina" --out out/oficina   monta a pasta do jogo (`--skip-run`, `--overwrite`)
+cargo run -- installable --out out/quilha   monta a pasta que os instaladores entregam (ver `docs/M11.md`)
 cargo run --release -p quilha-engine --example sprite_scene   mede a CPU de 5.000 sprites animados
 cargo run --release -p quilha-render --example many_sprites   mede o passe de sprites
 ```
@@ -232,6 +233,12 @@ Detalhes, atalhos, medidas e limites do editor e do MCP: `docs/M7.md`.
 - Mudança na interface: `cargo test -p quilha-editor --test pictures -- --ignored`, e abra `out/editor-en-*.png` e `out/editor-pt-*.png`.
 - A sala de prova é feita por `quilha-editor/tests/proof.rs` e por `quilha-mcp/tests/data/proof-room.json`. Os dois precisam dar `proof-room.ron` byte a byte.
 - Cena com `Camera2d` abre de frente, sem perspectiva. Criar tem Caixa 2D, Bola 2D e Personagem 2D; "Nova cena 2D" cria a câmera. Imagens são `AssetKind::Image`. Textos novos vão em `texts/mod.rs` (nos dois idiomas) e os componentes em `texts/schema.rs`.
+
+## Instaladores e atualização
+
+- Publicar é enviar uma tag `v1.2.3`, igual à versão do `Cargo.toml`. Só o dono autoriza. Passos em `docs/M11.md`.
+- `update.rs` só acredita no que está assinado, e nunca é testado com a rede. A chave secreta nunca entra no repositório, em log ou em conversa.
+- `installed`, ao lado do programa, diz que a cópia foi instalada. Uma cópia compilada aqui nunca se atualiza.
 
 ## MCP
 

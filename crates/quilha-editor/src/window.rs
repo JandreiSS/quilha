@@ -13,7 +13,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::window::{CursorGrabMode, Window, WindowId};
+use winit::window::{CursorGrabMode, Icon, Window, WindowId};
 
 use crate::jobs::{Jobs, broken};
 use crate::paint::{EditorError, Workbench};
@@ -22,6 +22,7 @@ use crate::recover::recover;
 use crate::state::{Edit, Editor};
 use crate::texts::{self, Message};
 use crate::thumbnails::user_cache;
+use crate::update::clean_up;
 
 /// Between two looks at the file of the scene.
 const POLL: Duration = Duration::from_secs(1);
@@ -31,6 +32,9 @@ const RETRY: Duration = Duration::from_millis(16);
 const MOST_DOUBLINGS: u32 = 5;
 /// In points.
 const SIZE: (f64, f64) = (1600.0, 900.0);
+/// `instalador/quilha.png`, as RGBA in rows.
+const ICON: &[u8] = include_bytes!("icon.rgba");
+const ICON_SIDE: u32 = 64;
 /// The smallest window in which every panel fits, in points.
 pub const SMALLEST: (u32, u32) = (960, 600);
 
@@ -232,6 +236,7 @@ impl State {
         }
         let attributes = Window::default_attributes()
             .with_title(&title)
+            .with_window_icon(Icon::from_rgba(ICON.to_vec(), ICON_SIDE, ICON_SIDE).ok())
             .with_active(active)
             .with_inner_size(size)
             .with_min_inner_size(LogicalSize::new(SMALLEST.0, SMALLEST.1));
@@ -245,7 +250,7 @@ impl State {
         )?;
         // What is dragged is right under the mouse, where a delay is seen.
         surface.set_latency(&gpu, 1);
-        let bench = Workbench::new(&gpu, surface.format(), editor);
+        let mut bench = Workbench::new(&gpu, surface.format(), editor);
         let mut egui = egui_winit::State::new(
             bench.context().clone(),
             ViewportId::ROOT,
@@ -260,6 +265,10 @@ impl State {
             // It only fails when the loop is over.
             let _ = proxy.send_event(Woken);
         });
+        if jobs.can_update() {
+            clean_up();
+            bench.editor.look_quietly_for_update();
+        }
         window.request_redraw();
         Ok(Self {
             surface,
@@ -388,6 +397,8 @@ impl ApplicationHandler<Woken> for Runner<'_> {
         self.guard(event_loop, |runner| {
             if let Some(state) = &mut runner.state {
                 state.jobs.collect(&mut state.bench.editor);
+                // A minimized window draws no frame, and has to close too.
+                state.serve(event_loop);
                 state.window.request_redraw();
             }
         });

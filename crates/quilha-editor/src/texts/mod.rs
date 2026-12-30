@@ -117,6 +117,13 @@ pub struct Message {
 }
 
 impl Message {
+    pub fn new(english: String, portuguese: String) -> Self {
+        Self {
+            english,
+            portuguese,
+        }
+    }
+
     pub fn of(text: impl Fn(Language) -> String) -> Self {
         Self {
             english: text(Language::English),
@@ -258,6 +265,20 @@ pub mod label {
     pub const REPLACE_TITLE: Text = text("Replace the file?", "Substituir o arquivo?");
     pub const COMMENTS_TITLE: Text = text("Comments in the file", "Comentários no arquivo");
 
+    pub const LOOK_FOR_UPDATE: Text = text("Look for updates", "Procurar atualizações");
+    pub const UPDATE_LOOKING: Text = text("Looking for updates", "Procurando atualizações");
+    pub const UPDATE_CURRENT: Text =
+        text("This is the latest version", "Esta é a versão mais recente");
+    pub const UPDATE_FOUND: Text = text(
+        "There is a new version of Quilha",
+        "Há uma versão nova da Quilha",
+    );
+    pub const UPDATE_FETCHING: Text = text("Updating Quilha", "Atualizando a Quilha");
+    pub const UPDATE_FAILED: Text = text("It was not updated", "Não foi possível atualizar");
+    pub const UPDATE_NOW: Text = text("Update now", "Atualizar agora");
+    pub const UPDATE_LATER: Text = text("Later", "Depois");
+    pub const UPDATE_SKIP: Text = text("Skip this version", "Pular esta versão");
+
     // The menus.
     pub const FILE: Text = text("File", "Arquivo");
     pub const EDIT: Text = text("Edit", "Editar");
@@ -393,6 +414,42 @@ pub mod note {
     pub const NOT_A_COMMAND: Text = text(
         "To open and save, use the Open and Save buttons, which protect what was not saved",
         "Para abrir e salvar, use os botões Abrir e Salvar, que protegem o que não foi salvo",
+    );
+    pub const UPDATE_HOW: Text = text(
+        "The editor closes and opens again in the new version. Your projects stay as they are.",
+        "O editor fecha e abre de novo na versão nova. Seus projetos ficam como estão.",
+    );
+    pub const UPDATE_FETCHING: Text = text(
+        "Downloading and checking the new version. The editor opens again by itself.",
+        "Baixando e conferindo a versão nova. O editor abre de novo sozinho.",
+    );
+    pub const UPDATE_NO_NETWORK: Text = text(
+        "The new version could not be downloaded. Check the internet connection and try again.",
+        "Não deu para baixar a versão nova. Confira a conexão com a internet e tente de novo.",
+    );
+    pub const UPDATE_NO_CURL: Text = text(
+        "The program curl, which downloads the updates, was not found. Install it, or download \
+         the new version from github.com/JandreiSS/quilha/releases",
+        "O programa curl, que baixa as atualizações, não foi encontrado. Instale-o, ou baixe a \
+         versão nova em github.com/JandreiSS/quilha/releases",
+    );
+    pub const UPDATE_NOT_OURS: Text = text(
+        "What was downloaded does not have the signature of Quilha, so it was not installed. Try \
+         again later.",
+        "O que foi baixado não tem a assinatura da Quilha, então não foi instalado. Tente de \
+         novo mais tarde.",
+    );
+    pub const UPDATE_STRANGE: Text = text(
+        "What tells the latest version could not be understood. Download it from \
+         github.com/JandreiSS/quilha/releases",
+        "Não deu para entender qual é a última versão. Baixe-a em \
+         github.com/JandreiSS/quilha/releases",
+    );
+    pub const UPDATE_COMPILED: Text = text(
+        "This copy was compiled from the source code. Update it with git pull and compile it \
+         again, or use the installer from github.com/JandreiSS/quilha/releases",
+        "Esta cópia foi compilada do código-fonte. Atualize com git pull e compile de novo, ou \
+         use o instalador de github.com/JandreiSS/quilha/releases",
     );
     pub const BAKED: Text = text("The light was baked", "A luz foi refeita");
     pub const ALREADY_BAKING: Text = text(
@@ -588,6 +645,10 @@ pub mod cli {
     pub const PROJECT: Text = text(
         "Folder with the scenes and the models",
         "Pasta com as cenas e os modelos",
+    );
+    pub const NOT_OPENED: Text = text(
+        "The Quilha editor could not open.",
+        "O editor da Quilha não conseguiu abrir.",
     );
     pub const SHOT: Text = text(
         "Saves a picture of the editor, without opening a window",
@@ -896,6 +957,10 @@ pub(crate) fn act(act: Act) -> Text {
             "Cancelar o arrasto, ou tirar a seleção",
         ),
         Act::Shortcuts => text("Show the shortcuts", "Mostrar os atalhos"),
+        Act::Update => text(
+            "See if there is a new version of Quilha",
+            "Ver se há uma versão nova da Quilha",
+        ),
     }
 }
 
@@ -924,6 +989,7 @@ pub(crate) fn act_name(act: Act) -> Text {
             "Cancelar ou não selecionar nada",
         ),
         Act::Shortcuts => label::SHORTCUTS,
+        Act::Update => label::LOOK_FOR_UPDATE,
     }
 }
 
@@ -986,6 +1052,35 @@ pub(crate) const TIPS: [(Icon, Text); 4] = [
 
 pub fn version(language: Language, version: &str) -> String {
     say!(language, "Version {version}", "Versão {version}")
+}
+
+pub fn versions(language: Language, this: &str, new: &str) -> String {
+    say!(
+        language,
+        "Yours is {this}. The new one is {new}.",
+        "A sua é a {this}. A nova é a {new}."
+    )
+}
+
+pub fn update_not_written(language: Language, path: &Path, error: &io::Error) -> String {
+    let path = path.display();
+    say!(
+        language,
+        "The new version could not be written in {path}: {error}. Check the space on the disk \
+         and the permissions of the folder.",
+        "Não deu para gravar a versão nova em {path}: {error}. Confira o espaço em disco e as \
+         permissões da pasta."
+    )
+}
+
+pub fn update_not_installed(language: Language, error: &io::Error) -> String {
+    say!(
+        language,
+        "The new version was downloaded but did not start: {error}. Download it from \
+         github.com/JandreiSS/quilha/releases",
+        "A versão nova foi baixada, mas não abriu: {error}. Baixe-a em \
+         github.com/JandreiSS/quilha/releases"
+    )
 }
 
 pub fn show_panel(language: Language, panel: &str, on: bool) -> String {

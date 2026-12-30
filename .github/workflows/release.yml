@@ -1,0 +1,80 @@
+# Uma tag `v1.2.3` faz os instaladores, assina e publica. Pelo botão "Run
+# workflow", só faz os instaladores, para experimentar.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        # O Ubuntu mais antigo que há aqui: o programa abre nele e nos mais novos.
+        os: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: The tag is the version of the project
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev squashfs-tools
+      - run: cargo fetch --locked
+      - run: cargo run --locked -- installable --out out/quilha
+      - name: Installer of Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --version 6.4.3 --yes --no-progress }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          & $iscc "/DVersion=$version" "/DFiles=$PWD\out\quilha" instalador\quilha.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: AppImage of Linux
+        if: runner.os == 'Linux'
+        run: |
+          sh instalador/appimage.sh out/quilha out/instaladores/Quilha-x86_64.AppImage
+          out/instaladores/Quilha-x86_64.AppImage --appimage-extract-and-run cli --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ runner.os }}
+          path: out/instaladores/*
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out/instaladores
+          merge-multiple: true
+      - run: cargo install rsign2 --version 0.7.0 --locked
+      - name: Sign
+        env:
+          KEY: ${{ secrets.QUILHA_SIGNING_KEY }}
+        run: |
+          umask 077
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/quilha.key"
+          python3 instalador/assinar.py "${GITHUB_REF_NAME#v}" out/instaladores "$RUNNER_TEMP/quilha.key"
+          rm "$RUNNER_TEMP/quilha.key"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" out/instaladores/* --verify-tag \
+            --title "Quilha ${GITHUB_REF_NAME#v}" --notes-file instalador/pagina.md

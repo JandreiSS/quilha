@@ -1,4 +1,9 @@
 //! `quilha-editor`: opens a project in the visual editor.
+//!
+//! With the feature `windowed`, as in what is installed, Windows opens no console
+//! for it. What goes wrong before the window is written to a file and shown.
+
+#![cfg_attr(feature = "windowed", windows_subsystem = "windows")]
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -6,8 +11,8 @@ use std::process::ExitCode;
 use clap::{ArgMatches, Args, FromArgMatches, ValueEnum};
 use quilha_editor::texts::{ERROR_MARK, cli as help};
 use quilha_editor::{
-    Edit, Editor, EditorError, Harness, Language, Level, Message, SMALLEST, Store, last_words,
-    open_window, play,
+    Edit, Editor, EditorError, Harness, Installed, Language, Level, Message, SMALLEST, Store,
+    default_home, last_words, open_window, play, prepare_home,
 };
 use quilha_engine::Project;
 use quilha_engine::RunOptions;
@@ -17,8 +22,12 @@ use quilha_engine::render::{Lighting, Resolution, Upscaler};
 #[derive(Args)]
 struct Cli {
     scene: Option<String>,
-    #[arg(long, default_value = ".")]
-    project: PathBuf,
+    #[arg(long)]
+    project: Option<PathBuf>,
+    /// The project of an installed editor when no other is asked for, made with
+    /// the demos if it is not there. For the installer
+    #[arg(long, hide = true)]
+    home: Option<PathBuf>,
     #[arg(long)]
     shot: Option<PathBuf>,
     #[arg(long, default_value = "2560x1440", requires = "shot",
@@ -135,7 +144,8 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => error.exit(),
     };
-    quilha_core::init_logging();
+    let silent = cfg!(feature = "windowed") && !cli.play && cli.shot.is_none();
+    start_log(silent);
     // It may change in the window.
     let mut language = given.unwrap_or_else(Language::system);
     let playing = cli.play;
@@ -146,9 +156,45 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
         Err(error) => {
-            eprintln!("{}{}", ERROR_MARK.get(language), error.text(language));
+            let text = format!("{}{}", ERROR_MARK.get(language), error.text(language));
+            eprintln!("{text}");
+            if silent {
+                show_error(language, &text);
+            }
             ExitCode::FAILURE
         }
+    }
+}
+
+/// `silent` is for a program whose errors nobody would see: it keeps them in a file.
+fn start_log(silent: bool) {
+    /// The file starts again when it gets larger.
+    const MOST: u64 = 1 << 20;
+    if !silent {
+        return quilha_core::init_logging();
+    }
+    let path = std::env::temp_dir().join("quilha-editor-log.txt");
+    if std::fs::metadata(&path).is_ok_and(|log| log.len() > MOST) {
+        // It fails if another window is writing to it.
+        let _ = std::fs::remove_file(&path);
+    }
+    // Two windows may share it.
+    let mut options = std::fs::OpenOptions::new();
+    match options.append(true).create(true).open(path) {
+        Ok(file) => quilha_core::init_logging_to(file),
+        Err(_) => quilha_core::init_logging(),
+    }
+}
+
+/// Shows why the window did not open to who has no console.
+fn show_error(language: Language, text: &str) {
+    let file = std::env::temp_dir().join("quilha-editor-erro.txt");
+    // The mark of UTF-8, for old versions of Notepad.
+    let title = help::NOT_OPENED.get(language);
+    let text = format!("\u{feff}{title}\r\n\r\n{text}\r\n");
+    if cfg!(windows) && std::fs::write(&file, text).is_ok() {
+        // There is nowhere left to tell that it failed.
+        let _ = std::process::Command::new("notepad.exe").arg(file).spawn();
     }
 }
 
@@ -183,7 +229,26 @@ fn run(cli: Cli, language: &mut Language) -> Result<(), CliError> {
         None => None,
     };
     // From inside of it every path is short, in the documents and in what is told.
-    std::env::set_current_dir(&cli.project).map_err(folder(&cli.project))?;
+    let project = match &cli.project {
+        Some(project) => project.clone(),
+        // A scene is found from where the person is.
+        None if cli.play
+            || cli.shot.is_some()
+            || (cli.scene.is_some() && cli.home.is_none())
+            || Installed::here().is_none() =>
+        {
+            ".".into()
+        }
+        None => {
+            let home = cli.home.clone().or_else(default_home);
+            let home = home.unwrap_or_else(|| ".".into());
+            let program = std::env::current_exe().map_err(folder(&home))?;
+            let installed = program.parent().unwrap_or(Path::new("."));
+            prepare_home(&home, installed).map_err(folder(&home))?;
+            home
+        }
+    };
+    std::env::set_current_dir(&project).map_err(folder(&project))?;
 
     if cli.play {
         let path = cli.scene.as_deref().map(Path::new);

@@ -1,0 +1,10 @@
+#!/bin/sh
+# O que o AppImage da Quilha abre. Sem argumentos, o editor.
+#   ./Quilha-x86_64.AppImage cli package ...   o comando `quilha`
+#   ./Quilha-x86_64.AppImage mcp --project .   o servidor MCP
+here="$(dirname "$(readlink -f "$0")")/usr/bin"
+case "$1" in
+    cli) shift; exec "$here/quilha" "$@" ;;
+    mcp) shift; exec "$here/quilha-mcp" "$@" ;;
+    *) exec "$here/quilha-editor" "$@" ;;
+esac

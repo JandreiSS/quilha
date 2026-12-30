@@ -4,7 +4,20 @@ Engine de jogos em Rust, 2D e 3D, feita para ser usada por pessoas e por IA. O f
 
 ![Sala iluminada pelo sol que entra pela janela, com reflexos e luz indireta](docs/imagens/sala.jpg)
 
-> **Em desenvolvimento.** A Quilha está na versão 0.1: formatos e APIs ainda podem mudar. Por enquanto, ela é usada a partir do código-fonte. Instaladores para Windows e Linux estão planejados.
+> **Em desenvolvimento.** A Quilha está na versão 0.1: formatos e APIs ainda podem mudar.
+
+## Baixar
+
+| Sistema | Arquivo |
+|---|---|
+| Windows 10 e 11 | [**Quilha-Setup.exe**](https://github.com/JandreiSS/quilha/releases/latest/download/Quilha-Setup.exe) |
+| Linux de 64 bits (experimental) | [**Quilha-x86_64.AppImage**](https://github.com/JandreiSS/quilha/releases/latest/download/Quilha-x86_64.AppImage) |
+
+- **Windows:** o instalador ainda não tem um certificado pago. Se aparecer "O Windows protegeu o computador", clique em **Mais informações** e em **Executar assim mesmo**. Não precisa da senha de administrador.
+- **Linux:** permita a execução com `chmod +x Quilha-x86_64.AppImage` e abra o arquivo.
+- A placa de vídeo precisa de Vulkan ou DirectX 12, com o driver atualizado.
+
+O editor abre com as demos prontas para mexer: escolha uma cena e clique em **Testar**. Quando houver uma versão nova, ele avisa e se atualiza.
 
 ## O que ela já faz
 
@@ -16,7 +29,8 @@ Engine de jogos em Rust, 2D e 3D, feita para ser usada por pessoas e por IA. O f
 - **Editor visual:** hierarquia, inspetor, alças, arquivos, desfazer e teste do jogo, em português e inglês.
 - **Aberta à IA:** um servidor MCP permite que uma IA crie, altere, valide e veja as cenas.
 - **Cenas em texto:** arquivos RON legíveis, que também podem ser alterados pela linha de comando.
-- **Empacotamento:** um comando monta a pasta do jogo, pronta para entregar.
+- **Empacotamento:** um comando monta a pasta do jogo, pronta para entregar. A Quilha instalada faz isso sem o Rust: veja [como](docs/M11.md#exportar-um-jogo-sem-o-rust).
+- **Instaladores:** para Windows e Linux, com atualizações assinadas.
 
 | Oficina, demo 3D | Bosque, demo 2D |
 |---|---|
@@ -24,7 +38,7 @@ Engine de jogos em Rust, 2D e 3D, feita para ser usada por pessoas e por IA. O f
 
 ![Editor da Quilha com a oficina aberta](docs/imagens/editor.jpg)
 
-## Como experimentar
+## Compilar do código-fonte
 
 Você precisa de:
 
@@ -74,6 +88,7 @@ Testou em outra placa ou no Linux? Conte o resultado em uma [issue](https://gith
 - [Ray tracing](docs/M8.md)
 - [2D e empacotamento](docs/M9.md)
 - [Resolução, ampliação e DLSS](docs/M10.md)
+- [Instaladores e atualizações](docs/M11.md)
 - [Comandos, arquitetura e convenções](CLAUDE.md)
 
 ## Licença

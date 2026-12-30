@@ -2,3 +2,8 @@
 *.png binary
 *.glb binary
 *.light binary
+*.jpg binary
+*.ico binary
+*.rgba binary
+# Signed byte by byte.
+crates/quilha-editor/tests/data/update/** -text

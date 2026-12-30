@@ -28,7 +28,7 @@ pub fn way_to(mark: &str) -> Option<&'static str> {
     Some(match mark {
         "toolbar/new" | "toolbar/new-2d" | "toolbar/open" | "toolbar/save-as"
         | "toolbar/recent" => "menubar/file",
-        "toolbar/shortcuts" => "menubar/help",
+        "toolbar/shortcuts" | "toolbar/update" => "menubar/help",
         "toolbar/language" => "menubar/view",
         _ if start("toolbar/language/") => "toolbar/language",
         _ if start("toolbar/recent/") => "toolbar/recent",
@@ -128,6 +128,14 @@ fn bar(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets) {
                 Icon::Keyboard,
                 label::SHORTCUTS,
                 Act::Shortcuts,
+            );
+            act_item(
+                ui,
+                pass,
+                "toolbar/update",
+                Icon::Update,
+                label::LOOK_FOR_UPDATE,
+                Act::Update,
             );
             ui.separator();
             let version = env!("CARGO_PKG_VERSION");

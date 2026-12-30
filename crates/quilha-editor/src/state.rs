@@ -21,6 +21,7 @@ use quilha_engine::{EngineError, Input, Project};
 use crate::flat;
 use crate::gizmo::{Axes, Frame, Gizmo, Snap, Subject, Turns};
 use crate::texts::{self, Language, Message, Text, note};
+use crate::update::{Number, Release};
 use crate::view::View;
 
 /// Older ones are dropped.
@@ -118,6 +119,27 @@ pub enum Edit {
     Bake,
     Play,
     StopPlay,
+    /// Looks for a new version of the editor, and tells what it finds.
+    LookForUpdate,
+    /// Installs the version that was found, which closes the editor.
+    Update {
+        discard: bool,
+    },
+    /// Is not told about the version that was found again.
+    SkipUpdate,
+    /// Does nothing about it now.
+    LeaveUpdate,
+}
+
+/// The search for a new version, for as long as it is being shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Updating {
+    Looking,
+    /// This one is the last.
+    Current,
+    Found(Release),
+    Fetching(Release),
+    Failed(Message),
 }
 
 /// What must be decided before going on, because something would be lost.
@@ -161,6 +183,12 @@ pub enum Request {
     Play(Document),
     StopPlay,
     Close,
+    /// It ends with [`Editor::looked_for_update`].
+    LookForUpdate,
+    /// It ends with [`Editor::update_fetched`].
+    FetchUpdate(Number),
+    /// Opens the version that was fetched, and closes this one.
+    InstallUpdate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -363,6 +391,7 @@ pub struct Editor {
     requests: Vec<Request>,
     baking: bool,
     playing: bool,
+    updating: Option<Updating>,
 
     /// What someone else wrote over our changes, not settled yet.
     conflict: Option<Version>,
@@ -396,6 +425,8 @@ pub struct Editor {
     pub options: Options,
     /// Of the interface. What was already told follows it.
     pub language: Language,
+    /// A version that is not to be told about by itself.
+    pub skipped_update: Option<Number>,
 }
 
 impl Editor {
@@ -418,6 +449,7 @@ impl Editor {
             requests: Vec::new(),
             baking: false,
             playing: false,
+            updating: None,
             conflict: None,
             kept: None,
             rejected: None,
@@ -436,6 +468,7 @@ impl Editor {
             view,
             options: Options::default(),
             language: Language::Portuguese,
+            skipped_update: None,
         }
     }
 
@@ -570,6 +603,52 @@ impl Editor {
         }
     }
 
+    pub fn updating(&self) -> Option<&Updating> {
+        self.updating.as_ref()
+    }
+
+    /// Looks for a new version, and only tells if there is one.
+    pub fn look_quietly_for_update(&mut self) {
+        self.requests.push(Request::LookForUpdate);
+    }
+
+    /// The end of a [`Request::LookForUpdate`].
+    pub fn looked_for_update(&mut self, result: Result<Option<Release>, Message>) {
+        let asked = self.updating == Some(Updating::Looking);
+        match result {
+            Ok(Some(release)) if asked || self.skipped_update != Some(release.number) => {
+                // Not over one that is being fetched already.
+                if asked || self.updating.is_none() {
+                    self.updating = Some(Updating::Found(release));
+                }
+            }
+            Ok(_) if asked => self.updating = Some(Updating::Current),
+            Err(error) if asked => self.updating = Some(Updating::Failed(error)),
+            Ok(_) | Err(_) => {}
+        }
+    }
+
+    /// The end of a [`Request::FetchUpdate`], or why it could not be installed.
+    pub fn update_fetched(&mut self, result: Result<(), Message>) {
+        if !matches!(self.updating, Some(Updating::Fetching(_))) {
+            return;
+        }
+        match result {
+            Ok(()) => self.requests.push(Request::InstallUpdate),
+            Err(error) => self.updating = Some(Updating::Failed(error)),
+        }
+    }
+
+    fn update(&mut self, discard: bool) {
+        let Some(Updating::Found(release)) = self.updating.clone() else {
+            return;
+        };
+        if discard || !self.ask_unsaved(Edit::Update { discard: true }) {
+            self.requests.push(Request::FetchUpdate(release.number));
+            self.updating = Some(Updating::Fetching(release));
+        }
+    }
+
     /// Does one thing. What goes wrong becomes a notice, and changes nothing.
     pub fn perform(&mut self, edit: Edit) {
         // These may come along with what opened a question, as when a field loses
@@ -589,6 +668,20 @@ impl Editor {
                 return self.cancel();
             }
             Edit::Dismiss(id) => return self.notices.retain(|notice| notice.id != id),
+            Edit::LookForUpdate => {
+                self.updating = Some(Updating::Looking);
+                return self.requests.push(Request::LookForUpdate);
+            }
+            Edit::SkipUpdate => {
+                if let Some(Updating::Found(release)) = self.updating.take() {
+                    self.skipped_update = Some(release.number);
+                }
+                return;
+            }
+            Edit::LeaveUpdate => {
+                self.updating = None;
+                return;
+            }
             _ => {}
         }
         let question = self.question.take();
@@ -603,6 +696,7 @@ impl Editor {
                 | Edit::Open { discard: true, .. }
                 | Edit::Reload { discard: true }
                 | Edit::Close { discard: true }
+                | Edit::Update { discard: true }
         );
         if discards {
             self.cancel();
@@ -614,7 +708,8 @@ impl Editor {
                 | Edit::NewFlat { .. }
                 | Edit::Open { .. }
                 | Edit::Reload { .. }
-                | Edit::Close { .. } => self.typed.is_some(),
+                | Edit::Close { .. }
+                | Edit::Update { .. } => self.typed.is_some(),
                 Edit::Select(_) => self.typed.is_none(),
                 _ => false,
             };
@@ -665,13 +760,17 @@ impl Editor {
                     self.requests.push(Request::StopPlay);
                 }
             }
+            Edit::Update { discard } => self.update(discard),
             // Done above.
             Edit::Draft { .. }
             | Edit::Type { .. }
             | Edit::Commit
             | Edit::Cancel
             | Edit::Answer(_)
-            | Edit::Dismiss(_) => {}
+            | Edit::Dismiss(_)
+            | Edit::LookForUpdate
+            | Edit::SkipUpdate
+            | Edit::LeaveUpdate => {}
         }
     }
 

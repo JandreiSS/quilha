@@ -9,7 +9,7 @@ use std::fs;
 use std::path::Path;
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2, vec2};
-use quilha_editor::{Edit, Harness, Language, SMALLEST};
+use quilha_editor::{Edit, Harness, Language, Message, Number, Release, SMALLEST};
 use quilha_engine::glam::Vec3;
 use quilha_engine::render::RgbaImage;
 use quilha_engine::scene::{Command, ComponentKind};
@@ -62,6 +62,25 @@ fn photograph(language: Language) {
     room(language);
     beginning(language);
     flat(language);
+    updates(language);
+}
+
+fn updates(language: Language) {
+    let mut editor = open(language, Some(WORKSHOP), (1920, 1080));
+    editor.click("menubar/help").unwrap();
+    save(&mut editor, "menu-help");
+    editor.press(Key::Escape, Modifiers::NONE).unwrap();
+    let notes = Message::new(
+        "- Faster shadows.\n- The door of the workshop closes again.".to_owned(),
+        "- Sombras mais rápidas.\n- A porta da oficina volta a fechar.".to_owned(),
+    );
+    let release = Release {
+        number: Number::parse("0.2.0").unwrap(),
+        notes,
+    };
+    editor.editor_mut().looked_for_update(Ok(Some(release)));
+    editor.leave().unwrap();
+    save(&mut editor, "update");
 }
 
 /// A small 2D scene, with images of the demo of 2D.

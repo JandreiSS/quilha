@@ -12,9 +12,12 @@ use quilha_engine::scene::Document;
 
 use crate::play::{Playing, cannot_play};
 use crate::state::{Editor, Options, Request};
-use crate::texts::{self, Language, Message};
+use crate::texts::{self, Language, Message, note};
+use crate::update::{Fetched, Installed, Number, Release, Source};
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
+/// Of what a thread does.
+type End<T> = Receiver<Result<T, Message>>;
 
 /// Does what an [`Editor`] requests, and tells it the end.
 ///
@@ -25,8 +28,13 @@ pub struct Jobs {
     wake: Wake,
     /// The program that plays, given another one by tests.
     program: fn() -> io::Result<Command>,
-    baking: Option<Receiver<Result<(), Message>>>,
+    baking: Option<End<()>>,
     playing: Option<Playing>,
+    source: Source,
+    installed: Option<Installed>,
+    looking: Option<End<Option<Release>>>,
+    fetching: Option<End<Fetched>>,
+    fetched: Option<Fetched>,
 }
 
 impl Jobs {
@@ -36,6 +44,11 @@ impl Jobs {
             program: || std::env::current_exe().map(Command::new),
             baking: None,
             playing: None,
+            source: Source::chosen(),
+            installed: Installed::here(),
+            looking: None,
+            fetching: None,
+            fetched: None,
         }
     }
 
@@ -43,6 +56,20 @@ impl Jobs {
     /// `quilha-editor`.
     pub fn with_program(self, program: fn() -> io::Result<Command>) -> Self {
         Self { program, ..self }
+    }
+
+    /// Looks for new versions elsewhere, as if the editor was `installed` so.
+    pub fn with_updates(self, source: Source, installed: Option<Installed>) -> Self {
+        Self {
+            source,
+            installed,
+            ..self
+        }
+    }
+
+    /// Whether this editor can put a new version in its place.
+    pub fn can_update(&self) -> bool {
+        self.installed.is_some()
     }
 
     /// Starts what was requested. Returns whether the editor has to close.
@@ -63,6 +90,21 @@ impl Jobs {
                     }
                 }
                 Request::Close => close = true,
+                Request::LookForUpdate => {
+                    let source = self.source.clone();
+                    self.looking = Some(run(Arc::clone(&self.wake), move || {
+                        source.look(Number::of_this())
+                    }));
+                }
+                Request::FetchUpdate(number) => {
+                    if let Err(error) = self.fetch(number) {
+                        editor.update_fetched(Err(error));
+                    }
+                }
+                Request::InstallUpdate => match self.install() {
+                    Ok(()) => close = true,
+                    Err(error) => editor.update_fetched(Err(error)),
+                },
             }
         }
         close
@@ -73,6 +115,14 @@ impl Jobs {
         if let Some(result) = self.baking.as_ref().and_then(|end| end.try_recv().ok()) {
             self.baking = None;
             editor.bake_ended(result);
+        }
+        if let Some(result) = self.looking.as_ref().and_then(|end| end.try_recv().ok()) {
+            self.looking = None;
+            editor.looked_for_update(result);
+        }
+        if let Some(result) = self.fetching.as_ref().and_then(|end| end.try_recv().ok()) {
+            self.fetching = None;
+            editor.update_fetched(result.map(|fetched| self.fetched = Some(fetched)));
         }
         if let Some(result) = self.playing.as_mut().and_then(Playing::ended) {
             self.playing = None;
@@ -97,6 +147,23 @@ impl Jobs {
         Ok(())
     }
 
+    fn fetch(&mut self, number: Number) -> Result<(), Message> {
+        let installed = self.installed.clone().ok_or(note::UPDATE_COMPILED)?;
+        let source = self.source.clone();
+        self.fetching = Some(run(Arc::clone(&self.wake), move || {
+            source.fetch(number, &installed)
+        }));
+        Ok(())
+    }
+
+    fn install(&mut self) -> Result<(), Message> {
+        let installed = self.installed.as_ref().ok_or(note::UPDATE_COMPILED)?;
+        let fetched = self.fetched.take().ok_or(note::UPDATE_NO_NETWORK)?;
+        fetched
+            .install(installed)
+            .map_err(|error| Message::of(|language| texts::update_not_installed(language, &error)))
+    }
+
     fn bake(&mut self, document: Document) {
         self.baking = Some(run(Arc::clone(&self.wake), move || {
             // It opens the GPU by itself, apart from the one of the interface.
@@ -109,10 +176,10 @@ impl Jobs {
 }
 
 /// Runs `work` in a thread. Whatever happens, there is a result, and then `wake`.
-fn run(
+fn run<T: Send + 'static>(
     wake: Wake,
-    work: impl FnOnce() -> Result<(), Message> + Send + 'static,
-) -> Receiver<Result<(), Message>> {
+    work: impl FnOnce() -> Result<T, Message> + Send + 'static,
+) -> End<T> {
     let (sender, end) = channel();
     thread::spawn(move || {
         let result = catch_unwind(AssertUnwindSafe(work));
@@ -138,7 +205,7 @@ mod tests {
     #[test]
     fn a_panic_of_the_thread_is_an_error() {
         let (sender, woken) = channel();
-        let end = run(Arc::new(move || sender.send(()).unwrap()), || {
+        let end = run::<()>(Arc::new(move || sender.send(()).unwrap()), || {
             panic!("the light broke")
         });
         woken.recv().unwrap();

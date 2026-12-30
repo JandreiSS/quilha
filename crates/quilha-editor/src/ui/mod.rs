@@ -239,6 +239,7 @@ pub(crate) enum Act {
     Play,
     Escape,
     Shortcuts,
+    Update,
 }
 
 struct Shortcut {
@@ -511,7 +512,9 @@ impl Interface {
             view: self.panels.viewport.size(),
         };
         let panels = &mut self.panels;
-        let asking = panels.dialog.is_some() || pass.editor.question().is_some();
+        let asking = panels.dialog.is_some()
+            || pass.editor.question().is_some()
+            || pass.editor.updating().is_some();
         let menu = egui::Popup::is_any_open(ui.ctx());
         // What is being dragged is not to be deleted, copied or left behind.
         let dragging = ui.ctx().dragged_id().is_some() || panels.viewport.is_pulling();
@@ -777,11 +780,12 @@ pub(crate) fn way_to(mark: &str) -> Option<String> {
 }
 
 /// What can be reached with [`way_to`], to suggest it.
-pub(crate) const BEHIND: [&str; 6] = [
+pub(crate) const BEHIND: [&str; 7] = [
     "toolbar/new",
     "toolbar/open",
     "toolbar/save-as",
     "toolbar/shortcuts",
+    "toolbar/update",
     "toolbar/language",
     "toolbar/new-2d",
 ];
@@ -853,6 +857,7 @@ impl Panels {
                     });
             }
             Act::Shortcuts => self.dialog = Some(Dialog::Shortcuts),
+            Act::Update => pass.edits.push(Edit::LookForUpdate),
         }
     }
 }

@@ -12,6 +12,11 @@ pub(super) fn cargo() -> Command {
     Command::new(std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo")))
 }
 
+/// The name of the file of a program on this system.
+pub(super) fn executable(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
 /// The folder of the repository, found from the folder of the process.
 pub(super) fn workspace_root() -> Result<PathBuf, CliError> {
     let manifest =
@@ -108,14 +113,40 @@ fn rustflags(folders: &Folders, root: &Path, triple: &str) -> OsString {
     flags.join(std::ffi::OsStr::new("\x1f"))
 }
 
-/// Compiles `quilha-player` in `target/package` and returns the program.
-pub(super) fn build_player(root: &Path, triple: &str) -> Result<PathBuf, CliError> {
+/// What is compiled: a crate, its program, and options of its own.
+pub(super) struct Program {
+    pub package: &'static str,
+    pub name: &'static str,
+    pub features: Option<&'static str>,
+}
+
+pub(super) const PLAYER: Program = Program {
+    package: "quilha-player",
+    name: "quilha-player",
+    features: None,
+};
+
+/// Compiles `programs` in `target/package` and returns where each is.
+pub(super) fn build(
+    root: &Path,
+    triple: &str,
+    programs: &[Program],
+) -> Result<Vec<PathBuf>, CliError> {
     let folders = Folders::of_this_machine()?;
     let target = root.join("target").join("package");
-    tracing::info!("compiling the player for {triple}. The first time takes some minutes");
-    let status = cargo()
+    let names: Vec<&str> = programs.iter().map(|program| program.name).collect();
+    let names = names.join(", ");
+    tracing::info!("compiling {names} for {triple}. The first time takes some minutes");
+    let mut cargo = cargo();
+    cargo.args(["build", "--release"]);
+    for program in programs {
+        cargo.args(["--package", program.package]);
+        if let Some(features) = program.features {
+            cargo.args(["--features", features]);
+        }
+    }
+    let status = cargo
         .current_dir(root)
-        .args(["build", "--package", "quilha-player", "--release"])
         .args(["--offline", "--locked", "--target", triple, "--target-dir"])
         .arg(&target)
         .env("CARGO_ENCODED_RUSTFLAGS", rustflags(&folders, root, triple))
@@ -125,18 +156,19 @@ pub(super) fn build_player(root: &Path, triple: &str) -> Result<PathBuf, CliErro
         .map_err(|error| fail(format!("could not run cargo: {error}")))?;
     if !status.success() {
         return Err(fail(format!(
-            "the player did not compile ({status}). What cargo said is above. If a crate is \
+            "{names} did not compile ({status}). What cargo said is above. If a crate is \
              missing, run `cargo fetch --locked` once, with the network"
         )));
     }
-    let program = target
-        .join(triple)
-        .join("release")
-        .join(format!("quilha-player{}", std::env::consts::EXE_SUFFIX));
-    if !program.is_file() {
-        return Err(fail(format!("cargo did not leave {}", program.display())));
-    }
-    Ok(program)
+    let folder = target.join(triple).join("release");
+    let found = programs.iter().map(|program| {
+        let file = folder.join(executable(program.name));
+        if !file.is_file() {
+            return Err(fail(format!("cargo did not leave {}", file.display())));
+        }
+        Ok(file)
+    });
+    found.collect()
 }
 
 #[cfg(test)]

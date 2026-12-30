@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::gizmo::{Axes, Snap};
 use crate::state::{Colliders, Editor, Options};
 use crate::texts::Language;
+use crate::update::Number;
 use crate::window::SMALLEST;
 
 const VERSION: u32 = 1;
@@ -46,6 +47,8 @@ pub struct Preferences {
     pub panels: PanelSizes,
     /// Whole paths of scenes, from the last to the first.
     pub recent: Vec<String>,
+    /// A version that the person does not want to be told about.
+    pub skipped_update: Option<String>,
 }
 
 /// The renderer does not know how to save its own.
@@ -103,6 +106,7 @@ impl Default for Preferences {
             upscaler: Upscaler::default(),
             panels: PanelSizes::default(),
             recent: Vec::new(),
+            skipped_update: None,
         };
         new.take(&Options::default());
         new
@@ -206,6 +210,7 @@ impl Store {
         self.language = language.unwrap_or(self.language);
         editor.language = self.language;
         let chosen = &self.preferences;
+        editor.skipped_update = chosen.skipped_update.as_deref().and_then(Number::parse);
         let [meters, degrees] = chosen.snap;
         editor.options = Options {
             axes: chosen.axes,
@@ -245,6 +250,7 @@ impl Store {
         let mut now = self.preferences.clone();
         now.take(&editor.options);
         now.panels = panels;
+        now.skipped_update = editor.skipped_update.map(|number| number.to_string());
         if editor.options.lighting == self.lighting {
             now.lighting = self.preferences.lighting;
         } else {
