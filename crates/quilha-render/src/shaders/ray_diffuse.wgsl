@@ -223,9 +223,17 @@ fn fs_spread_2(@builtin(position) position: vec4f) -> @location(0) vec4f {
     return spread_light(position.xy, 2);
 }
 
+// Light of at least this many pictures has little noise left.
+const CALM_PICTURES = 32.0;
+
+// With fewer pixels drawn, each covers more of the surface, and the shadow close to
+// things would be lost: once the light is calm, the last step is shorter, for about
+// the same reach. Before that, it would leave stains.
 @fragment
 fn fs_spread_4(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    return spread_light(position.xy, 4);
+    let count = textureLoad(known_light, vec2i(position.xy), 0).a;
+    let calm = saturate((count - CALM_PICTURES) / 8.0);
+    return spread_light(position.xy, i32(round(mix(4.0, 4.0 / globals.detail.y, calm))));
 }
 
 // The light of the squares, and what each is of.

@@ -86,9 +86,9 @@ fn blurred(pixel: vec2f, gap: f32) -> vec4f {
     let height = dot(point, normal);
     let reach = PLANE_REACH * 0.5 * gap * pixel_size(-point.z);
 
-    // They start 2 pixels before this one in a picture and 1 in the next. Each
+    // They start 2 pixels before this one in some pictures and 1 in others. Each
     // corner is where four of them meet.
-    let first = pixel - 0.5 - 0.5 * gap + f32(u32(globals.paths.x) & 1u);
+    let first = pixel - 0.5 - 0.5 * gap + blur_shift(globals.paths.x);
     var sum = vec4f(0.0);
     for (var i = 0u; i < 4u; i++) {
         let corner = first + gap * vec2f(f32(i & 1u), f32(i >> 1u));

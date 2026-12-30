@@ -205,9 +205,9 @@ fn fs_blur(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let height = dot(point, normal);
     let reach = PLANE_REACH * pixel_size(-point.z);
 
-    // No pixel is in the middle of 4 x 4: they start 2 before it in a picture
-    // and 1 before it in the next. Each corner is where four of them meet.
-    let first = pixel - 1.5 + f32(u32(globals.jitter.z) & 1u);
+    // No pixel is in the middle of 4 x 4: they start 2 before it in some
+    // pictures and 1 before it in others. Each corner is where four of them meet.
+    let first = pixel - 1.5 + blur_shift(globals.jitter.z);
     var color = vec3f(0.0);
     var trust = 0.0;
     var bright = 0.0;

@@ -68,3 +68,13 @@ fn picture_place(point: vec3f) -> vec3f {
     let depth = (range.x - range.z * ahead) / (range.w * ahead - range.y);
     return vec3f((ndc * vec2f(0.5, -0.5) + 0.5) * globals.screen.xy, depth);
 }
+
+// Where the blurs of 4 x 4 pixels start in this picture, 0 or 1 pixel later. It
+// goes every other picture, as the jitter does from the left to the right half of a
+// pixel. With fewer pixels drawn than the final picture has, each of its columns
+// would mostly see one of the two, which shows as stripes. There it goes 0, 1, 1, 0,
+// which keeps in step with neither side of `fine_jitter`, in `temporal.rs`.
+fn blur_shift(picture: f32) -> f32 {
+    let count = u32(picture);
+    return f32(select(count, (count + 1u) >> 1u, globals.detail.y > 1.0) & 1u);
+}
