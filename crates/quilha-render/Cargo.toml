@@ -8,6 +8,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+dlss = ["quilha-experimental/dlss"]
+
 [dependencies]
 ab_glyph.workspace = true
 bytemuck.workspace = true

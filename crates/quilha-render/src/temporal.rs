@@ -12,7 +12,7 @@ use glam::{Mat4, Vec2, Vec3};
 use crate::bloom::pyramid_sizes;
 use crate::offscreen::extent;
 use crate::pipelines::HDR_FORMAT;
-use crate::{Camera, Pose, Projection, Resolution};
+use crate::{Camera, Gpu, Pose, Projection, Resolution};
 
 /// Pictures that make a still one, if all of its pixels are drawn.
 pub(crate) const STILL_SAMPLES: u32 = 16;
@@ -124,6 +124,8 @@ pub(crate) struct Moment {
 pub(crate) struct Temporal {
     /// Of the final picture.
     size: (u32, u32),
+    /// Whether a library writes to the history, instead of a pass.
+    is_lent: bool,
     /// The last result and the one being drawn, which change places.
     history: [wgpu::TextureView; 2],
     /// The last result halved many times, for effects that blur it.
@@ -143,11 +145,11 @@ pub(crate) struct Temporal {
 
 impl Temporal {
     pub fn new(device: &wgpu::Device) -> Self {
-        Self::sized(device, (1, 1))
+        Self::sized(device, (1, 1), false)
     }
 
-    fn sized(device: &wgpu::Device, size: (u32, u32)) -> Self {
-        let texture = |label, (width, height), levels| {
+    fn sized(device: &wgpu::Device, size: (u32, u32), is_lent: bool) -> Self {
+        let texture = |label, (width, height), levels, more| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: extent(width, height),
@@ -156,14 +158,21 @@ impl Temporal {
                 dimension: wgpu::TextureDimension::D2,
                 format: HDR_FORMAT,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | more,
                 view_formats: &[],
             })
         };
-        let history = || texture("history", size, 1).create_view(&Default::default());
+        let none = wgpu::TextureUsages::empty();
+        let lent = if is_lent {
+            wgpu::TextureUsages::STORAGE_BINDING
+        } else {
+            none
+        };
+        let history = || texture("history", size, 1, lent).create_view(&Default::default());
         let sizes = pyramid_sizes(size);
         let levels = sizes.len() as u32;
-        let pyramid = texture("pyramid", sizes[0], levels);
+        let pyramid = texture("pyramid", sizes[0], levels, none);
         // Each is read while the next one is drawn.
         let level = |level| {
             pyramid.create_view(&wgpu::TextureViewDescriptor {
@@ -174,6 +183,7 @@ impl Temporal {
         };
         Self {
             size,
+            is_lent,
             history: [history(), history()],
             pyramid: (0..levels).map(level).collect(),
             whole_pyramid: pyramid.create_view(&Default::default()),
@@ -187,9 +197,13 @@ impl Temporal {
     }
 
     /// Gets ready for the next frame, or for all the pictures of a still one.
-    pub fn begin(&mut self, device: &wgpu::Device, viewpoint: &Viewpoint, is_still: bool) {
-        if self.size != viewpoint.output {
-            *self = Self::sized(device, viewpoint.output);
+    /// `is_lent` is whether a library writes the result.
+    pub fn begin(&mut self, gpu: &Gpu, viewpoint: &Viewpoint, is_still: bool, is_lent: bool) {
+        if (self.size, self.is_lent) != (viewpoint.output, is_lent) {
+            *self = Self::sized(&gpu.device, viewpoint.output, is_lent);
+            if is_lent {
+                self.fill(gpu);
+            }
         }
         let continues = self.last.is_some_and(|last| viewpoint.continues(&last));
         if is_still || !continues {
@@ -197,6 +211,25 @@ impl Temporal {
         }
         self.next_transforms.clear();
         self.next_poses.clear();
+    }
+
+    /// Clears the history. wgpu does it to any texture that it did not see being
+    /// written to, which would erase what the library leaves in it.
+    fn fill(&self, gpu: &Gpu) {
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        for view in &self.history {
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("clear history"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations::default(),
+                })],
+                ..Default::default()
+            });
+        }
+        gpu.queue.submit([encoder.finish()]);
     }
 
     /// The next frame starts again, without a history.

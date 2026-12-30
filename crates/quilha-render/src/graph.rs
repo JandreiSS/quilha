@@ -98,6 +98,8 @@ pub(crate) enum GraphError {
         pass: &'static str,
         texture: &'static str,
     },
+    /// A library refused its part of the frame.
+    Refused { pass: &'static str },
 }
 
 impl fmt::Display for GraphError {
@@ -109,6 +111,7 @@ impl fmt::Display for GraphError {
             Self::ReadWhileWritten { pass, texture } => {
                 write!(f, "pass {pass} reads and writes {texture} at once")
             }
+            Self::Refused { pass } => write!(f, "{pass} could not be recorded"),
         }
     }
 }
@@ -124,18 +127,21 @@ impl Views {
 
 type Draw<'f> = Box<dyn FnOnce(&mut wgpu::RenderPass<'_>, &Views) + 'f>;
 type Record<'f> = Box<dyn FnOnce(&mut wgpu::CommandEncoder) + 'f>;
+type Lend<'f> =
+    Box<dyn FnOnce(&mut wgpu::CommandEncoder, &Views) -> Option<wgpu::CommandBuffer> + 'f>;
 
 /// What runs in one place of the order.
 enum Step<'f> {
     Pass(PassSpec, Draw<'f>),
     Work(&'static str, Record<'f>),
+    Lent(PassSpec, Lend<'f>),
 }
 
 impl Step<'_> {
     /// `None` for work, which has nothing to do with the textures of the graph.
     fn spec(&self) -> Option<&PassSpec> {
         match self {
-            Self::Pass(spec, _) => Some(spec),
+            Self::Pass(spec, _) | Self::Lent(spec, _) => Some(spec),
             Self::Work(..) => None,
         }
     }
@@ -202,6 +208,25 @@ impl<'f> Graph<'f> {
         record: impl FnOnce(&mut wgpu::CommandEncoder) + 'f,
     ) {
         self.steps.push(Step::Work(label, Box::new(record)));
+    }
+
+    /// A pass that a library records in commands of its own, which go to the queue
+    /// right after everything before it. `record` may still add to that. It fills
+    /// `target`, and `None` from it means that the frame cannot go on.
+    pub fn lend(
+        &mut self,
+        label: &'static str,
+        reads: Vec<TextureId>,
+        target: TextureId,
+        record: impl FnOnce(&mut wgpu::CommandEncoder, &Views) -> Option<wgpu::CommandBuffer> + 'f,
+    ) {
+        let spec = PassSpec {
+            label,
+            colors: vec![ColorOutput::new(target)],
+            depth: None,
+            reads,
+        };
+        self.steps.push(Step::Lent(spec, Box::new(record)));
     }
 
     /// The passes, with their places among the steps.
@@ -280,14 +305,17 @@ impl<'f> Graph<'f> {
         }
     }
 
-    /// Records every step in `encoder`, measuring them if there is a `profiler`.
+    /// Records every step, measuring them if there is a `profiler`. Returns the
+    /// commands in order, to go to the queue in a single submission.
     pub fn execute(
         self,
         gpu: &Gpu,
         pool: &mut TexturePool,
         mut profiler: Option<&mut Profiler>,
-        encoder: &mut wgpu::CommandEncoder,
-    ) -> Result<(), GraphError> {
+    ) -> Result<Vec<wgpu::CommandBuffer>, GraphError> {
+        let new_encoder = || gpu.device.create_command_encoder(&Default::default());
+        let mut encoder = new_encoder();
+        let mut finished = Vec::new();
         let mut plan = self.plan()?.into_iter();
         let views = self
             .textures
@@ -311,11 +339,26 @@ impl<'f> Graph<'f> {
                 Step::Pass(pass, draw) => (pass, draw),
                 Step::Work(label, record) => {
                     if let Some(profiler) = &profiler {
-                        profiler.start_work(encoder);
+                        profiler.start_work(&mut encoder);
                     }
-                    record(encoder);
+                    record(&mut encoder);
                     if let Some((profiler, start)) = profiler.as_mut().zip(start) {
-                        profiler.end_work(encoder, label, start);
+                        profiler.end_work(&mut encoder, label, start);
+                    }
+                    continue;
+                }
+                Step::Lent(PassSpec { label, .. }, record) => {
+                    // It has operations too, but the library decides them.
+                    plan.next();
+                    if let Some(profiler) = &profiler {
+                        profiler.start_work(&mut encoder);
+                    }
+                    let refused = GraphError::Refused { pass: label };
+                    let lent = record(&mut encoder, &views).ok_or(refused)?;
+                    let before = std::mem::replace(&mut encoder, new_encoder());
+                    finished.extend([before.finish(), lent]);
+                    if let Some((profiler, start)) = profiler.as_mut().zip(start) {
+                        profiler.end_work(&mut encoder, label, start);
                     }
                     continue;
                 }
@@ -355,9 +398,10 @@ impl<'f> Graph<'f> {
             }
         }
         if let Some(profiler) = profiler {
-            profiler.finish(encoder);
+            profiler.finish(&mut encoder);
         }
-        Ok(())
+        finished.push(encoder.finish());
+        Ok(finished)
     }
 }
 

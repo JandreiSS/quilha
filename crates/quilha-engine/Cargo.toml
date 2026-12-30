@@ -8,6 +8,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+dlss = ["quilha-render/dlss"]
+
 [dependencies]
 quilha-core.workspace = true
 quilha-assets.workspace = true

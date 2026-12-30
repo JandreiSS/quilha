@@ -4,6 +4,8 @@
 //! wgpu only takes this agreement from an `unsafe` function. Everything else in
 //! Quilha forbids `unsafe`, so the call lives alone in this crate.
 
+pub mod dlss;
+
 /// Lets a device be opened with features named `EXPERIMENTAL`. By itself it
 /// turns nothing on.
 #[allow(unsafe_code)]

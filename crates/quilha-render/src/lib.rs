@@ -33,6 +33,7 @@ mod surface;
 mod temporal;
 mod texture;
 mod uniforms;
+mod upscaler;
 
 pub use error::RenderError;
 pub use gpu::{Gpu, GpuInfo};
@@ -54,3 +55,4 @@ pub use scene::{
 pub use sprites::{Sprite, SpriteSheet};
 pub use surface::WindowSurface;
 pub use texture::{ColorSpace, Filter, Sampling, TextureData, Wrap};
+pub use upscaler::Upscaler;

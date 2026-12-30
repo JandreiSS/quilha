@@ -37,14 +37,16 @@ use crate::shadows::{
 };
 use crate::sprites::SpritePainter;
 use crate::temporal::{
-    STILL_SAMPLES, Step, TRACED_WARM_UP, Temporal, Viewpoint, WARM_UP, still_samples,
+    Moment, STILL_SAMPLES, Step, TRACED_WARM_UP, Temporal, Viewpoint, WARM_UP, still_samples,
 };
 use crate::texture::{MipmapGenerator, Texture};
 use crate::uniforms::{Globals, GpuLight, Instance, is_mirrored};
+use crate::upscaler::{self, DlssUpscaler};
 use crate::{
     BakedLight, ColorSpace, Effects, FrameTimings, Gpu, Light, LightHandle, Lighting, MaterialData,
     MaterialHandle, MeshData, MeshHandle, MeshInstance, Pose, RenderError, Resolution, Sampling,
-    Scene, Shape, Sky, SpriteImageId, SpriteSheet, TextureData, TextureHandle, VertexJoints, View,
+    Scene, Shape, Sky, SpriteImageId, SpriteSheet, TextureData, TextureHandle, Upscaler,
+    VertexJoints, View,
 };
 
 const TRIANGLE_BACKGROUND: wgpu::Color = wgpu::Color {
@@ -117,6 +119,11 @@ pub struct Renderer {
     /// The one asked for. [`Renderer::traces`] tells whether it is possible.
     lighting: Lighting,
     resolution: Resolution,
+    /// The one asked for. `dlss` tells whether it works.
+    upscaler: Upscaler,
+    /// The one of the last frame.
+    upscaler_in_use: Upscaler,
+    dlss: DlssUpscaler,
     no_rays_reported: bool,
     /// Only while the light is traced.
     rays: Option<Rays>,
@@ -337,6 +344,9 @@ impl Renderer {
             excess_shadows_reported: false,
             lighting: Lighting::default(),
             resolution: Resolution::default(),
+            upscaler: Upscaler::default(),
+            upscaler_in_use: Upscaler::default(),
+            dlss: DlssUpscaler::default(),
             no_rays_reported: false,
             rays: None,
             ray_pipelines: None,
@@ -504,6 +514,27 @@ impl Renderer {
 
     pub fn resolution(&self) -> Resolution {
         self.resolution
+    }
+
+    /// Chooses who joins the pictures so far, starting with the next frame. Without
+    /// DLSS it goes on as [`Upscaler::Own`] and says why in the log, once.
+    pub fn set_upscaler(&mut self, upscaler: Upscaler) {
+        if self.upscaler != upscaler {
+            self.upscaler = upscaler;
+            // Each has a history that the other knows nothing about.
+            self.temporal.cut();
+            self.dlss.rest();
+        }
+    }
+
+    /// The last one asked for, even if it does not work here.
+    pub fn upscaler(&self) -> Upscaler {
+        self.upscaler
+    }
+
+    /// The one that joined the last frame.
+    pub fn upscaler_in_use(&self) -> Upscaler {
+        self.upscaler_in_use
     }
 
     /// Whether the next picture traces rays.
@@ -789,6 +820,15 @@ impl Renderer {
             Purpose::Reference(_) => Resolution::Native,
             _ => self.resolution,
         };
+        let has_dlss = self.upscaler == Upscaler::Dlss
+            && purpose == Purpose::Frame
+            && matches!(view, View::Scene(scene) if scene.backdrop.is_none())
+            && self.dlss.prepare(gpu, size, resolution);
+        self.upscaler_in_use = if has_dlss {
+            Upscaler::Dlss
+        } else {
+            Upscaler::Own
+        };
         let prepared = match view {
             View::Triangle => {
                 self.temporal.cut();
@@ -805,7 +845,7 @@ impl Renderer {
             View::Scene(scene) => {
                 let viewpoint = Viewpoint::at(&scene.camera, size, resolution);
                 let size = viewpoint.size;
-                self.temporal.begin(&gpu.device, &viewpoint, is_still);
+                self.temporal.begin(gpu, &viewpoint, is_still, has_dlss);
                 self.upload_flat(gpu, scene, &viewpoint);
                 let globals = self.upload(gpu, scene, &viewpoint);
                 self.is_traced = match purpose {
@@ -826,14 +866,16 @@ impl Renderer {
             .map_or(size, |(_, viewpoint)| viewpoint.size);
         let pictures = pictures_of(view, purpose, size, self.is_traced, resolution);
         for (index, &(step, mut order)) in pictures.iter().enumerate() {
+            let mut moment = None;
             if let Some((globals, viewpoint)) = &prepared {
-                let moment = self.temporal.moment(step, viewpoint);
-                let globals = globals.at(&moment);
+                let now = self.temporal.moment(step, viewpoint);
+                let globals = globals.at(&now);
                 let globals = match order.paths {
                     Some(paths) => globals.with(paths),
-                    None if moment.is_still => globals.after(index as u32),
-                    None => globals.after(moment.count),
+                    None if now.is_still => globals.after(index as u32),
+                    None => globals.after(now.count),
                 };
+                moment = Some(now);
                 // Reaches the GPU along with the next submission.
                 gpu.queue
                     .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
@@ -846,15 +888,24 @@ impl Renderer {
                 self.find_still_light(gpu, &scene.sky)?;
                 order.is_first = false;
             }
-            let mut encoder = gpu.device.create_command_encoder(&Default::default());
             // Out of `self` while the passes borrow it.
             let mut pool = std::mem::take(&mut self.pool);
+            let mut dlss = std::mem::take(&mut self.dlss);
+            let lent = moment.filter(|_| has_dlss).map(|now| (&mut dlss, now));
             let recorded = self
-                .passes(gpu, target, [drawn, size], view, order)
-                .execute(gpu, &mut pool, profiler.as_deref_mut(), &mut encoder);
+                .passes(gpu, target, [drawn, size], view, order, lent)
+                .execute(gpu, &mut pool, profiler.as_deref_mut());
             self.pool = pool;
-            recorded.map_err(|error: GraphError| RenderError::Passes(error.to_string()))?;
-            gpu.queue.submit([encoder.finish()]);
+            self.dlss = dlss;
+            if has_dlss && matches!(recorded, Err(GraphError::Refused { .. })) {
+                // Nothing went to the queue, not even what the rays count on. DLSS is
+                // over, so this happens once.
+                self.discard_frame();
+                return self.draw(gpu, target, size, view, purpose, profiler);
+            }
+            let commands =
+                recorded.map_err(|error: GraphError| RenderError::Passes(error.to_string()))?;
+            gpu.queue.submit(commands);
             if let View::Scene(scene) = view
                 && prepared.is_some()
             {
@@ -895,12 +946,11 @@ impl Renderer {
             graph
         });
         for graph in std::iter::once(first).chain(parts) {
-            let mut encoder = gpu.device.create_command_encoder(&Default::default());
             // They write to no texture of the pool, which stays as it is.
-            graph
-                .execute(gpu, &mut TexturePool::default(), None, &mut encoder)
+            let commands = graph
+                .execute(gpu, &mut TexturePool::default(), None)
                 .map_err(|error| RenderError::Passes(error.to_string()))?;
-            gpu.queue.submit([encoder.finish()]);
+            gpu.queue.submit(commands);
             gpu.wait()?;
         }
         Ok(())
@@ -925,7 +975,8 @@ impl Renderer {
     }
 
     /// Everything a picture draws, from the first pass to `target`. The sizes are of
-    /// what is drawn in 3D and of the final picture.
+    /// what is drawn in 3D and of the final picture. With `dlss`, it joins the
+    /// pictures.
     fn passes<'f>(
         &'f self,
         gpu: &'f Gpu,
@@ -933,6 +984,7 @@ impl Renderer {
         [size, output]: [(u32, u32); 2],
         view: View<'_>,
         order: Order,
+        dlss: Option<(&'f mut DlssUpscaler, Moment)>,
     ) -> Graph<'f> {
         let mut graph = Graph::default();
         let target = graph.import("target", target);
@@ -1047,7 +1099,18 @@ impl Renderer {
                     fog::passes(&mut graph, screen, lit, pipelines, size, [depth, hdr]);
                 }
                 let inputs = [hdr, history, depth, motion];
-                if size == output {
+                if let Some((dlss, moment)) = dlss {
+                    let reads = vec![hdr, depth, motion];
+                    graph.lend("dlss", reads, joined, move |before, views| {
+                        let textures = upscaler::Textures {
+                            color: views.get(hdr),
+                            depth: views.get(depth),
+                            motion: views.get(motion),
+                            output: views.get(joined),
+                        };
+                        dlss.record(gpu, &textures, &moment, before)
+                    });
+                } else if size == output {
                     let temporal = &pipelines.temporal;
                     screen.pass(&mut graph, "temporal", temporal, &inputs, joined);
                 } else {
@@ -2345,7 +2408,7 @@ mod tests {
         let mut last = |pose: &Pose, shot| {
             let camera = crate::Camera { shot, ..camera };
             let viewpoint = Viewpoint::new(&camera, (4, 4));
-            temporal.begin(&gpu.device, &viewpoint, false);
+            temporal.begin(&gpu, &viewpoint, false, false);
             let last = temporal.previous_pose(pose).to_vec();
             temporal.advance(Step::Frame, &viewpoint);
             last
@@ -2610,5 +2673,50 @@ mod tests {
             actual[0].abs_diff(expected[0]) <= 2,
             "{actual:?}, {expected:?}"
         );
+    }
+
+    /// What the rays built for the frame that was refused never ran.
+    #[cfg(feature = "dlss")]
+    #[test]
+    fn a_frame_that_dlss_refuses_is_drawn_from_the_start_without_it() {
+        let Some(gpu) = open_gpu() else { return };
+        if let Some(reason) = gpu.no_dlss() {
+            eprintln!("SKIPPED: {reason}");
+            return;
+        }
+        let ball = Object {
+            shape: Shape::Sphere,
+            transform: Mat4::from_translation(Vec3::NEG_Z * 4.0),
+            ..Default::default()
+        };
+        let scene = Scene {
+            objects: vec![ball],
+            ..Default::default()
+        };
+        let target = OffscreenTarget::new(&gpu, 96, 64).unwrap();
+        // At the first frame, and with frames before it.
+        for before in [0, 2] {
+            let [mut own, mut broken] = Upscaler::ALL.map(|upscaler| {
+                let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+                renderer.set_lighting(Lighting::Traced);
+                renderer.set_resolution(Resolution::Quality);
+                renderer.set_upscaler(upscaler);
+                renderer
+            });
+            let frame = |renderer: &mut Renderer| {
+                let image = target.frame(&gpu, renderer, View::Scene(&scene));
+                image.unwrap()
+            };
+            for _ in 0..before {
+                frame(&mut broken);
+                assert_eq!(broken.upscaler_in_use(), Upscaler::Dlss);
+            }
+            broken.dlss.breaks = true;
+            for index in 0..4 {
+                let same = frame(&mut own) == frame(&mut broken);
+                assert!(same, "frame {index} after {before}");
+                assert_eq!(broken.upscaler_in_use(), Upscaler::Own);
+            }
+        }
     }
 }

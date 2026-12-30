@@ -2,6 +2,8 @@ use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, OnceLock};
 
+use quilha_experimental::dlss;
+
 use crate::{RenderError, WindowSurface};
 
 /// Used when the GPU has them; nothing may depend on them.
@@ -23,6 +25,9 @@ const RAY_STORAGE_BUFFERS: u32 = 16;
 /// Set to 0, opens every GPU as if it could not trace rays.
 const RAY_VARIABLE: &str = "QUILHA_RAY_QUERY";
 
+/// Set to 0, opens every GPU as if it had no DLSS.
+const DLSS_VARIABLE: &str = "QUILHA_DLSS";
+
 /// What [`Gpu::check_alive`] sends to the GPU and expects back. Any number but 0,
 /// which is what a buffer that no one wrote to has.
 const SIGN_OF_LIFE: u32 = 0x5155_494C;
@@ -35,6 +40,8 @@ pub struct Gpu {
     pub(crate) queue: wgpu::Queue,
     /// Why it cannot trace rays, if it cannot.
     no_rays: Option<String>,
+    /// Why it has no DLSS, if it does not.
+    no_dlss: Option<String>,
     /// Why the device was lost, once that happens.
     lost: Arc<OnceLock<String>>,
 }
@@ -78,6 +85,23 @@ fn backend_choice() -> Option<String> {
     std::env::var("WGPU_BACKEND").ok()
 }
 
+/// Opens an instance, with what DLSS needs if it can be used, or else why not.
+fn open_instance(descriptor: wgpu::InstanceDescriptor) -> (wgpu::Instance, Option<String>) {
+    let variable = std::env::var(DLSS_VARIABLE).ok();
+    let is_off = variable.is_some_and(|value| value.trim() == "0");
+    let opened = if is_off {
+        Err(format!("{DLSS_VARIABLE} is 0"))
+    } else if descriptor.backends == wgpu::Backends::VULKAN {
+        dlss::create_instance(&descriptor)
+    } else {
+        Err("Quilha only has it on Vulkan".to_owned())
+    };
+    match opened {
+        Ok(instance) => (instance, None),
+        Err(reason) => (wgpu::Instance::new(descriptor), Some(reason)),
+    }
+}
+
 impl Gpu {
     /// Opens the GPU without a window, for captures and tests.
     pub fn headless() -> Result<Self, RenderError> {
@@ -89,9 +113,9 @@ impl Gpu {
         for &backends in &candidates {
             let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
             desc.backends = backends;
-            let instance = wgpu::Instance::new(desc);
+            let (instance, no_dlss) = open_instance(desc);
             if let Some(adapter) = request_adapter(&instance, None) {
-                return Self::open(instance, adapter, optional);
+                return Self::open(instance, adapter, optional, no_dlss);
             }
         }
         Err(no_adapter(&candidates))
@@ -114,7 +138,7 @@ impl Gpu {
                 display.clone(),
             ));
             desc.backends = backends;
-            let instance = wgpu::Instance::new(desc);
+            let (instance, no_dlss) = open_instance(desc);
             let surface = match instance.create_surface(window.clone()) {
                 Ok(surface) => surface,
                 Err(error) => {
@@ -123,7 +147,7 @@ impl Gpu {
                 }
             };
             if let Some(adapter) = request_adapter(&instance, Some(&surface)) {
-                let gpu = Self::open(instance, adapter, OPTIONAL_FEATURES)?;
+                let gpu = Self::open(instance, adapter, OPTIONAL_FEATURES, no_dlss)?;
                 let surface = WindowSurface::new(&gpu, surface, window, size)?;
                 return Ok((gpu, surface));
             }
@@ -138,6 +162,7 @@ impl Gpu {
         instance: wgpu::Instance,
         adapter: wgpu::Adapter,
         optional: wgpu::Features,
+        mut no_dlss: Option<String>,
     ) -> Result<Self, RenderError> {
         let variable = std::env::var(RAY_VARIABLE).ok();
         let mut no_rays = missing_rays(
@@ -153,7 +178,7 @@ impl Gpu {
             max_storage_buffer_binding_size: available.max_storage_buffer_binding_size,
             ..Default::default()
         };
-        let request = |has_rays: bool| {
+        let mut request = |has_rays: bool| {
             let mut descriptor = wgpu::DeviceDescriptor {
                 label: Some("quilha"),
                 required_features: adapter.features() & (optional - RAY_FEATURES),
@@ -175,6 +200,12 @@ impl Gpu {
                         .clone()
                         .using_acceleration_structure_values(available.clone())
                 };
+            }
+            if no_dlss.is_none() {
+                match dlss::request_device(&adapter, &descriptor) {
+                    Ok(opened) => return Ok(opened),
+                    Err(reason) => no_dlss = Some(reason),
+                }
             }
             pollster::block_on(adapter.request_device(&descriptor))
         };
@@ -203,6 +234,7 @@ impl Gpu {
             device,
             queue,
             no_rays,
+            no_dlss,
             lost,
         };
         tracing::info!("GPU: {}", gpu.info());
@@ -212,6 +244,12 @@ impl Gpu {
     /// Why this GPU cannot trace rays, or `None` if it can.
     pub fn no_ray_tracing(&self) -> Option<&str> {
         self.no_rays.as_deref()
+    }
+
+    /// Why this GPU cannot use [`Upscaler::Dlss`](crate::Upscaler::Dlss), or `None`
+    /// if it seems to: the library of NVIDIA is only loaded once it is asked for.
+    pub fn no_dlss(&self) -> Option<&str> {
+        self.no_dlss.as_deref()
     }
 
     /// For drawing along with a [`Renderer`](crate::Renderer), as a user
