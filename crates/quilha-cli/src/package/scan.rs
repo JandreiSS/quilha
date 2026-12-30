@@ -89,8 +89,9 @@ impl Needles {
             }
             add(text, what, shallow);
         }
-        if let Some(user) = folders.home.file_name() {
-            let user = user.to_string_lossy();
+        // Not `file_name`, which on Linux does not take `\` for a separator.
+        let home = folders.home.to_string_lossy();
+        if let Some(user) = home.rsplit(['/', '\\']).find(|part| !part.is_empty()) {
             let distinctive = user.chars().count() >= SHORTEST
                 && !COMMON_NAMES.contains(&user.to_lowercase().as_str());
             // Between separators: alone it could be any word.
