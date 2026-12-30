@@ -245,7 +245,8 @@ impl Temporal {
 
     /// The light of the next frame is another, but everything is where it was. What
     /// was joined so far has good edges, so it stays, and counts as few pictures for
-    /// the new light to take over soon.
+    /// the new light to take over soon. DLSS keeps its own history and is not told: it
+    /// takes the new light in as fast, and starting over would only cost the edges.
     pub fn doubt(&mut self) {
         self.frames = self.frames.min(DOUBTED_FRAMES);
     }

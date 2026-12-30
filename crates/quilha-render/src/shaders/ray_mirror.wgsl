@@ -180,6 +180,8 @@ const LEAST_SPREAD = 1.5;
 const MOST_SPREAD = 4.0;
 // With fewer neighbors than this on the same surface, they say little of it.
 const ENOUGH_AROUND = 4.0;
+// And as they do not tell what is old, fewer pictures are joined.
+const MOST_JOINED_ALONE = 16.0;
 // A rough reflection of fewer pictures than this is still too noisy to be trusted.
 const TRUSTED_PICTURES = 4.0;
 
@@ -269,7 +271,8 @@ fn fs_mirror_history(@builtin(position) position: vec4f) -> Joined {
         return joined(own_weighted, own.a, rough, surface.xy, ahead);
     }
     old /= total;
-    count = min(count / total + own.a, mix(LEAST_JOINED, MOST_JOINED, rough));
+    let most = select(MOST_JOINED, MOST_JOINED_ALONE, near_count < ENOUGH_AROUND);
+    count = min(count / total + own.a, mix(LEAST_JOINED, most, rough));
     if near_count > 0.0 {
         mean /= near_count;
         squares /= near_count;
