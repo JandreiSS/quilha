@@ -42,6 +42,9 @@ pub(crate) enum Step {
     Still { sample: u32, has_last: bool },
 }
 
+/// What a history with another light is worth. See [`Temporal::doubt`].
+const DOUBTED_FRAMES: u32 = 3;
+
 /// How a camera shows the scene, before any jitter.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Viewpoint {
@@ -238,6 +241,13 @@ impl Temporal {
         self.frames = 0;
         self.transforms.clear();
         self.poses.clear();
+    }
+
+    /// The light of the next frame is another, but everything is where it was. What
+    /// was joined so far has good edges, so it stays, and counts as few pictures for
+    /// the new light to take over soon.
+    pub fn doubt(&mut self) {
+        self.frames = self.frames.min(DOUBTED_FRAMES);
     }
 
     /// Where the thing with this key was in the last frame. What is new, or has

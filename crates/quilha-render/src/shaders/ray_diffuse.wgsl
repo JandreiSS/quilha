@@ -82,14 +82,7 @@ fn fs_diffuse_history(@builtin(position) position: vec4f) -> Joined {
     let part = place - corner;
 
     let normal = unpack_direction(packed);
-    let looking = view_direction(vec2f(pixel) + 0.5);
-    let world = world_place(view_position(vec2f(pixel) + 0.5, depth));
-    // Without perspective, the depth of the past is not known, and changes little.
-    let w = (globals.previous_view_projection * vec4f(world, 1.0)).w;
-    let expected = mix(ahead, w, globals.lens.z);
-    // On slopes, what is a texel away is much farther.
-    let front = max(abs(dot(normal, world_direction(looking))), 0.05);
-    let reach = expected * 0.02 + 4.0 * pixel_size(expected) / front;
+    let past = past_of(vec2f(pixel) + 0.5, depth, normal);
 
     var slow = vec4f(0.0);
     var quick = vec3f(0.0);
@@ -107,7 +100,7 @@ fn fs_diffuse_history(@builtin(position) position: vec4f) -> Joined {
             continue;
         }
         let other = textureLoad(last_guide, at, 0);
-        if other.z == 0.0 || abs(other.z - expected) > reach || dot(unpack_direction(other.xy), normal) < 0.7 {
+        if !is_same_surface(other, normal, past.expected, past.reach) {
             continue;
         }
         let shares = select(1.0 - part, part, side == vec2i(1));
@@ -178,7 +171,7 @@ fn likeness(normal: vec3f, away: vec3f, reach: f32, other_normal: vec3f) -> f32 
 }
 
 // Averages pixels of the same surface, `step` apart. Three of these in a row, each
-// with twice the step, reach far with few readings. From Dammertz et al. 2010.
+// with a longer step, reach far with few readings. From Dammertz et al. 2010.
 fn spread_light(position: vec2f, step: i32) -> vec4f {
     let cell = vec2i(position);
     let own = textureLoad(known_light, cell, 0);
@@ -188,7 +181,8 @@ fn spread_light(position: vec2f, step: i32) -> vec4f {
     }
     let normal = (globals.view * vec4f(unpack_direction(guide.xy), 0.0)).xyz;
     let point = ahead_position(square_pixel(cell), guide.z);
-    let reach = 4.0 * f32(step) * pixel_size(guide.z);
+    // The longest steps would reach what is in front of the surface.
+    let reach = 4.0 * f32(min(step, 4)) * pixel_size(guide.z);
     let end = vec2i(textureDimensions(known_light)) - 1;
     let kernel = array(0.375, 0.25, 0.0625);
     var sum = own.rgb * kernel[0] * kernel[0];
@@ -213,6 +207,24 @@ fn spread_light(position: vec2f, step: i32) -> vec4f {
     return vec4f(sum / total, own.a);
 }
 
+// Light of this many pictures starts to have less noise, and of this many has little.
+const CALMER_PICTURES = 4.0;
+const CALM_PICTURES = 14.0;
+// The steps of the second and the third filter for light with a lot of noise. What
+// just came into the picture has few rays, and a short reach would leave stains. For
+// longer than that, it would take the soft shadows of a room.
+const NOISY_STEPS = vec2f(4.0, 14.0);
+
+// How far the noise is from gone, from 1 to 0.
+fn noise_left(position: vec2f) -> f32 {
+    // The pictures of a still one are joined later, which takes the noise away.
+    if globals.temporal.z == 1.0 {
+        return 0.0;
+    }
+    let count = textureLoad(known_light, vec2i(position), 0).a;
+    return saturate((CALM_PICTURES - count) / (CALM_PICTURES - CALMER_PICTURES));
+}
+
 @fragment
 fn fs_spread_1(@builtin(position) position: vec4f) -> @location(0) vec4f {
     return spread_light(position.xy, 1);
@@ -220,20 +232,16 @@ fn fs_spread_1(@builtin(position) position: vec4f) -> @location(0) vec4f {
 
 @fragment
 fn fs_spread_2(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    return spread_light(position.xy, 2);
+    return spread_light(position.xy, i32(round(mix(2.0, NOISY_STEPS.x, noise_left(position.xy)))));
 }
-
-// Light of at least this many pictures has little noise left.
-const CALM_PICTURES = 32.0;
 
 // With fewer pixels drawn, each covers more of the surface, and the shadow close to
 // things would be lost: once the light is calm, the last step is shorter, for about
-// the same reach. Before that, it would leave stains.
+// the same reach.
 @fragment
-fn fs_spread_4(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    let count = textureLoad(known_light, vec2i(position.xy), 0).a;
-    let calm = saturate((count - CALM_PICTURES) / 8.0);
-    return spread_light(position.xy, i32(round(mix(4.0, 4.0 / globals.detail.y, calm))));
+fn fs_spread_3(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let step = mix(4.0 / globals.detail.y, NOISY_STEPS.y, noise_left(position.xy));
+    return spread_light(position.xy, i32(round(step)));
 }
 
 // The light of the squares, and what each is of.

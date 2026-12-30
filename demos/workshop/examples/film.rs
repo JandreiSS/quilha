@@ -6,14 +6,14 @@
 //! saves the 20 frames after step 200. `still.png` is a capture of the last,
 //! which it should look like. Two more arguments are the lighting, `baked` or
 //! `traced`, and the resolution, which `still.png` does not follow: it is always
-//! `native`.
+//! `native`. A script that changes them in the menu, as `light.ron`, is followed.
 
 use std::error::Error;
 use std::path::Path;
 
 use quilha_engine::render::{Gpu, OffscreenTarget, Renderer, Resolution};
 use quilha_engine::scene::Document;
-use quilha_engine::{App, InputScript};
+use quilha_engine::{App, InputScript, follow_choices};
 
 const DT: f32 = 1.0 / 60.0;
 /// Frames drawn and not saved, for what builds up over time.
@@ -51,6 +51,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     for (step, input) in script.inputs().take(skip + frames).enumerate() {
         game.update(&input, DT);
+        // The script may choose others in the menu.
+        follow_choices(&game, &mut renderer);
         if step + WARMUP < skip {
             continue;
         }

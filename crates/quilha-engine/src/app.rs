@@ -84,7 +84,9 @@ pub trait App {
 }
 
 /// Draws with the lighting, the resolution and the upscaler `app` asks for, if it does.
-pub(crate) fn follow_choices(app: &dyn App, renderer: &mut Renderer) {
+/// [`run`](crate::run) does it after every update. Whoever draws an app in another way
+/// has to do it too.
+pub fn follow_choices(app: &dyn App, renderer: &mut Renderer) {
     if let Some(resolution) = app.resolution() {
         renderer.set_resolution(resolution);
     }

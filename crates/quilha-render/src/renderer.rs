@@ -485,8 +485,8 @@ impl Renderer {
     pub fn set_lighting(&mut self, lighting: Lighting) {
         if self.lighting != lighting {
             self.lighting = lighting;
-            // What was accumulated has the other light in it.
-            self.temporal.cut();
+            // What the rays joined goes away along with them.
+            self.temporal.doubt();
         }
     }
 

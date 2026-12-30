@@ -565,6 +565,71 @@ fn a_ball_of_metal_shines_the_same_with_fewer_pixels() {
     }
 }
 
+/// The side of something dark in front of a bright sky, almost level.
+fn slope() -> Scene {
+    let slab = Object {
+        shape: Shape::Cube,
+        transform: Mat4::from_rotation_z(0.13)
+            * Mat4::from_translation(Vec3::new(0.0, -10.0, -DISTANCE))
+            * Mat4::from_scale(Vec3::new(40.0, 20.0, 0.1)),
+        material: Material {
+            color: Vec3::splat(0.05),
+            roughness: 1.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    scene(ORTHOGRAPHIC, vec![slab])
+}
+
+/// No other picture tells where an edge is between the pixels.
+#[test]
+fn the_first_frame_with_fewer_pixels_has_no_steps_along_an_edge() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let scene = slope();
+    let whole = studio.still(&scene);
+    for resolution in FEWER {
+        studio.renderer.set_resolution(resolution);
+        let first = difference(&studio.frame(&scene), &whole);
+        println!("{resolution}: {first}");
+        assert!(first < 0.35, "{resolution}: {first}");
+    }
+}
+
+/// Everything is where it was, so what is known of the edges is still good.
+#[test]
+fn a_change_of_lighting_keeps_the_edges() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    if !rays::can_trace(studio.gpu.no_ray_tracing()) {
+        return;
+    }
+    let scene = scene(ORTHOGRAPHIC, tiles(ORTHOGRAPHIC, Vec3::ZERO));
+    for resolution in [Resolution::Native, Resolution::Performance] {
+        studio.renderer = Renderer::new(&studio.gpu, OffscreenTarget::FORMAT);
+        studio.renderer.set_resolution(resolution);
+        for lighting in [Lighting::Traced, Lighting::Baked] {
+            studio.renderer.set_lighting(lighting);
+            let whole = studio.still(&scene);
+            let cut = difference(&studio.frame(&scene), &whole);
+            studio.renderer.set_lighting(match lighting {
+                Lighting::Baked => Lighting::Traced,
+                Lighting::Traced => Lighting::Baked,
+            });
+            studio.film(40, |_| scene.clone());
+            studio.renderer.set_lighting(lighting);
+            let first = difference(&studio.frame(&scene), &whole);
+            let later = difference(&studio.film(30, |_| scene.clone()), &whole);
+            println!("{resolution} {lighting}: {cut} {first} {later}");
+            assert!(first < 0.7 * cut, "{resolution} {lighting}: {cut} {first}");
+            assert!(later < 0.7 * cut, "{resolution} {lighting}: {cut} {later}");
+        }
+    }
+}
+
 /// Nothing of how a picture was drawn before may show in one with another
 /// resolution, nor in a still one.
 #[test]

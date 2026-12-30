@@ -33,6 +33,30 @@ fn ray_start(spot: Spot) -> vec3f {
     return off_surface(spot.position, spot.normal) + (spot.normal + spot.to_camera) * spot.pixel * 0.1;
 }
 
+// Where a surface was in the last picture.
+struct Past {
+    // Meters ahead of the camera of then.
+    expected: f32,
+    // How far from there it may have been.
+    reach: f32,
+}
+
+// Of a place of the picture. `depth` is not that of the sky.
+fn past_of(position: vec2f, depth: f32, normal: vec3f) -> Past {
+    // Without perspective, the depth of the past is not known, and changes little.
+    let w = (globals.previous_view_projection * vec4f(world_place(view_position(position, depth)), 1.0)).w;
+    let expected = mix(linear_depth(depth), w, globals.lens.z);
+    // On slopes, what is a texel away is much farther.
+    let front = max(abs(dot(normal, world_direction(view_direction(position)))), 0.05);
+    return Past(expected, expected * 0.02 + 4.0 * pixel_size(expected) / front);
+}
+
+// Whether what the last picture had somewhere is of the surface with this normal.
+// `guide` has the normal in xy and, in z, the meters ahead of the camera, 0 in the sky.
+fn is_same_surface(guide: vec4f, normal: vec3f, expected: f32, reach: f32) -> bool {
+    return guide.z != 0.0 && abs(guide.z - expected) <= reach && dot(unpack_direction(guide.xy), normal) >= 0.7;
+}
+
 // The place of a pixel along a curve that fills squares of 64 x 64 of them. What
 // is close along it is also close in the picture. By David Hilbert.
 fn place_along_curve(pixel: vec2u) -> u32 {
