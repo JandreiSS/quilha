@@ -24,7 +24,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # Hosted machines have no real GPU, and reference images depend on the
       # vendor, so image tests run on developer machines (QUILHA_REQUIRE_GPU=1).
-      - run: cargo test --workspace --locked --lib --bins
+      - run: cargo test --workspace --locked --lib --bins --no-fail-fast
 
   # The folder a player receives, on both systems. No GPU here, so the game is
   # not run: that is done on developer machines.

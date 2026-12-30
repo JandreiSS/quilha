@@ -553,20 +553,25 @@ fn a_crate_in_the_doorway_stops_the_door_which_opens_again() {
     }
 }
 
-/// Held against someone who stands in the way, it stops the door.
+/// Back in its place before each step. Against the player it would slip aside
+/// or not by a hair, which is not the same on every system.
 #[test]
 fn a_crate_that_cannot_move_makes_the_door_open_again() {
+    let at = Vec3::new(3.65, 0.2255, -0.9);
     let mut run = Run::new();
-    run.stand(Vec3::new(3.12, 0.01, -0.9), -90.0, 0.0);
+    run.stand(Vec3::new(2.4, 0.01, -0.9), -90.0, 0.0);
     run.change(|playing, stage| playing.door.put(stage, 90.0));
-    run.put("crate-4", Vec3::new(3.65, 0.2255, -0.9), 0.0);
-    run.wait(10);
+    run.put("crate-4", at, 0.0);
     run.change(|playing, _| {
         playing.door.toggle();
     });
     let mut least = 90.0_f32;
     for _ in 0..260 {
-        run.wait(1);
+        if run.heard("creak") == 0 {
+            run.put("crate-4", at, 0.0);
+        } else {
+            run.wait(1);
+        }
         least = least.min(run.door());
     }
     assert!((2.0..80.0).contains(&least), "it closed up to {least}");
@@ -782,7 +787,14 @@ fn a_ball_bounces_and_a_crate_does_not() {
 fn a_can_dropped_on_the_edge_of_a_crate_falls_and_rolls() {
     let mut run = Run::new();
     run.put("crate-4", Vec3::new(1.5, 0.225, 1.0), 0.0);
-    run.put("can-1", Vec3::new(1.5, 0.8, 1.24), 0.0);
+    // Lying: upright, a hair decides whether it lands on its side or standing,
+    // which is not the same on every system.
+    run.change(|_, stage| {
+        let can = stage.entity("can-1").unwrap();
+        let mut place = stage.world.get_mut::<Transform>(can).unwrap();
+        place.position = [1.5, 0.7, 1.245];
+        place.rotation = [0.0, 0.0, 90.0];
+    });
     let mut turned = 0.0;
     let mut before = None;
     for _ in 0..SECOND * 3 {
