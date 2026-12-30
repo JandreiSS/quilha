@@ -93,7 +93,10 @@ fn seen_roughness(own: f32, normal: vec3f) -> f32 {
     // and Tokuyoshi and Kaplanyan 2019.
     let turn_x = dpdx(normal);
     let turn_y = dpdy(normal);
-    let turn = min(0.5 * (dot(turn_x, turn_x) + dot(turn_y, turn_y)), 0.18);
+    // Inside a pixel of the final picture, however many are drawn: the ones that
+    // are not come from the pictures before.
+    let drawn = globals.detail.y * globals.detail.y;
+    let turn = min(0.5 * (dot(turn_x, turn_x) + dot(turn_y, turn_y)) / drawn, 0.18);
     let roughness = max(own * material.roughness, MIN_ROUGHNESS);
     return sqrt(min(sqrt(pow(roughness, 4.0) + turn), 1.0));
 }

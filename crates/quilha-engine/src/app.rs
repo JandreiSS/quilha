@@ -1,4 +1,4 @@
-use quilha_render::{Gpu, Lighting, Renderer, View};
+use quilha_render::{Gpu, Lighting, Renderer, Resolution, Upscaler, View};
 
 use crate::{EngineError, Input};
 
@@ -59,6 +59,16 @@ pub trait App {
         None
     }
 
+    /// The same for how many pixels to draw.
+    fn resolution(&self) -> Option<Resolution> {
+        None
+    }
+
+    /// The same for who finds the pixels that are not drawn.
+    fn upscaler(&self) -> Option<Upscaler> {
+        None
+    }
+
     /// How the window treats the cursor and Escape. Read after every update.
     fn window_mode(&self) -> WindowMode {
         WindowMode::default()
@@ -73,8 +83,16 @@ pub trait App {
     fn window_minimized(&mut self) {}
 }
 
-/// Draws with the lighting `app` asks for, if it asks for one.
-pub(crate) fn follow_lighting(app: &dyn App, renderer: &mut Renderer) {
+/// Draws with the lighting, the resolution and the upscaler `app` asks for, if it does.
+/// [`run`](crate::run) does it after every update. Whoever draws an app in another way
+/// has to do it too.
+pub fn follow_choices(app: &dyn App, renderer: &mut Renderer) {
+    if let Some(resolution) = app.resolution() {
+        renderer.set_resolution(resolution);
+    }
+    if let Some(upscaler) = app.upscaler() {
+        renderer.set_upscaler(upscaler);
+    }
     if let Some(lighting) = app.lighting() {
         renderer.set_lighting(lighting);
     }

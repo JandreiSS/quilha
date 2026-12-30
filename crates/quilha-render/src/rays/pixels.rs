@@ -69,7 +69,7 @@ impl PixelPipelines {
         Self {
             diffuse: pipeline(&diffuse, "fs_diffuse", 1, true, &light),
             diffuse_history: pipeline(&diffuse, "fs_diffuse_history", 6, false, &[HDR_FORMAT; 3]),
-            diffuse_spread: ["fs_spread_1", "fs_spread_2", "fs_spread_4"]
+            diffuse_spread: ["fs_spread_1", "fs_spread_2", "fs_spread_3"]
                 .map(|entry| pipeline(&diffuse, entry, 2, false, &light)),
             diffuse_full: pipeline(&diffuse, "fs_diffuse_full", 3, false, &light),
             mirror: pipeline(
@@ -81,7 +81,7 @@ impl PixelPipelines {
             ),
             mirror_blur: ["fs_mirror_blur", "fs_mirror_spread"]
                 .map(|entry| pipeline(&mirror, entry, 2, false, &light)),
-            mirror_history: pipeline(&mirror, "fs_mirror_history", 5, false, &light),
+            mirror_history: pipeline(&mirror, "fs_mirror_history", 6, false, &[HDR_FORMAT; 2]),
         }
     }
 }
@@ -90,7 +90,8 @@ impl PixelPipelines {
 /// what the last one left and what the next one makes, which change places.
 pub(super) struct Histories {
     size: (u32, u32),
-    mirror: [wgpu::TextureView; 2],
+    /// The light and what it is on.
+    mirror: [[wgpu::TextureView; 2]; 2],
     /// The light, the same of fewer pictures, and what it is on.
     diffuse: [[wgpu::TextureView; 3]; 2],
 }
@@ -104,7 +105,9 @@ impl Histories {
         };
         Self {
             size,
-            mirror: [(); 2].map(|()| texture("last reflections", size)),
+            mirror: [(); 2].map(|()| {
+                ["last reflections", "last reflecting surface"].map(|label| texture(label, size))
+            }),
             diffuse: [(); 2].map(|()| {
                 ["last light", "last quick light", "last guide"]
                     .map(|label| texture(label, half(size)))
@@ -274,11 +277,15 @@ impl<'f> Tracer<'f> {
             smooth = wider;
         }
         let [last, next] = &self.histories.mirror;
-        let last = graph.import_filled("last reflections", last);
-        let next = graph.import("reflections", next);
-        let inputs = [normals, motion, smooth, distances, last];
+        let last = last
+            .each_ref()
+            .map(|view| graph.import_filled("last reflections", view));
+        let next = next
+            .each_ref()
+            .map(|view| graph.import("reflections", view));
+        let inputs = [&[normals, motion, smooth, distances][..], &last].concat();
         let history = &pipelines.mirror_history;
-        self.pass(graph, "mirror history", history, &inputs, &[next]);
-        next
+        self.pass(graph, "mirror history", history, &inputs, &next);
+        next[0]
     }
 }

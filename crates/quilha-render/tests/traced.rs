@@ -492,3 +492,83 @@ fn what_moves_leaves_no_trail() {
     let count = far.count();
     assert!(count < (SIZE * SIZE / 50) as usize, "{count}");
 }
+
+/// Thin things and what just came into view have reflections of their own, and not
+/// those of what is around or was there before.
+#[test]
+fn thin_metal_has_no_dots_in_a_moving_picture() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let scene = |frame: u32| {
+        let mut scene = Scene {
+            effects: Effects::default(),
+            ..room(1.0)
+        };
+        for index in 0..12 {
+            let x = -1.65 + 0.3 * index as f32;
+            scene.objects.push(Object {
+                shape: Shape::Cube,
+                transform: Mat4::from_translation(Vec3::new(x, 1.5, -1.0))
+                    * Mat4::from_rotation_z(0.15)
+                    * Mat4::from_scale(Vec3::new(0.05, 4.0, 0.05)),
+                material: Material {
+                    color: Vec3::new(0.9, 0.5, 0.3),
+                    metallic: 1.0,
+                    roughness: 0.5,
+                    ..Default::default()
+                },
+                key: 100 + index,
+            });
+        }
+        scene.camera.yaw = 0.02 * frame as f32 - 0.4;
+        scene
+    };
+    studio.wait(30, &scene(0));
+    for frame in 1..20 {
+        studio.frame(&scene(frame));
+    }
+    let moved = studio.frame(&scene(20));
+    let still = studio.still(&scene(20));
+    let mut changes: Vec<_> = moved
+        .pixels()
+        .zip(still.pixels())
+        .map(|(a, b)| (0..3).map(|index| a.0[index].abs_diff(b.0[index])).max())
+        .collect();
+    changes.sort_unstable();
+    let most = changes[changes.len() * 99 / 100].unwrap();
+    println!("dots: {most}");
+    assert!(most < 25, "{most}");
+}
+
+/// The history of the picture stays when the lighting changes, but not its light.
+#[test]
+fn the_old_light_goes_away_soon() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let scene = yard(Vec3::new(1.0, 0.5, 0.0));
+    let difference = |a: &RgbaImage, b: &RgbaImage| {
+        let sum: u32 = a
+            .iter()
+            .zip(b.iter())
+            .map(|(a, b)| u32::from(a.abs_diff(*b)))
+            .sum();
+        sum as f32 / (SIZE * SIZE * 3) as f32
+    };
+    // Rays also take some pictures to find their light.
+    for (old, new, limit) in [
+        (Lighting::Baked, Lighting::Traced, 1.0),
+        (Lighting::Traced, Lighting::Baked, 0.13),
+    ] {
+        studio.renderer.set_lighting(new);
+        let settled = studio.wait(80, &scene);
+        studio.renderer.set_lighting(old);
+        let before = difference(&studio.wait(80, &scene), &settled);
+        studio.renderer.set_lighting(new);
+        let after = difference(&studio.wait(16, &scene), &settled);
+        println!("{old} to {new}: {before} {after}");
+        assert!(before > 2.0, "both lights are alike: {before}");
+        assert!(after < limit, "{old} to {new}: {before} {after}");
+    }
+}

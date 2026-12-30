@@ -23,6 +23,7 @@ mod profiler;
 mod rays;
 mod reflections;
 mod renderer;
+mod resolution;
 mod scene;
 mod screen;
 mod shaders;
@@ -32,6 +33,7 @@ mod surface;
 mod temporal;
 mod texture;
 mod uniforms;
+mod upscaler;
 
 pub use error::RenderError;
 pub use gpu::{Gpu, GpuInfo};
@@ -45,6 +47,7 @@ pub use offscreen::OffscreenTarget;
 pub use overlay::{Overlay, OverlayItem, Place, point_size, text_width};
 pub use profiler::{FrameTimings, PassTiming};
 pub use renderer::Renderer;
+pub use resolution::Resolution;
 pub use scene::{
     Camera, Effects, Fog, Light, LightKind, Material, MeshInstance, Object, Pose, Projection,
     Scene, Shape, Sky, Sun, View,
@@ -52,3 +55,4 @@ pub use scene::{
 pub use sprites::{Sprite, SpriteSheet};
 pub use surface::WindowSurface;
 pub use texture::{ColorSpace, Filter, Sampling, TextureData, Wrap};
+pub use upscaler::Upscaler;

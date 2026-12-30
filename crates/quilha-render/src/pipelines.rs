@@ -365,6 +365,8 @@ pub(crate) struct Pipelines {
     pub fog: wgpu::RenderPipeline,
     pub fog_blend: wgpu::RenderPipeline,
     pub temporal: wgpu::RenderPipeline,
+    /// In place of `temporal`, for a picture larger than what is drawn.
+    pub upscale: wgpu::RenderPipeline,
     pub bloom_down: wgpu::RenderPipeline,
     pub bloom_up: wgpu::RenderPipeline,
     pub tonemap: wgpu::RenderPipeline,
@@ -558,6 +560,11 @@ impl Pipelines {
             temporal: screen(
                 "temporal",
                 (&layouts.temporal_pipeline, &temporal, "fs_main"),
+                HDR_FORMAT,
+            ),
+            upscale: screen(
+                "upscale",
+                (&layouts.temporal_pipeline, &temporal, "fs_upscale"),
                 HDR_FORMAT,
             ),
             bloom_down: screen(

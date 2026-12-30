@@ -147,14 +147,13 @@ impl Renderer {
         let globals = self.bake_globals(scene, clusters, &viewpoint);
         gpu.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
         let mut graph = Graph::default();
         self.light_passes(&mut graph, &scene.sky);
         let mut pool = TexturePool::default();
-        graph
-            .execute(gpu, &mut pool, None, &mut encoder)
+        let commands = graph
+            .execute(gpu, &mut pool, None)
             .map_err(|error| RenderError::Passes(error.to_string()))?;
-        gpu.queue.submit([encoder.finish()]);
+        gpu.queue.submit(commands);
         self.environment.set_drawn(&scene.sky);
         Ok(())
     }

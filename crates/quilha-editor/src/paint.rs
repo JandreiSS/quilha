@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use egui::epaint::{ClippedShape, textures::TexturesDelta};
 use egui::{Context, PlatformOutput, RawInput, TextureId, ViewportId};
 use egui_wgpu::{RendererOptions, ScreenDescriptor};
-use quilha_engine::render::{Gpu, Lighting, OffscreenTarget, RenderError, Renderer, View};
+use quilha_engine::render::{
+    Gpu, Lighting, OffscreenTarget, RenderError, Renderer, Resolution, Upscaler, View,
+};
 use quilha_engine::{EngineError, ProjectError};
 
 use crate::prefs::PanelSizes;
@@ -155,12 +157,15 @@ struct Drawn {
     shot: u64,
     size: (u32, u32),
     lighting: Lighting,
+    resolution: Resolution,
+    upscaler: Upscaler,
 }
 
 impl Workbench {
     /// To paint on targets of `format`.
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, mut editor: Editor) -> Self {
         editor.set_no_ray_tracing(gpu.no_ray_tracing());
+        editor.set_no_dlss(gpu.no_dlss());
         let ctx = Context::default();
         let options = RendererOptions {
             // It would change the pixels of the scene.
@@ -343,6 +348,13 @@ impl Workbench {
             return Ok(());
         };
         let lighting = self.editor.options.lighting;
+        let resolution = self.editor.options.resolution;
+        self.renderer.set_resolution(resolution);
+        let upscaler = match self.editor.no_dlss() {
+            None => self.editor.options.upscaler,
+            Some(_) => Upscaler::Own,
+        };
+        self.renderer.set_upscaler(upscaler);
         // Each scene has a new renderer, so it is told every time.
         self.renderer
             .set_lighting(match self.editor.no_ray_tracing() {
@@ -366,6 +378,8 @@ impl Workbench {
             shot: camera.shot,
             size: canvas.size,
             lighting,
+            resolution,
+            upscaler,
         };
         if self.drawn.as_ref() != Some(&drawn) {
             self.drawn = Some(drawn);
@@ -401,6 +415,7 @@ impl Workbench {
         let scene = self.editor.scene();
         let renderer = &mut self.renderer;
         renderer.set_lighting(self.editor.options.lighting);
+        renderer.set_resolution(self.editor.options.resolution);
         let result = canvas.target.draw_with(gpu, |target, size| {
             renderer.render_still(gpu, target, size, View::Scene(&scene))
         });

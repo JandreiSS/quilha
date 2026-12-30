@@ -1,5 +1,8 @@
 use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, OnceLock};
+
+use quilha_experimental::dlss;
 
 use crate::{RenderError, WindowSurface};
 
@@ -22,6 +25,13 @@ const RAY_STORAGE_BUFFERS: u32 = 16;
 /// Set to 0, opens every GPU as if it could not trace rays.
 const RAY_VARIABLE: &str = "QUILHA_RAY_QUERY";
 
+/// Set to 0, opens every GPU as if it had no DLSS.
+const DLSS_VARIABLE: &str = "QUILHA_DLSS";
+
+/// What [`Gpu::check_alive`] sends to the GPU and expects back. Any number but 0,
+/// which is what a buffer that no one wrote to has.
+const SIGN_OF_LIFE: u32 = 0x5155_494C;
+
 /// An open GPU, with or without a window.
 pub struct Gpu {
     pub(crate) instance: wgpu::Instance,
@@ -30,6 +40,8 @@ pub struct Gpu {
     pub(crate) queue: wgpu::Queue,
     /// Why it cannot trace rays, if it cannot.
     no_rays: Option<String>,
+    /// Why it has no DLSS, if it does not.
+    no_dlss: Option<String>,
     /// Why the device was lost, once that happens.
     lost: Arc<OnceLock<String>>,
 }
@@ -73,6 +85,23 @@ fn backend_choice() -> Option<String> {
     std::env::var("WGPU_BACKEND").ok()
 }
 
+/// Opens an instance, with what DLSS needs if it can be used, or else why not.
+fn open_instance(descriptor: wgpu::InstanceDescriptor) -> (wgpu::Instance, Option<String>) {
+    let variable = std::env::var(DLSS_VARIABLE).ok();
+    let is_off = variable.is_some_and(|value| value.trim() == "0");
+    let opened = if is_off {
+        Err(format!("{DLSS_VARIABLE} is 0"))
+    } else if descriptor.backends == wgpu::Backends::VULKAN {
+        dlss::create_instance(&descriptor)
+    } else {
+        Err("Quilha only has it on Vulkan".to_owned())
+    };
+    match opened {
+        Ok(instance) => (instance, None),
+        Err(reason) => (wgpu::Instance::new(descriptor), Some(reason)),
+    }
+}
+
 impl Gpu {
     /// Opens the GPU without a window, for captures and tests.
     pub fn headless() -> Result<Self, RenderError> {
@@ -84,9 +113,9 @@ impl Gpu {
         for &backends in &candidates {
             let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
             desc.backends = backends;
-            let instance = wgpu::Instance::new(desc);
+            let (instance, no_dlss) = open_instance(desc);
             if let Some(adapter) = request_adapter(&instance, None) {
-                return Self::open(instance, adapter, optional);
+                return Self::open(instance, adapter, optional, no_dlss);
             }
         }
         Err(no_adapter(&candidates))
@@ -109,7 +138,7 @@ impl Gpu {
                 display.clone(),
             ));
             desc.backends = backends;
-            let instance = wgpu::Instance::new(desc);
+            let (instance, no_dlss) = open_instance(desc);
             let surface = match instance.create_surface(window.clone()) {
                 Ok(surface) => surface,
                 Err(error) => {
@@ -118,7 +147,7 @@ impl Gpu {
                 }
             };
             if let Some(adapter) = request_adapter(&instance, Some(&surface)) {
-                let gpu = Self::open(instance, adapter, OPTIONAL_FEATURES)?;
+                let gpu = Self::open(instance, adapter, OPTIONAL_FEATURES, no_dlss)?;
                 let surface = WindowSurface::new(&gpu, surface, window, size)?;
                 return Ok((gpu, surface));
             }
@@ -133,6 +162,7 @@ impl Gpu {
         instance: wgpu::Instance,
         adapter: wgpu::Adapter,
         optional: wgpu::Features,
+        mut no_dlss: Option<String>,
     ) -> Result<Self, RenderError> {
         let variable = std::env::var(RAY_VARIABLE).ok();
         let mut no_rays = missing_rays(
@@ -148,7 +178,7 @@ impl Gpu {
             max_storage_buffer_binding_size: available.max_storage_buffer_binding_size,
             ..Default::default()
         };
-        let request = |has_rays: bool| {
+        let mut request = |has_rays: bool| {
             let mut descriptor = wgpu::DeviceDescriptor {
                 label: Some("quilha"),
                 required_features: adapter.features() & (optional - RAY_FEATURES),
@@ -170,6 +200,12 @@ impl Gpu {
                         .clone()
                         .using_acceleration_structure_values(available.clone())
                 };
+            }
+            if no_dlss.is_none() {
+                match dlss::request_device(&adapter, &descriptor) {
+                    Ok(opened) => return Ok(opened),
+                    Err(reason) => no_dlss = Some(reason),
+                }
             }
             pollster::block_on(adapter.request_device(&descriptor))
         };
@@ -198,6 +234,7 @@ impl Gpu {
             device,
             queue,
             no_rays,
+            no_dlss,
             lost,
         };
         tracing::info!("GPU: {}", gpu.info());
@@ -207,6 +244,12 @@ impl Gpu {
     /// Why this GPU cannot trace rays, or `None` if it can.
     pub fn no_ray_tracing(&self) -> Option<&str> {
         self.no_rays.as_deref()
+    }
+
+    /// Why this GPU cannot use [`Upscaler::Dlss`](crate::Upscaler::Dlss), or `None`
+    /// if it seems to: the library of NVIDIA is only loaded once it is asked for.
+    pub fn no_dlss(&self) -> Option<&str> {
+        self.no_dlss.as_deref()
     }
 
     /// For drawing along with a [`Renderer`](crate::Renderer), as a user
@@ -219,12 +262,20 @@ impl Gpu {
         &self.queue
     }
 
+    /// Fails once the device is lost. From then on wgpu accepts any work and does
+    /// none of it, without an error.
+    fn check_lost(&self) -> Result<(), RenderError> {
+        match self.lost.get() {
+            Some(reason) => Err(RenderError::DeviceLost(reason.clone())),
+            None => Ok(()),
+        }
+    }
+
     /// Explains a frame refused without details by the graphics library.
     pub(crate) fn frame_error(&self, message: &str) -> RenderError {
-        match self.lost.get() {
-            Some(reason) => RenderError::DeviceLost(reason.clone()),
-            None => RenderError::Validation(message.to_owned()),
-        }
+        self.check_lost()
+            .err()
+            .unwrap_or_else(|| RenderError::Validation(message.to_owned()))
     }
 
     /// Runs GPU work, turning its errors into a [`RenderError`]. Without this,
@@ -240,37 +291,99 @@ impl Gpu {
         let value = work();
         let internal = pollster::block_on(internal.pop());
         let validation = pollster::block_on(validation.pop());
-        // Running out of memory also causes validation errors: report the cause.
-        if pollster::block_on(memory.pop()).is_some() {
+        let memory = pollster::block_on(memory.pop());
+        // It may also cause validation errors and the loss of the device: report the
+        // cause.
+        if memory.is_some() {
             return Err(RenderError::OutOfMemory);
         }
+        // Scopes never see it, and it may cause any of the other errors.
+        self.check_lost()?;
         match validation.or(internal) {
-            Some(error) => Err(self.frame_error(&error.to_string())),
+            Some(error) => {
+                // What a lost device makes is not valid, and wgpu may only tell why
+                // when asked.
+                let _ = self.wait();
+                Err(self.frame_error(&error.to_string()))
+            }
             None => Ok(value),
         }
     }
 
     /// Waits until the GPU finishes everything submitted to it.
     pub(crate) fn wait(&self) -> Result<(), RenderError> {
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map(|_| ())
-            .map_err(|error| RenderError::Readback(error.to_string()))
+        self.check_lost()?;
+        let poll = || self.device.poll(wgpu::PollType::wait_indefinitely());
+        // wgpu panics if the device is lost while it waits. Nothing of ours is in
+        // the middle of a change, and a lost device is of no more use.
+        let polled = catch_unwind(AssertUnwindSafe(poll));
+        self.check_lost()?;
+        match polled {
+            Ok(polled) => polled
+                .map(|_| ())
+                .map_err(|error| RenderError::Readback(error.to_string())),
+            Err(panic) => Err(RenderError::DeviceLost(panic_message(&*panic))),
+        }
+    }
+
+    /// Asks the GPU for an answer that only one that works can give.
+    ///
+    /// A lost device leaves zeros in what it should have written, and nothing
+    /// promises that wgpu already knows: some drivers end the wait as if the work
+    /// was done. Once lost it never comes back, so an answer now also vouches for
+    /// all that was submitted before.
+    pub(crate) fn check_alive(&self) -> Result<(), RenderError> {
+        let answer = self.checked(|| {
+            let buffer = |label, usage| {
+                self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size: size_of::<u32>() as u64,
+                    usage: usage | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            };
+            let question = buffer("question", wgpu::BufferUsages::COPY_SRC);
+            let answer = buffer("answer", wgpu::BufferUsages::MAP_READ);
+            self.queue
+                .write_buffer(&question, 0, &SIGN_OF_LIFE.to_ne_bytes());
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            encoder.copy_buffer_to_buffer(&question, 0, &answer, 0, None);
+            self.queue.submit([encoder.finish()]);
+            answer
+        })?;
+        let answer = self.map_buffer(&answer, <[u8]>::to_vec)?;
+        check_answer(&answer)
     }
 
     /// Waits for the GPU and gives `read` the contents of a buffer made with
-    /// `MAP_READ`.
+    /// `MAP_READ`. Fails if the GPU was lost before it finished writing them.
     pub(crate) fn read_buffer<T>(
         &self,
         buffer: &wgpu::Buffer,
         read: impl FnOnce(&[u8]) -> T,
     ) -> Result<T, RenderError> {
-        let failed = |error: &dyn fmt::Display| RenderError::Readback(error.to_string());
+        let value = self.map_buffer(buffer, read)?;
+        self.check_alive()?;
+        Ok(value)
+    }
+
+    /// Like [`Gpu::read_buffer`], but may give zeros if the GPU was lost.
+    fn map_buffer<T>(
+        &self,
+        buffer: &wgpu::Buffer,
+        read: impl FnOnce(&[u8]) -> T,
+    ) -> Result<T, RenderError> {
+        let failed = |error: &dyn fmt::Display| match self.check_lost() {
+            Err(lost) => lost,
+            Ok(()) => RenderError::Readback(error.to_string()),
+        };
         let (sender, receiver) = std::sync::mpsc::channel();
-        buffer.map_async(wgpu::MapMode::Read, .., move |result| {
-            // The receiver only disappears if this function already failed.
-            let _ = sender.send(result);
-        });
+        self.checked(|| {
+            buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+                // The receiver only disappears if this function already failed.
+                let _ = sender.send(result);
+            });
+        })?;
         self.wait()?;
         receiver
             .recv()
@@ -292,6 +405,24 @@ impl Gpu {
             ray_query: self.no_rays.is_none(),
         }
     }
+}
+
+fn check_answer(answer: &[u8]) -> Result<(), RenderError> {
+    if answer == SIGN_OF_LIFE.to_ne_bytes() {
+        Ok(())
+    } else {
+        Err(RenderError::DeviceLost(
+            "it no longer does what it is asked to, and the driver gave no reason".to_owned(),
+        ))
+    }
+}
+
+/// What a panic said.
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
+    let text = panic.downcast_ref::<String>().map(String::as_str);
+    text.or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap_or("the driver gave no reason")
+        .to_owned()
 }
 
 /// Why rays cannot be traced, or `None` if they can. wgpu 30 only documents ray
@@ -349,6 +480,23 @@ mod tests {
         let query = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
         assert!(missing(None, vulkan, query).contains("driver"));
         assert!(missing(None, vulkan, RAY_FEATURES - query).contains("driver"));
+    }
+
+    #[test]
+    fn an_answer_of_zeros_is_a_lost_gpu() {
+        assert!(check_answer(&SIGN_OF_LIFE.to_ne_bytes()).is_ok());
+        let lost = check_answer(&[0; 4]);
+        assert!(matches!(lost, Err(RenderError::DeviceLost(_))), "{lost:?}");
+    }
+
+    #[test]
+    fn a_panic_keeps_its_message() {
+        for panic in [
+            catch_unwind(|| panic!("fixed")),
+            catch_unwind(|| panic!("{}", "fixed")),
+        ] {
+            assert_eq!(panic_message(&*panic.unwrap_err()), "fixed");
+        }
     }
 
     #[test]

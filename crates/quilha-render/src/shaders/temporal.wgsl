@@ -81,7 +81,10 @@ fn read_history(uv: vec2f, size: vec2f) -> vec3f {
 
 // One more picture of a scene that stands still.
 fn add_to_still(color: vec3f, pixel: vec2i) -> vec4f {
-    let weight = sample_weight(color);
+    return add_weighted_to_still(color, sample_weight(color), pixel);
+}
+
+fn add_weighted_to_still(color: vec3f, weight: f32, pixel: vec2i) -> vec4f {
     let count = globals.temporal.y;
     if count == 0.0 {
         return vec4f(color, weight);

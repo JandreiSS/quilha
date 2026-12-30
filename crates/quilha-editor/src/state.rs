@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use quilha_engine::glam::{Mat4, Vec2, Vec3};
-use quilha_engine::render::{self, Camera, Gpu, Lighting, OffscreenTarget, RenderError, Renderer};
+use quilha_engine::render::{
+    self, Camera, Gpu, Lighting, OffscreenTarget, RenderError, Renderer, Resolution, Upscaler,
+};
 use quilha_engine::scene::{
     Command, ComponentData, ComponentKind, DiskState, Document, EntityRecord, FieldValue,
     LightStatus, Model, Preview, Problem, SceneErrors, Shape, Sprite, Transform, light_path,
@@ -229,6 +231,10 @@ pub struct Options {
     /// What lights the picture of the scene, and the game that is played. A GPU
     /// that cannot trace rays draws the baked light, whatever this says.
     pub lighting: Lighting,
+    /// How many pixels the picture of the scene, and the game, draw.
+    pub resolution: Resolution,
+    /// Who finds the others. Without DLSS it is Quilha, whatever this says.
+    pub upscaler: Upscaler,
 }
 
 impl Default for Options {
@@ -240,6 +246,8 @@ impl Default for Options {
             colliders: Colliders::Selection,
             grid: false,
             lighting: Lighting::Baked,
+            resolution: Resolution::Native,
+            upscaler: Upscaler::Own,
         }
     }
 }
@@ -377,6 +385,7 @@ pub struct Editor {
     used: bool,
     /// Why the GPU of the picture cannot trace rays, if it cannot.
     no_rays: Option<String>,
+    no_dlss: Option<String>,
     loading: bool,
     /// The models that failed, and whether each has a file.
     failed_models: BTreeMap<String, bool>,
@@ -419,6 +428,7 @@ impl Editor {
             fresh: false,
             used: false,
             no_rays: None,
+            no_dlss: None,
             loading: false,
             failed_models: BTreeMap::new(),
             light_stale: true,
@@ -489,6 +499,15 @@ impl Editor {
     /// it, and a test may say otherwise.
     pub fn set_no_ray_tracing(&mut self, reason: Option<&str>) {
         self.no_rays = reason.map(str::to_owned);
+    }
+
+    /// Why this computer has no DLSS, by the same rules.
+    pub fn no_dlss(&self) -> Option<&str> {
+        self.no_dlss.as_deref()
+    }
+
+    pub fn set_no_dlss(&mut self, reason: Option<&str>) {
+        self.no_dlss = reason.map(str::to_owned);
     }
 
     pub fn is_playing(&self) -> bool {

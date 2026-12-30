@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 
 use egui::{Event, Key, Modifiers, PointerButton, pos2, vec2};
 use quilha_editor::{Axes, Edit, EditorError, Harness, Language, Request};
-use quilha_engine::render::{Gpu, Lighting, OffscreenTarget, RenderError, Renderer, View};
+use quilha_engine::render::{
+    Gpu, Lighting, OffscreenTarget, RenderError, Renderer, Upscaler, View,
+};
 use quilha_engine::scene::{ComponentKind, DiskState, Document, FieldValue, schemas};
 
 const SIZE: (u32, u32) = (1600, 900);
@@ -821,5 +823,30 @@ fn the_light_is_chosen_in_the_view_menu_and_the_editor_stops_again() {
         editor.settle().unwrap();
         let reason = editor.gpu().no_ray_tracing().map(str::to_owned);
         editor.editor_mut().set_no_ray_tracing(reason.as_deref());
+    }
+}
+
+#[test]
+fn dlss_is_chosen_in_the_view_menu_and_is_out_of_reach_without_it() {
+    let folder = Folder::new("dlss");
+    let Some(mut editor) = folder.open(TWO) else {
+        return;
+    };
+    // Drawing with it is for the tests of the renderer.
+    editor.editor_mut().set_no_dlss(Some("no DLSS here"));
+    editor.settle().unwrap();
+    editor.click("menubar/view/resolution").unwrap();
+    let error = editor.click("menubar/view/resolution/dlss").unwrap_err();
+    assert!(matches!(error, EditorError::Disabled(_)), "{error}");
+    assert_eq!(editor.editor().options.upscaler, Upscaler::Own);
+
+    // The picture is of the renderer, which knows what to do without it.
+    for upscaler in [Upscaler::Dlss, Upscaler::Own] {
+        editor.press(Key::Escape, NONE).unwrap();
+        editor.press(Key::Escape, NONE).unwrap();
+        editor.editor_mut().set_no_dlss(None);
+        editor.click("menubar/view/resolution").unwrap();
+        editor.click("menubar/view/resolution/dlss").unwrap();
+        assert_eq!(editor.editor().options.upscaler, upscaler);
     }
 }

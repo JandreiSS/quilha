@@ -1,6 +1,6 @@
 # Quilha
 
-Engine de jogos em Rust, 2D e 3D, com foco inicial em 3D realista e feita para ser operada por pessoas e por IA. Plano e marcos: `docs/PLANO.md`. Marco atual (2D e distribuição): `docs/M9.md`. O jogo de RPG do dono é um projeto separado: nada dele entra aqui.
+Engine de jogos em Rust, 2D e 3D, com foco inicial em 3D realista e feita para ser operada por pessoas e por IA. Plano e marcos: `docs/PLANO.md`. Marco atual (DLSS e resolução interna): `docs/M10.md`. O jogo de RPG do dono é um projeto separado: nada dele entra aqui.
 
 ## Comandos
 
@@ -32,6 +32,8 @@ cargo build --release -p quilha-mcp                 compila o servidor MCP (`--p
 cargo run --release -- play cena.ron --input roteiro.ron   joga uma cena sem janela
 cargo run --release -- run cena.ron --game          abre a cena com regras e física
 cargo run --release -- run cena.ron --lighting traced   luz por raios (padrão `baked`; vale em `shot`, `profile` e `play`)
+cargo run --release -- run cena.ron --resolution quality   3D em menos pixels: `native` (padrão), `quality`, `balanced` ou `performance`; vale em `shot`, `profile`, `play` e no editor
+cargo run --release --features quilha-cli/dlss -- run cena.ron --upscaler dlss   NVIDIA DLSS (padrão `own`, a nossa ampliação); vale em `run`, `profile` e no editor. Compilar pede o kit: ver `docs/M10.md`
 cargo run --release -- shot cena.ron --reference 8192 --out out/ref.png   referência por caminhos, muito lenta; não combina com `--lighting`
 cargo run --release -- bake demos/model/scenes/proof-room.ron   luz da sala de prova
 QUILHA_UPDATE_GOLDEN=1 cargo test -p quilha-mcp --test server   regrava `proof-room.ron`
@@ -47,14 +49,15 @@ Dados saem em stdout; log e erros, em stderr. Erro termina com código diferente
 
 `profile` mede sem janela, após 30 quadros de aquecimento. Mostra mediana, p95 e máximo em ms, por passe e no total (o máximo da GPU só sai no `--json`). O CPU de um passe cobre só a gravação dos comandos, então o total é maior que a soma. Tabelas do céu e da BRDF só são feitas quando mudam: não aparecem no profile, pois rodam no aquecimento. Cenas de referência, em `demos/model/scenes`: `reference.ron` (M4, externa) e `room.ron` (M5, interna). Meça sempre em `--release`. Com `--input`, o roteiro roda um passo por quadro, e o aquecimento faz parte dele.
 
-Nas demos de câmera livre (`basic`, `model`): WASD move, Q e E descem e sobem, Shift acelera, botão direito do mouse olha, Esc fecha. Na oficina (`workshop`): WASD ou setas andam, Shift corre, Espaço pula, E usa, pega ou solta, o mouse olha, Esc pausa e o menu tem Luz e Sair. Detalhes em `docs/M6.md`.
+Nas demos de câmera livre (`basic`, `model`): WASD move, Q e E descem e sobem, Shift acelera, botão direito do mouse olha, Esc fecha. Na oficina (`workshop`): WASD ou setas andam, Shift corre, Espaço pula, E usa, pega ou solta, o mouse olha, Esc pausa e o menu tem Luz, Resolução, Ampliação e Sair. Detalhes em `docs/M6.md`.
 
 Variáveis:
 
 - `QUILHA_LOG=debug`: log.
 - `WGPU_BACKEND=dx12`: backend gráfico; o padrão é Vulkan.
-- `QUILHA_SHADER_DIR=crates/quilha-render/src/shaders`: lê os 37 arquivos `.wgsl` da lista em `crates/quilha-render/src/shaders.rs` (`mipmap.wgsl`, que só prepara texturas, fica de fora) e aplica cada edição na janela aberta. Um arquivo faltando ou um shader inválido vira erro no log e o anterior continua em uso. Sem a variável, valem os shaders embutidos.
+- `QUILHA_SHADER_DIR=crates/quilha-render/src/shaders`: lê os 38 arquivos `.wgsl` da lista em `crates/quilha-render/src/shaders.rs` (`mipmap.wgsl`, que só prepara texturas, fica de fora) e aplica cada edição na janela aberta. Um arquivo faltando ou um shader inválido vira erro no log e o anterior continua em uso. Sem a variável, valem os shaders embutidos.
 - `QUILHA_RAY_QUERY=0`: a GPU age como se não tivesse recursos de raio. `Traced` cai para `Baked`. Ver `docs/M8.md`.
+- `QUILHA_DLSS=0`: a GPU age como se não tivesse DLSS. `QUILHA_REQUIRE_DLSS=1`: nos testes compilados com `dlss`, a falta dele vira falha.
 - `QUILHA_REQUIRE_RAYS=1`: nos testes, a falta de recursos de raio vira falha. Sem ela, os testes de raio são pulados. Use com `QUILHA_REQUIRE_GPU=1` em Vulkan; nunca em DX12.
 
 ## Verificação
@@ -73,6 +76,9 @@ QUILHA_REQUIRE_GPU=1 cargo test --workspace
 - Luz por raios: `QUILHA_UPDATE_GOLDEN=1` também regrava `room-traced.png` e `reference-traced.png` (`demo-model`) e `workshop-traced.png` (`demo-workshop`). Comparação e cintilação: exemplos `compare_light` e `flicker`, em `demos/model/examples`.
 - Com `WGPU_BACKEND=dx12`, rode os testes com `-- --test-threads=1`: em paralelo, a camada de depuração do D3D12 às vezes derruba o processo de testes (ver `docs/M4.md`).
 - Nunca rode vários programas de teste ao mesmo tempo na placa: em 28/12/2026 isso derrubou o driver e o PC. O `cargo test` já roda um por vez. Teste de carga só com autorização do dono. Ver `docs/M9.md`.
+- Se a GPU cai, tudo que lê a imagem dá `DeviceLost`; nunca uma imagem preta. Leia da GPU só por `Gpu::read_buffer`. Ver `docs/M10.md`.
+- `shot` com `--resolution` junta quadros parados e sai melhor que uma janela. Para julgar, use `flythrough` ou `film`, com a luz, a resolução e a ampliação (`own` ou `dlss`) no fim. O `shot` nunca usa o DLSS, que não promete repetir a imagem.
+- Nada do kit da NVIDIA entra no repositório nem no pacote. A *feature* `dlss` fica desligada por padrão.
 - As referências em `demos/*/tests/golden` foram geradas em uma NVIDIA com Vulkan e podem variar em outra GPU.
 - Nunca clique nem digite em janelas reais enquanto o dono usa o PC. Para conferir a janela, apenas capture a tela.
 
@@ -82,7 +88,7 @@ QUILHA_REQUIRE_GPU=1 cargo test --workspace
 quilha-core    log e tempo
 quilha-render  GPU, malhas, texturas, materiais, sprites, shaders e cena a desenhar; não conhece janela, entrada nem jogo
 quilha-assets  importa glTF, GLB e PNG para dados de CPU; não conhece a GPU
-quilha-experimental  o único crate com `unsafe`: liga os recursos experimentais do wgpu (raios). Ver `docs/M8.md`
+quilha-experimental  o único crate com `unsafe`: liga os recursos experimentais do wgpu (raios) e chama o DLSS (`dlss.rs`, só com a *feature* `dlss`). Ver `docs/M8.md` e `docs/M10.md`
 quilha-engine  trait App, janela, entrada, câmera livre, captura sem janela, cenas, envio de modelos e imagens à GPU; módulos de física (`physics.rs`, `physics2d.rs`), personagem (`character.rs`, `character2d.rs`), animação, áudio e o trait `Game`
 quilha-cli     comando `quilha`, com `package` (`src/package/`)
 quilha-editor  editor visual em egui (lib e programa)
@@ -97,7 +103,7 @@ demos/catalog  `open_game`: a oficina, o bosque ou, nas outras cenas, `Walkabout
 
 Um `App` tem `load` (opcional: envia recursos à GPU uma vez), `update` (entrada e tempo) e `view` (o que desenhar). `run` o executa em uma janela e `capture`, sem janela, com passo fixo. O mesmo `Renderer` atende aos dois.
 
-Um jogo é um `GameApp<G>`, que também é um `App`. `Game::start` roda uma vez, `Game::step(stage, input)` roda a 60 Hz e `Game::overlay` devolve a interface. `Stage` dá `world`, `physics`, `audio`, `paused`, `lighting` e `can_trace`.
+Um jogo é um `GameApp<G>`, que também é um `App`. `Game::start` roda uma vez, `Game::step(stage, input)` roda a 60 Hz e `Game::overlay` devolve a interface. `Stage` dá `world`, `physics`, `audio`, `paused`, `lighting`, `resolution`, `upscaler`, `can_trace` e `has_dlss`.
 
 `Renderer::add_mesh`, `add_texture` e `add_material` devolvem identificadores tipados, usados em `Scene::meshes`. Os recursos duram tanto quanto o renderer. `upload_model` envia um modelo importado e devolve o que pôr em `Scene::meshes`. O barco da demo é gerado por `cargo run -p demo-model --example make_boat`, e a sala, por `make_room` (sem `--release`, para repetir os mesmos bytes).
 
@@ -109,7 +115,7 @@ Passes de um quadro, em ordem (`renderer.rs`):
 4. `occlusion` e `occlusion blur`; `reflections` e `reflections blur`, que leem o quadro anterior.
 5. `scene`: malhas, com profundidade `Equal`, e céu.
 6. `fog` (meia resolução) e `fog blend`.
-7. `temporal`: TAA. Não há MSAA.
+7. `temporal`: TAA. Não há MSAA. Com `Resolution` menor que `Native`, `upscale` toma o lugar dele e amplia; os passes daqui em diante são do tamanho final. Com `Upscaler::Dlss`, `dlss` toma o lugar dos dois. Ver `docs/M10.md`.
 8. `bloom down` e `bloom up`.
 9. `tonemap`: AgX, para a tela.
 10. `sprites`: sprites, direto no alvo sRGB, para manter as cores da imagem. Só existe se houver sprites.
@@ -120,9 +126,9 @@ Com `Lighting::Traced`, `bend meshes`, `structures` e os `probe *` vêm antes do
 Com `Scene::backdrop` (cena com `Camera2d`), nenhum passe 3D roda: só `sprites` e `overlay`. Ver `docs/M9.md`.
 
 
-- `graph.rs` roda os passes na ordem em que são declarados. A partir do que cada um lê e escreve, deduz limpeza, uso das texturas e timestamps. Para acrescentar um passe, use `Graph::pass` com um `PassSpec`; os outros não mudam. Trabalho que não é passe, como a montagem das estruturas de raio, usa `Graph::work`.
+- `graph.rs` roda os passes na ordem em que são declarados. A partir do que cada um lê e escreve, deduz limpeza, uso das texturas e timestamps. Para acrescentar um passe, use `Graph::pass` com um `PassSpec`; os outros não mudam. Trabalho que não é passe, como a montagem das estruturas de raio, usa `Graph::work`. O que uma biblioteca de fora grava, como o DLSS, usa `Graph::lend`: os comandos dela vão no mesmo envio, logo depois dos anteriores.
 - `clusters.rs` roda na CPU. Cada cluster de 16×9×24 guarda uma máscara de 256 bits com as luzes que o alcançam.
-- `temporal.rs` guarda o histórico. Ele é descartado quando mudam o tamanho, a projeção ou `Camera.shot`. Objetos móveis precisam de `key` único e estável; a cena já cuida disso.
+- `temporal.rs` guarda o histórico. Ele é descartado quando mudam o tamanho, a resolução, a projeção ou `Camera.shot`. Objetos móveis precisam de `key` único e estável; a cena já cuida disso.
 - A captura (`shot`) desenha 16 amostras com a cena parada e faz a média; com reflexos, mais 4 quadros antes. É repetível byte a byte.
 - `renderer/bake.rs` pré-calcula a luz indireta com sondas desenhadas na GPU.
 - `environment.rs` gera a tabela 2D do céu (256×32) e 3 coeficientes de irradiância, só quando o céu muda.
@@ -240,6 +246,7 @@ Detalhes, atalhos, medidas e limites do editor e do MCP: `docs/M7.md`.
 - Metros, `+Y` para cima, câmera olhando para `-Z`, triângulos anti-horários, cores em RGB linear.
 - Profundidade invertida: 1 perto, 0 no infinito. Comparação `GreaterEqual`, limpeza em 0.
 - `wgpu` fica na 30 e `winit` na 0.30 até o `egui-wgpu` aceitar versões novas. Dependências só mudam entre marcos.
+- Em shader, `globals.screen` é o tamanho desenhado e `globals.output`, o da imagem final.
 - Structs enviadas à GPU precisam bater com as do WGSL.
 - Unidades de luz são relativas, não lux nem lúmens. `Sun.color` e a cor das luzes usam a mesma escala.
 - Tonemapping AgX (`tonemap.wgsl`), com contraste 1,2 e saturação 1,15. Mantém o matiz de luzes fortes e do ouro.

@@ -46,6 +46,16 @@ pub(crate) fn is_mirrored(transform: Mat4) -> bool {
     Mat3::from_mat4(transform).determinant() < 0.0
 }
 
+/// Added to the mip of the textures of materials: they are read a little sharper
+/// than one picture alone could take, as each pixel is the average of many.
+const MIP_BIAS: f32 = -0.5;
+
+/// The size of a picture in pixels, and what each one takes of it.
+fn sides((width, height): (u32, u32)) -> Vec4 {
+    let size = Vec2::new(width as f32, height as f32);
+    Vec4::from((size, size.recip()))
+}
+
 /// Matches `Globals` in `common.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -75,6 +85,8 @@ pub(crate) struct Globals {
     fog: Vec4,
     fog_shape: Vec4,
     paths: Vec4,
+    output: Vec4,
+    detail: Vec4,
 }
 
 impl Globals {
@@ -87,7 +99,8 @@ impl Globals {
         local_shadows: &[ShadowView],
     ) -> Self {
         let forward = scene.camera.forward();
-        let screen = Vec2::new(viewpoint.size.0 as f32, viewpoint.size.1 as f32);
+        // 1 if all of the picture is drawn.
+        let enlarged = viewpoint.output.1 as f32 / viewpoint.size.1 as f32;
         // Fog takes the place of the haze.
         let haze_distance = match scene.fog {
             Some(_) => f32::INFINITY,
@@ -98,7 +111,7 @@ impl Globals {
             density: 0.0,
             anisotropy: 0.0,
         });
-        let [lens, depth_range] = scene.camera.lens(screen.x / screen.y);
+        let [lens, depth_range] = scene.camera.lens(viewpoint.aspect());
         Self {
             view_projection: viewpoint.view_projection,
             sky_directions: viewpoint.sky.inverse(),
@@ -138,21 +151,23 @@ impl Globals {
             jitter: Vec4::ZERO,
             temporal: Vec4::W * scene.effects.bloom.clamp(0.0, 1.0),
             view: scene.camera.view(),
-            screen: Vec4::from((screen, screen.recip())),
+            screen: sides(viewpoint.size),
             lens,
             depth_range,
             fog: fog.color.max(Vec3::ZERO).extend(fog.density.max(0.0)),
             // At 1, all the light would be in a single direction.
             fog_shape: Vec4::X * fog.anisotropy.clamp(-0.95, 0.95),
             paths: Vec4::ZERO,
+            output: sides(viewpoint.output),
+            detail: Vec4::new(MIP_BIAS - enlarged.log2(), enlarged, 0.0, 0.0),
         }
     }
 
     /// Of a picture without anything in 3D: only its size matters.
-    pub fn flat((width, height): (u32, u32)) -> Self {
-        let screen = Vec2::new(width as f32, height as f32);
+    pub fn flat(size: (u32, u32)) -> Self {
         Self {
-            screen: Vec4::from((screen, screen.recip())),
+            screen: sides(size),
+            output: sides(size),
             ..Self::zeroed()
         }
     }

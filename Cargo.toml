@@ -29,6 +29,8 @@ bevy_reflect = { version = "0.20", default-features = false, features = ["std", 
 ron = "0.12"
 serde = { version = "1", features = ["derive"] }
 bytemuck = { version = "1", features = ["derive"] }
+# The one for wgpu 30. Only with the feature `dlss`.
+dlss_wgpu = "=6.0.1"
 egui = { version = "0.38.1", default-features = false }
 egui-wgpu = { version = "0.38.1", default-features = false }
 egui-winit = { version = "0.38.1", default-features = false, features = ["clipboard"] }
@@ -52,6 +54,7 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt", "sync"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = "1"
 # egui-wgpu 0.38 requires wgpu 30 and winit 0.30: do not move to 31 / 0.31 yet.
 wgpu = "30"
 winit = "0.30.13"

@@ -12,10 +12,20 @@ use glam::{Mat4, Vec2, Vec3};
 use crate::bloom::pyramid_sizes;
 use crate::offscreen::extent;
 use crate::pipelines::HDR_FORMAT;
-use crate::{Camera, Pose, Projection};
+use crate::{Camera, Gpu, Pose, Projection, Resolution};
 
-/// Pictures that make a still one.
+/// Pictures that make a still one, if all of its pixels are drawn.
 pub(crate) const STILL_SAMPLES: u32 = 16;
+
+/// Pictures that make a still one. With fewer pixels it takes more of them, to
+/// draw as many in all.
+pub(crate) const fn still_samples(resolution: Resolution) -> u32 {
+    match resolution {
+        Resolution::Native => STILL_SAMPLES,
+        _ => 2 * resolution.places(),
+    }
+}
+
 /// Drawn before them if there are reflections, which show the last picture:
 /// each one adds a reflection inside of the others.
 pub(crate) const WARM_UP: u32 = 4;
@@ -27,15 +37,22 @@ pub(crate) const TRACED_WARM_UP: u32 = 16;
 pub(crate) enum Step {
     /// One of a window, where things move.
     Frame,
-    /// One of the [`STILL_SAMPLES`] of a scene that stands still. The first may
+    /// One of the [`still_samples`] of a scene that stands still. The first may
     /// have a `last` picture too, which it leaves out of the average.
     Still { sample: u32, has_last: bool },
 }
 
+/// What a history with another light is worth. See [`Temporal::doubt`].
+const DOUBTED_FRAMES: u32 = 3;
+
 /// How a camera shows the scene, before any jitter.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Viewpoint {
+    /// What is drawn.
     pub size: (u32, u32),
+    /// The final picture.
+    pub output: (u32, u32),
+    resolution: Resolution,
     /// What colors are multiplied by.
     pub exposure: f32,
     shot: u64,
@@ -46,8 +63,14 @@ pub(crate) struct Viewpoint {
 }
 
 impl Viewpoint {
+    /// To draw all the pixels of a picture of `size`.
     pub fn new(camera: &Camera, size: (u32, u32)) -> Self {
-        let aspect = size.0 as f32 / size.1 as f32;
+        Self::at(camera, size, Resolution::Native)
+    }
+
+    /// To draw a picture of size `output`, or part of its pixels.
+    pub fn at(camera: &Camera, output: (u32, u32), resolution: Resolution) -> Self {
+        let aspect = aspect(output);
         // Leaving the position out keeps the sky steady far from the origin. An
         // orthographic sky would be a single color, since all rays are parallel.
         let sky = Camera {
@@ -57,7 +80,9 @@ impl Viewpoint {
             ..*camera
         };
         Self {
-            size,
+            size: resolution.drawn(output),
+            output,
+            resolution,
             // Far beyond any use, but inside the limits of f32.
             exposure: camera.exposure.clamp(-32.0, 32.0).exp2(),
             shot: camera.shot,
@@ -67,10 +92,21 @@ impl Viewpoint {
         }
     }
 
+    /// Of the final picture. That of what is drawn may be a little off, as it has
+    /// whole pixels.
+    pub fn aspect(&self) -> f32 {
+        aspect(self.output)
+    }
+
     /// Whether its picture continues the one of `last`.
     fn continues(&self, last: &Self) -> bool {
-        (self.size, self.shot, self.is_perspective) == (last.size, last.shot, last.is_perspective)
+        let kind = |of: &Self| (of.output, of.resolution, of.shot, of.is_perspective);
+        kind(self) == kind(last)
     }
+}
+
+fn aspect(size: (u32, u32)) -> f32 {
+    size.0 as f32 / size.1 as f32
 }
 
 /// What the shaders need to know about a [`Step`].
@@ -89,7 +125,10 @@ pub(crate) struct Moment {
 
 /// The pictures so far, joined in one.
 pub(crate) struct Temporal {
+    /// Of the final picture.
     size: (u32, u32),
+    /// Whether a library writes to the history, instead of a pass.
+    is_lent: bool,
     /// The last result and the one being drawn, which change places.
     history: [wgpu::TextureView; 2],
     /// The last result halved many times, for effects that blur it.
@@ -109,11 +148,11 @@ pub(crate) struct Temporal {
 
 impl Temporal {
     pub fn new(device: &wgpu::Device) -> Self {
-        Self::sized(device, (1, 1))
+        Self::sized(device, (1, 1), false)
     }
 
-    fn sized(device: &wgpu::Device, size: (u32, u32)) -> Self {
-        let texture = |label, (width, height), levels| {
+    fn sized(device: &wgpu::Device, size: (u32, u32), is_lent: bool) -> Self {
+        let texture = |label, (width, height), levels, more| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: extent(width, height),
@@ -122,14 +161,21 @@ impl Temporal {
                 dimension: wgpu::TextureDimension::D2,
                 format: HDR_FORMAT,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | more,
                 view_formats: &[],
             })
         };
-        let history = || texture("history", size, 1).create_view(&Default::default());
+        let none = wgpu::TextureUsages::empty();
+        let lent = if is_lent {
+            wgpu::TextureUsages::STORAGE_BINDING
+        } else {
+            none
+        };
+        let history = || texture("history", size, 1, lent).create_view(&Default::default());
         let sizes = pyramid_sizes(size);
         let levels = sizes.len() as u32;
-        let pyramid = texture("pyramid", sizes[0], levels);
+        let pyramid = texture("pyramid", sizes[0], levels, none);
         // Each is read while the next one is drawn.
         let level = |level| {
             pyramid.create_view(&wgpu::TextureViewDescriptor {
@@ -140,6 +186,7 @@ impl Temporal {
         };
         Self {
             size,
+            is_lent,
             history: [history(), history()],
             pyramid: (0..levels).map(level).collect(),
             whole_pyramid: pyramid.create_view(&Default::default()),
@@ -153,9 +200,13 @@ impl Temporal {
     }
 
     /// Gets ready for the next frame, or for all the pictures of a still one.
-    pub fn begin(&mut self, device: &wgpu::Device, viewpoint: &Viewpoint, is_still: bool) {
-        if self.size != viewpoint.size {
-            *self = Self::sized(device, viewpoint.size);
+    /// `is_lent` is whether a library writes the result.
+    pub fn begin(&mut self, gpu: &Gpu, viewpoint: &Viewpoint, is_still: bool, is_lent: bool) {
+        if (self.size, self.is_lent) != (viewpoint.output, is_lent) {
+            *self = Self::sized(&gpu.device, viewpoint.output, is_lent);
+            if is_lent {
+                self.fill(gpu);
+            }
         }
         let continues = self.last.is_some_and(|last| viewpoint.continues(&last));
         if is_still || !continues {
@@ -165,12 +216,39 @@ impl Temporal {
         self.next_poses.clear();
     }
 
+    /// Clears the history. wgpu does it to any texture that it did not see being
+    /// written to, which would erase what the library leaves in it.
+    fn fill(&self, gpu: &Gpu) {
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        for view in &self.history {
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("clear history"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations::default(),
+                })],
+                ..Default::default()
+            });
+        }
+        gpu.queue.submit([encoder.finish()]);
+    }
+
     /// The next frame starts again, without a history.
     pub fn cut(&mut self) {
         self.last = None;
         self.frames = 0;
         self.transforms.clear();
         self.poses.clear();
+    }
+
+    /// The light of the next frame is another, but everything is where it was. What
+    /// was joined so far has good edges, so it stays, and counts as few pictures for
+    /// the new light to take over soon. DLSS keeps its own history and is not told: it
+    /// takes the new light in as fast, and starting over would only cost the edges.
+    pub fn doubt(&mut self) {
+        self.frames = self.frames.min(DOUBTED_FRAMES);
     }
 
     /// Where the thing with this key was in the last frame. What is new, or has
@@ -202,11 +280,18 @@ impl Temporal {
     }
 
     pub fn moment(&self, step: Step, viewpoint: &Viewpoint) -> Moment {
+        let jitter = |index| match viewpoint.resolution {
+            Resolution::Native => jitter(index, viewpoint.size),
+            _ => fine_jitter(index, viewpoint.size),
+        };
         let (jitter, count) = match step {
             // Alone, it is best drawn from the center of the pixels.
             Step::Frame if self.last.is_none() => (Vec2::ZERO, 0),
-            Step::Frame => (jitter(self.frames, self.size), self.frames),
-            Step::Still { sample, .. } => (jitter(sample, self.size), sample),
+            Step::Frame => {
+                let place = self.frames % viewpoint.resolution.places();
+                (jitter(place), self.frames)
+            }
+            Step::Still { sample, .. } => (jitter(sample), sample),
         };
         Moment {
             jitter,
@@ -268,6 +353,23 @@ fn jitter(index: u32, size: (u32, u32)) -> Vec2 {
     Vec2::new(place(X[index], size.0), place(Y[index], size.1))
 }
 
+/// The same for a picture with more pixels than are drawn, which needs more places
+/// in each: here every index has another one, and any number of them in a row
+/// fills the pixel evenly.
+fn fine_jitter(index: u32, size: (u32, u32)) -> Vec2 {
+    let halton = |base: u32| {
+        let (mut rest, mut part, mut place) = (index + 1, 1.0, 0.0);
+        while rest > 0 {
+            part /= base as f32;
+            place += part * (rest % base) as f32;
+            rest /= base;
+        }
+        place
+    };
+    let side = Vec2::new(size.0 as f32, size.1 as f32);
+    (Vec2::new(halton(2), halton(3)) * 2.0 - 1.0) / side
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,5 +397,30 @@ mod tests {
             assert!(sum.length() < 1.0, "{four:?}");
         }
         assert_eq!(jitter(16, size), jitter(0, size));
+    }
+
+    /// Each pixel of the final picture needs one drawn close to it.
+    #[test]
+    fn fine_jitter_passes_by_every_pixel() {
+        for resolution in Resolution::ALL.into_iter().skip(1) {
+            let enlarged = 100.0 / resolution.percent() as f32;
+            let count = resolution.places();
+            let places: Vec<_> = (0..count).map(|index| fine_jitter(index, (2, 2))).collect();
+            assert!(places.iter().all(|place| place.abs().max_element() < 0.5));
+            let sum: Vec2 = places.iter().sum();
+            assert!((sum / count as f32).length() < 0.05, "{resolution}: {sum}");
+            for x in 0..8 {
+                for y in 0..8 {
+                    let at = (Vec2::new(x as f32, y as f32) + 0.5) / 8.0 - 0.5;
+                    let away = |place: &Vec2| {
+                        // The next pixels are drawn too.
+                        let away = (at - *place).abs();
+                        away.min(1.0 - away).length() * enlarged
+                    };
+                    let nearest = places.iter().map(away).fold(f32::MAX, f32::min);
+                    assert!(nearest < 0.5, "{resolution}, {at}: {nearest}");
+                }
+            }
+        }
     }
 }

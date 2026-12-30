@@ -15,5 +15,12 @@ unsafe_code = "deny"
 all = { level = "warn", priority = -1 }
 unwrap_used = "warn"
 
+[features]
+# Links the DLSS of NVIDIA. Building it needs the kit of NVIDIA, which is not in
+# the repository: see docs/M10.md.
+dlss = ["dep:dlss_wgpu", "dep:uuid"]
+
 [dependencies]
+dlss_wgpu = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
 wgpu.workspace = true

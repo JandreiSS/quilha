@@ -601,9 +601,8 @@ impl Desk {
             quilha_engine::simulate(&mut game, inputs);
             return Reply::of(&game.report());
         }
-        let size = CaptureOptions::default().size;
-        let image = quilha_engine::capture_after(&mut game, inputs, size, Default::default())
-            .map_err(say)?;
+        let options = CaptureOptions::default();
+        let image = quilha_engine::capture_after(&mut game, inputs, options).map_err(say)?;
         Reply::of(&game.report())?.with_image(&image)
     }
 

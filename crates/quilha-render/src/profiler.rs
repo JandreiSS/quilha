@@ -163,7 +163,7 @@ impl Profiler {
     /// Waits for the GPU and returns the times of the submitted frame.
     pub fn read(&self, gpu: &Gpu, cpu: Duration) -> Result<FrameTimings, RenderError> {
         let Some(queries) = &self.queries else {
-            gpu.wait()?;
+            gpu.check_alive()?;
             return Ok(summarize(cpu, &self.passes, None));
         };
         let ticks = gpu.read_buffer(&queries.readback, |bytes| {

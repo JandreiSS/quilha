@@ -3,10 +3,12 @@
 use std::time::{Duration, Instant};
 
 use quilha_core::FIXED_DT;
-use quilha_render::{FrameTimings, Gpu, Lighting, OffscreenTarget, Renderer};
+use quilha_render::{
+    FrameTimings, Gpu, Lighting, OffscreenTarget, Renderer, Resolution, Upscaler, View,
+};
 use serde::{Serialize, Serializer};
 
-use crate::app::follow_lighting;
+use crate::app::follow_choices;
 use crate::{App, EngineError, Input};
 
 /// How to measure an app.
@@ -21,6 +23,10 @@ pub struct ProfileOptions {
     pub warmup: u32,
     /// What lights the scene at first. The app may change it.
     pub lighting: Lighting,
+    /// How many pixels are drawn at first. The app may change it.
+    pub resolution: Resolution,
+    /// Who finds the others at first. The app may change it.
+    pub upscaler: Upscaler,
 }
 
 impl Default for ProfileOptions {
@@ -30,6 +36,8 @@ impl Default for ProfileOptions {
             frames: 120,
             warmup: 30,
             lighting: Lighting::Baked,
+            resolution: Resolution::Native,
+            upscaler: Upscaler::Own,
         }
     }
 }
@@ -49,6 +57,16 @@ pub struct Profile {
     /// The one that drew: a GPU without rays draws `traced` as `baked`.
     #[serde(serialize_with = "by_name")]
     pub lighting: Lighting,
+    /// The one that drew the last frame: a 2D scene always has every pixel.
+    #[serde(serialize_with = "resolution_by_name")]
+    pub resolution: Resolution,
+    /// Width and height, in pixels, of what a 3D scene draws before its picture
+    /// gets to `size`.
+    pub drawn_size: [u32; 2],
+    /// Who joined the pictures of the last frame: a GPU without DLSS draws `dlss` as
+    /// `own`.
+    #[serde(serialize_with = "upscaler_by_name")]
+    pub upscaler: Upscaler,
     /// The whole frame. Its CPU time goes up to submitting the work, without
     /// waiting for the GPU; its GPU time, from the start of the first pass to
     /// the end of the last.
@@ -61,6 +79,17 @@ pub struct Profile {
 
 fn by_name<S: Serializer>(lighting: &Lighting, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(lighting.name())
+}
+
+fn upscaler_by_name<S: Serializer>(upscaler: &Upscaler, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(upscaler.name())
+}
+
+fn resolution_by_name<S: Serializer>(
+    resolution: &Resolution,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(resolution.name())
 }
 
 /// The GPU that drew the frames.
@@ -120,6 +149,8 @@ pub fn profile_with(
     let target = OffscreenTarget::new(&gpu, width, height)?;
     let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
     renderer.set_lighting(options.lighting);
+    renderer.set_resolution(options.resolution);
+    renderer.set_upscaler(options.upscaler);
     app.load(&gpu, &mut renderer)?;
 
     let mut inputs = inputs.into_iter();
@@ -128,7 +159,7 @@ pub fn profile_with(
         let start = Instant::now();
         app.update(&input, FIXED_DT);
         let update = start.elapsed();
-        follow_lighting(app, &mut renderer);
+        follow_choices(app, &mut renderer);
         let frame = target.profile(&gpu, &mut renderer, app.view())?;
         Ok::<_, EngineError>((update, frame))
     };
@@ -144,6 +175,14 @@ pub fn profile_with(
     let (total, passes) = summarize(&measured);
     let info = gpu.info();
     let asked = renderer.lighting();
+    let resolution = renderer.resolution();
+    let is_flat = matches!(app.view(), View::Scene(scene) if scene.backdrop.is_some());
+    let (resolution, upscaler) = if is_flat {
+        (Resolution::Native, Upscaler::Own)
+    } else {
+        (resolution, renderer.upscaler_in_use())
+    };
+    let (drawn_width, drawn_height) = resolution.drawn(options.size);
     Ok(Profile {
         device: Device {
             name: info.name,
@@ -155,6 +194,9 @@ pub fn profile_with(
         warmup: options.warmup,
         asked_lighting: asked,
         lighting: renderer.lighting_in_use(&gpu),
+        resolution,
+        drawn_size: [drawn_width, drawn_height],
+        upscaler,
         total,
         update: spread(updates),
         passes,
@@ -213,7 +255,7 @@ fn spread(mut times: Vec<Duration>) -> Spread {
 
 #[cfg(test)]
 mod tests {
-    use quilha_render::{PassTiming, RenderError, View};
+    use quilha_render::{PassTiming, RenderError};
 
     use super::*;
     use crate::{Action, rays};
@@ -272,6 +314,8 @@ mod tests {
             frames: 1,
             warmup: 0,
             lighting: Lighting::Traced,
+            resolution: Resolution::Quality,
+            upscaler: Upscaler::Own,
         };
         let profile = match profile(&mut Triangle::default(), options) {
             Ok(profile) => profile,
@@ -291,6 +335,8 @@ mod tests {
         };
         assert_eq!(profile.asked_lighting, Lighting::Traced);
         assert_eq!(profile.lighting, used);
+        assert_eq!(profile.resolution, Resolution::Quality);
+        assert_eq!(profile.drawn_size, [43, 21]);
     }
 
     /// Keeps the steps of the inputs that press something.

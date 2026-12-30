@@ -5,7 +5,7 @@ use egui::{
     Align, Align2, Button, Color32, CornerRadius, Layout, Margin, Popup, Rect, Response, RichText,
     Sense, Ui, pos2, vec2,
 };
-use quilha_engine::render::Lighting;
+use quilha_engine::render::{Lighting, Resolution, Upscaler};
 use quilha_engine::scene::{ComponentKind, LightStatus};
 use quilha_engine::{Asset, AssetKind};
 
@@ -410,6 +410,7 @@ fn view(ui: &mut Ui, pass: &mut Pass<'_>) {
     });
     if !pass.editor.is_flat() {
         ray_light(ui, pass);
+        resolutions(ui, pass);
     }
     ui.separator();
     for (name, label, tab) in [
@@ -492,6 +493,52 @@ fn ray_light(ui: &mut Ui, pass: &mut Pass<'_>) {
         } else {
             Lighting::Traced
         };
+    }
+}
+
+/// How many pixels the scene is drawn with before it gets to its size.
+fn resolutions(ui: &mut Ui, pass: &mut Pass<'_>) {
+    let language = pass.language;
+    let item = Item {
+        icon: None,
+        ..Item::new(Icon::InterfaceSize, label::RESOLUTION.get(language))
+    };
+    submenu(ui, pass, "menubar/view/resolution", item, |ui, pass| {
+        let now = pass.editor.options.resolution;
+        for resolution in Resolution::ALL {
+            let label = texts::resolution(resolution).get(language);
+            let label = format!("{label} ({}%)", resolution.percent());
+            let item = Item::choice(&label, resolution == now);
+            let mark = format!("menubar/view/resolution/{}", resolution.name());
+            let response = item.show(ui, pass, &mark);
+            let response = response.on_hover_text(note::RESOLUTION_HELP.get(language));
+            if response.clicked() {
+                pass.editor.options.resolution = resolution;
+            }
+        }
+        dlss(ui, pass);
+    });
+}
+
+/// Off and out of reach where there is none, as the light of the rays.
+fn dlss(ui: &mut Ui, pass: &mut Pass<'_>) {
+    let language = pass.language;
+    let missing = pass.editor.no_dlss();
+    let help = match missing {
+        Some(reason) => texts::no_dlss(language, reason),
+        None => note::DLSS_HELP.get(language).to_owned(),
+    };
+    let enabled = missing.is_none();
+    let is_on = enabled && pass.editor.options.upscaler == Upscaler::Dlss;
+    ui.separator();
+    let item = Item {
+        enabled,
+        ..Item::choice(label::DLSS.get(language), is_on)
+    };
+    let response = item.show(ui, pass, "menubar/view/resolution/dlss");
+    let response = response.on_hover_text(&help).on_disabled_hover_text(&help);
+    if response.clicked() {
+        pass.editor.options.upscaler = if is_on { Upscaler::Own } else { Upscaler::Dlss };
     }
 }
 

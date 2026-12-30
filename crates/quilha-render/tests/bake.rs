@@ -844,3 +844,20 @@ fn settings_that_cannot_work_are_explained() {
     // Enough for 20 probes along each side.
     refused(Some(inside(Vec3::splat(10.0), 0.25)), "0.51 meters");
 }
+
+#[test]
+fn a_lost_gpu_bakes_no_dark_light() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    studio.gpu.device().destroy();
+    let settings = BakeSettings {
+        volume: Some(inside(Vec3::splat(2.0), 1.0)),
+        probes: Vec::new(),
+    };
+    let baked = studio
+        .renderer
+        .bake(&studio.gpu, &scene(Vec3::ONE, Vec::new()), &settings);
+    let error = baked.unwrap_err();
+    assert!(matches!(error, RenderError::DeviceLost(_)), "{error}");
+}

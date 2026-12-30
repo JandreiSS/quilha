@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use glam::Vec2;
 use quilha_core::FrameClock;
-use quilha_render::{Gpu, Lighting, Renderer, WindowSurface, point_size};
+use quilha_render::{Gpu, Lighting, Renderer, Resolution, Upscaler, WindowSurface, point_size};
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
@@ -12,7 +12,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
-use crate::app::follow_lighting;
+use crate::app::follow_choices;
 use crate::{Action, App, CursorMode, EngineError, Input, WindowMode};
 
 /// Pause before trying again when the window cannot receive a frame.
@@ -27,6 +27,10 @@ pub struct RunOptions {
     pub frames: Option<u64>,
     /// What lights the scene at first. The app may change it.
     pub lighting: Lighting,
+    /// How many pixels are drawn at first. The app may change it.
+    pub resolution: Resolution,
+    /// Who finds the others at first. The app may change it.
+    pub upscaler: Upscaler,
     /// The title of the window, kept as it is. `None` shows the title of the app
     /// with the frame rate.
     pub title: Option<&'static str>,
@@ -38,6 +42,8 @@ impl Default for RunOptions {
             size: (1280, 720),
             frames: None,
             lighting: Lighting::Baked,
+            resolution: Resolution::Native,
+            upscaler: Upscaler::Own,
             title: None,
         }
     }
@@ -112,6 +118,8 @@ impl State {
         )?;
         let mut renderer = Renderer::new(&gpu, surface.format());
         renderer.set_lighting(options.lighting);
+        renderer.set_resolution(options.resolution);
+        renderer.set_upscaler(options.upscaler);
         Ok(Self {
             surface,
             renderer,
@@ -196,7 +204,7 @@ impl Runner<'_> {
             state.window.set_title(&title);
         }
 
-        follow_lighting(&*self.app, &mut state.renderer);
+        follow_choices(&*self.app, &mut state.renderer);
         let window = &state.window;
         let drawn = state
             .surface
