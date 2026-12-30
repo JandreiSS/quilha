@@ -78,7 +78,8 @@ pub(crate) struct DlssUpscaler {
     dlss: Option<(Frame, Dlss)>,
     /// What failed is not tried again.
     failure: Option<Failure>,
-    is_reported: bool,
+    /// The last one that went to the log.
+    reported: Option<Failure>,
     /// Makes the next picture fail, as if the library had refused it.
     #[cfg(all(test, feature = "dlss"))]
     pub breaks: bool,
@@ -127,8 +128,14 @@ impl DlssUpscaler {
     }
 
     fn fail(&mut self, failure: Failure, reason: &str) {
-        if !self.is_reported {
-            self.is_reported = true;
+        // Once for some size, and once if it is over for all of them.
+        let is_news = match self.reported {
+            None => true,
+            Some(Failure::Of(_)) => failure == Failure::All,
+            Some(Failure::All) => false,
+        };
+        if is_news {
+            self.reported = Some(failure);
             tracing::warn!("no DLSS, so Quilha enlarges the picture: {reason}");
         }
         self.failure = Some(failure);
