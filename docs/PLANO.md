@@ -111,6 +111,9 @@ O núcleo não pressupõe 3D: câmera ortográfica já no M2. Sprites, atlas e `
 | **M10 DLSS** (concluído) | Imagem desenhada em resolução menor e ampliada pelo DLSS, opcional | Ganho de tempo medido com ray tracing em 1440p, sem rastro visível, com alternativa funcional sem DLSS. Ver `docs/M10.md` |
 | **M11 Instaladores** (concluído) | Instaladores para Windows e Linux e atualização pelo editor | Qualquer pessoa instala por um link, cria e exporta um jogo sem o Rust, e recebe as versões novas assinadas. Ver `docs/M11.md` |
 | **M12 Personagens** (em andamento) | Importar do Mixamo, pacotes livres, adaptar animações entre personagens e criar novas no editor | Um personagem usa animações de duas fontes e uma feita no editor, na versão instalada. Ver `docs/M12.md` |
+| **M13 Materiais** (pedido em 31/12/2026) | Criar e editar materiais no editor, com texturas prontas ou geradas (casca, folha, terra, pedra), salvos em arquivo e reutilizáveis | Uma cena troca todos os seus materiais sem sair da Quilha |
+| **M14 Terreno** (pedido em 31/12/2026) | Esculpir, alisar e pintar o chão com materiais, com física e detalhe conforme a distância | Um terreno feito no editor é percorrido pelo personagem |
+| **M15 Árvores e vegetação** (pedido em 31/12/2026) | Gerar árvores por receita (altura, idade, galhos, casca, folhas), com vento, versões leves para longe e pincel para espalhar; depois, arbustos, grama e pedras | Um bosque 3D feito só na Quilha. Referência do dono: [TreeGen Studio](https://github.com/SamG-Coder/ProcThreeTree), licença MIT |
 
 Os detalhes de cada marco são definidos quando o anterior termina.
 
