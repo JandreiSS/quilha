@@ -176,7 +176,7 @@ fn save(
         ..set.clone()
     };
     for clip in &set.clips {
-        let (reduced, done) = reduce(&set.nodes, clip);
+        let (mut reduced, done) = reduce(&set.nodes, clip);
         let note = format!(
             "{} to {} keys, off by {:.2} mm at most",
             done.keys_before,
@@ -184,7 +184,13 @@ fn save(
             done.max_error * 1000.0
         );
         if options.together.is_some() {
-            let _ = writeln!(report, "{}: {note}", clip.name);
+            // Clips are found by their names, so another one would never play.
+            let mut copy = 2;
+            while !names.insert(reduced.name.clone()) {
+                reduced.name = format!("{}-{copy}", clip.name);
+                copy += 1;
+            }
+            let _ = writeln!(report, "{}: {note}", reduced.name);
             group.clips.push(reduced);
             continue;
         }
@@ -303,6 +309,22 @@ mod tests {
         assert!(error.contains("already exists"), "{error}");
         options.overwrite = true;
         import(&options).unwrap();
+
+        // Two of the same name.
+        let start = CLIPS.find("{\"name\": \"mixamo.com\"").unwrap();
+        let one = &CLIPS[start..CLIPS.len() - 2].replace("mixamo.com", "Wave");
+        let twice = format!("{}{one}, {one}]}}", &CLIPS[..start]);
+        let twice = ImportOptions {
+            file: folder.file("two.gltf", &twice),
+            out: Some(out.clone()),
+            only: Vec::new(),
+            together: Some("two".into()),
+            overwrite: false,
+        };
+        import(&twice).unwrap();
+        let set = quilha_assets::load_clips(&out.join("two.clip")).unwrap();
+        let names: Vec<_> = set.clips.iter().map(|clip| &*clip.name).collect();
+        assert_eq!(names, ["Wave", "Wave-2"]);
 
         options.only = vec!["Walk".into()];
         let error = import(&options).unwrap_err().to_string();

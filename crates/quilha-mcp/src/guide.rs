@@ -233,7 +233,8 @@ pub fn commands() -> Vec<CommandGuide> {
             "Reparent",
             "Moves an entity, with everything below it, under another parent, or to the top level \
              without `parent`. With keep_place it stays where it is in the world, and its Transform \
-             changes; without it, the Transform stays and is now relative to the new parent.",
+             changes; without it, the Transform stays and is now relative to the new parent. Bones are \
+             not counted: what has Attach keeps its Transform, and what is below it may move.",
             json!({"Reparent": {"entity": "lamp-left", "parent": "lamp", "keep_place": true}}),
         ),
         command(

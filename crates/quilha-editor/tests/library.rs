@@ -12,8 +12,10 @@ use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use common::Folder;
+use egui::{Key, Modifiers};
 use quilha_editor::{Edit, Editor, Harness, Jobs, Level, PACKS, Request};
 use quilha_engine::Project;
+use quilha_engine::assets::{load_clips, write_clips};
 use quilha_engine::glam::Vec3;
 use quilha_engine::scene::{
     Animation, Attach, Command, ComponentData, ComponentKind, Document, Locomotion, Transform,
@@ -248,6 +250,45 @@ fn window(folder: &Folder) -> Option<Harness> {
     common::harness(&folder.0, Some("scenes/a.ron"), (1600, 900))
 }
 
+/// At rest the field shows only the name of the clip, which is not what it holds.
+#[test]
+fn a_movement_is_typed_over_and_never_cut_short() {
+    let folder = project("library-field");
+    with_pack(&folder);
+    let Some(mut editor) = window(&folder) else {
+        return;
+    };
+    let whole = format!("../{FILE}#Walk_Loop");
+    editor.editor_mut().perform(Edit::Add {
+        entity: "body".to_owned(),
+        components: vec![ComponentData::Locomotion(Locomotion {
+            walk: whole.clone(),
+            ..Default::default()
+        })],
+    });
+    editor.settle().unwrap();
+    let walk = |editor: &Harness| {
+        let body = editor.editor().document().entity("body").unwrap();
+        match body.component(ComponentKind::Locomotion) {
+            Some(ComponentData::Locomotion(moves)) => moves.walk.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    editor.click("hierarchy/body").unwrap();
+    // Only to look.
+    editor.click("inspector/Locomotion/walk").unwrap();
+    editor.settle().unwrap();
+    editor.press(Key::Enter, Modifiers::NONE).unwrap();
+    assert_eq!(walk(&editor), whole);
+    editor.click("inspector/Locomotion/walk").unwrap();
+    editor.settle().unwrap();
+    editor.press(Key::A, Modifiers::COMMAND).unwrap();
+    let other = format!("../{FILE}#Nod");
+    editor.write(&other).unwrap();
+    editor.press(Key::Enter, Modifiers::NONE).unwrap();
+    assert_eq!(walk(&editor), other);
+}
+
 #[test]
 fn a_clip_is_seen_and_dragged_to_a_character() {
     let folder = project("library-drag");
@@ -382,7 +423,7 @@ fn what_a_bone_holds_stays_in_place_when_it_is_let_go_of() {
             keep_place: true,
         })
     };
-    for parent in [None, Some("hat"), Some("hero")] {
+    for parent in [None, Some("hat"), Some("hero"), Some("boat")] {
         editor.editor_mut().perform(reparent(parent));
         editor.settle().unwrap();
         let there = lamp(&editor);
@@ -439,4 +480,35 @@ fn the_character_that_is_selected_plays_the_clip() {
     assert_eq!(pictures("library-lines.png"), 0, "nobody is selected");
     let found = pictures("library-actor.png");
     assert!(found > 200, "{found}");
+    // Another clip of the same character, and back.
+    for clip in ["library/clip/Nod", "library/clip/Walk_Loop"] {
+        editor.click(clip).unwrap();
+        editor.settle().unwrap();
+    }
+    editor.click("hierarchy/lamp").unwrap();
+    editor.click("hierarchy/body").unwrap();
+    editor.settle().unwrap();
+}
+
+/// Clips are found by their names, so only the first of these ever plays.
+#[test]
+fn clips_of_the_same_name_do_not_take_turns() {
+    let folder = project("library-twins");
+    with_pack(&folder);
+    let mut set = load_clips(&folder.0.join(FILE)).unwrap();
+    let mut twin = set.clips[0].clone();
+    // The length is that of the keys.
+    let times = twin.channels.iter_mut().flat_map(|it| &mut it.times);
+    times.for_each(|time| *time *= 0.5);
+    set.clips.push(twin);
+    fs::write(folder.0.join(FILE), write_clips(&set).unwrap()).unwrap();
+    let Some(mut editor) = window(&folder) else {
+        return;
+    };
+    editor.click("bottom/library").unwrap();
+    editor.click("hierarchy/body").unwrap();
+    editor.dress().unwrap();
+    let mark = format!("library/clip/{}", set.clips[0].name);
+    editor.click(&mark).unwrap();
+    editor.settle().unwrap();
 }

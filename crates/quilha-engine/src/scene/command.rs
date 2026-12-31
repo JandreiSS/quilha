@@ -49,7 +49,7 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent: Option<String>,
         /// Changes the local transform so that it stays where it is in the
-        /// world.
+        /// world. Bones are not counted: what has an `Attach` keeps its transform.
         #[serde(default)]
         keep_place: bool,
     },

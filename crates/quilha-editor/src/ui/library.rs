@@ -293,7 +293,10 @@ impl Library {
                 let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
                 painter.rect_filled(rect, theme::LARGE_RADIUS, fill);
                 let tall = TILE.y - 24.0;
-                let actor = actor.as_ref().filter(|_| selected);
+                // Of those with the same name, the first is the one that plays.
+                let mut same = film.clips().iter().map(|other| &other.name);
+                let first = same.position(|name| *name == clip.name) == Some(index);
+                let actor = actor.as_ref().filter(|_| selected && first);
                 let picture = actor.and_then(|model| {
                     let actor = Actor {
                         model: model.clone(),

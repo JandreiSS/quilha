@@ -1468,7 +1468,9 @@ impl Editor {
         let held = has(entity, ComponentKind::Attach);
         let takes = parent.as_deref();
         // From hand to hand, it stays as it is in the hand.
-        if held && takes.is_some_and(|id| has(id, ComponentKind::Model)) {
+        let hand =
+            |id| has(id, ComponentKind::Model) && self.preview.has_skeleton(id) != Some(false);
+        if held && takes.is_some_and(hand) {
             return None;
         }
         if !is_held(Some(entity)) && !is_held(takes) {

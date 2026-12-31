@@ -523,7 +523,7 @@ fn start(project: Option<Project>, cache: Option<PathBuf>) -> Option<Worker> {
                     continue;
                 }
                 Ask::Actor(actor) => {
-                    if studio.is_none() {
+                    if studio.as_ref().is_none_or(|it| it.drawn >= MOST_DRAWN) {
                         studio = Studio::new();
                     }
                     let frames = studio.as_mut().and_then(|it| it.actor(&project, &actor));
@@ -657,8 +657,8 @@ struct Studio {
     stand: Option<(PathBuf, Solid, Preview)>,
     /// As they are in the stand.
     images: Watched,
-    /// The last character shown. It frees what it does not show.
-    actor: Option<Preview>,
+    /// The last character shown, to play other clips without being sent again.
+    actor: Option<(PathBuf, (Stamp, u64), Preview)>,
 }
 
 impl Studio {
@@ -789,13 +789,18 @@ impl Studio {
         );
         let document = Document::from_text(&text, &beside).ok()?;
         project.check_references(&document).ok()?;
-        let mut preview = Preview::new(&document);
-        if let Some(old) = self.actor.take() {
-            // What it had on the GPU is freed.
-            preview.replace(old);
-        }
-        // Either may have been written again.
-        preview.retry_models();
+        let stamp = (stamp_of(&file)?, actor.changes);
+        let mut preview = match self.actor.take() {
+            Some((known, then, mut preview)) if known == file && then == stamp => {
+                preview.sync(&document);
+                preview
+            }
+            _ => {
+                // The last one stays in the renderer.
+                self.drawn += 1;
+                Preview::new(&document)
+            }
+        };
         while preview.load(&self.gpu, &mut self.renderer).ok()? {
             thread::sleep(Duration::from_millis(1));
         }
@@ -816,7 +821,10 @@ impl Studio {
                 frames.push(self.capture(&scene, &actor.clip)?);
             }
         }
-        self.actor = Some(preview);
+        // One that is wrong is read again.
+        if whole {
+            self.actor = Some((file, stamp, preview));
+        }
         Some(frames)
     }
 

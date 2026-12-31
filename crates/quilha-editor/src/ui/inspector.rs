@@ -649,7 +649,7 @@ fn head(ui: &mut Ui, pass: &mut Pass<'_>, record: &EntityRecord) {
         let width = ui.available_width();
         let field = salted(&["name", id]);
         let place = (id.as_str(), TextPlace::Name);
-        let response = widgets::text(ui, pass, field, place, &record.name, "", width);
+        let response = widgets::text(ui, pass, field, place, (&record.name, None), "", width);
         pass.mark(ui, "inspector/name", &response);
     });
     refused(ui, pass, "inspector/name", id, TextPlace::Name);
@@ -1113,7 +1113,11 @@ impl Section<'_> {
         let id = salted(&[self.entity, mark]);
         let width = ui.available_width() - list;
         let place = TextPlace::Field(kind, field.name);
-        let response = widgets::text(ui, pass, id, (self.entity, place), value, hint, width);
+        // The path of the file would hide the name of the clip.
+        let short = value.rsplit_once('#').map(|(_, clip)| clip);
+        let short = short.filter(|clip| is_move && !clip.is_empty());
+        let place = (self.entity, place);
+        let response = widgets::text(ui, pass, id, place, (value, short), hint, width);
         let response = if value.is_empty() {
             response
         } else {
