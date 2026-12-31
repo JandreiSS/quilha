@@ -223,7 +223,7 @@ fn worlds(model: &Model, time: f32) -> Vec<Mat4> {
 /// Where the mesh is, by the nodes of the model, in no order.
 fn bent(model: &Model, worlds: &[Mat4]) -> Vec<Vec3> {
     let instance = &model.instances[0];
-    let skin = &model.skins[instance.skin.unwrap()];
+    let skin = &model.skins[instance.skin.expect("the mesh has a skin")];
     let primitive = &model.primitives[instance.primitive];
     let points = primitive.positions.iter().zip(&primitive.influences);
     let points = points.map(|(&point, influence)| {
@@ -302,7 +302,7 @@ fn a_character_comes_in_as_it_was() {
 /// A folder of its own for a test.
 fn folder(name: &str) -> PathBuf {
     let folder = std::env::temp_dir().join(format!("quilha-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&folder).expect("the folder can be made");
     folder
 }
 

@@ -201,7 +201,9 @@ fn worlds(nodes: &[Node], clip: Option<(&Clip, f32)>) -> Vec<Mat4> {
 }
 
 fn at(worlds: &[Mat4], bones: &Bones, bone: B) -> Vec3 {
-    worlds[bones.get(bone).unwrap()].w_axis.truncate()
+    worlds[bones.get(bone).expect("the bone is known")]
+        .w_axis
+        .truncate()
 }
 
 /// The limbs of both point the same way, at the keys of the clip and between
@@ -209,7 +211,7 @@ fn at(worlds: &[Mat4], bones: &Bones, bone: B) -> Vec3 {
 #[track_caller]
 fn same_pose(source: &ClipSet, target: &[Node], facing: Quat, tolerance: f32) -> Clip {
     let bones = Bones::recognize(target);
-    let adapted = adapt(source, target, &[], &bones).unwrap();
+    let adapted = adapt(source, target, &[], &bones).expect("the clip fits");
     assert_eq!(adapted.unmatched, []);
     let (before, after) = (&source.clips[0], &adapted.clips[0]);
     assert_eq!(after.duration, before.duration);
@@ -232,7 +234,7 @@ fn same_pose(source: &ClipSet, target: &[Node], facing: Quat, tolerance: f32) ->
         }
         for foot in [B::LeftFoot, B::RightFoot, B::Head] {
             let turned = |worlds: &[Mat4], rest: &[Mat4], bones: &Bones| {
-                let node = bones.get(foot).unwrap();
+                let node = bones.get(foot).expect("the bone is known");
                 let turn = |world: &Mat4| world.to_scale_rotation_translation().1;
                 turn(&worlds[node]) * turn(&rest[node]).inverse()
             };
@@ -247,7 +249,7 @@ fn same_pose(source: &ClipSet, target: &[Node], facing: Quat, tolerance: f32) ->
         assert!((facing * went * size).distance(goes) < tolerance);
         // And no bone gets longer.
         for (index, node) in target.iter().enumerate().skip(2) {
-            let above = other[node.parent.unwrap()]
+            let above = other[node.parent.expect("the bone has a parent")]
                 .w_axis
                 .distance(other[index].w_axis);
             assert!((above - node.rest.translation.length()).abs() < 1e-4);
