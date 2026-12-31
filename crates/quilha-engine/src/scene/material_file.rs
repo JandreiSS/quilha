@@ -811,12 +811,13 @@ mod tests {
         // The texture has fields of its own.
         assert_eq!(names.len(), 8);
         assert!(Recipe::fields().iter().any(|f| f.name == "seed" && f.whole));
-        assert_eq!(Images::fields().len(), 5);
+        assert_eq!(Images::fields().len(), 8);
         assert!(material.set_field("roughness", FieldValue::Number(0.25)));
         assert_eq!(material.field("roughness"), Some(FieldValue::Number(0.25)));
         assert!(!material.set_field("roughness", FieldValue::Bool(true)));
         assert!(!material.set_field("texture", FieldValue::Bool(true)));
-        for field in MaterialFile::fields().iter().chain(&Recipe::fields()) {
+        let (recipe, images) = (Recipe::fields(), Images::fields());
+        for field in MaterialFile::fields().iter().chain(&recipe).chain(&images) {
             assert!(!field.description.is_empty(), "{}", field.name);
         }
     }
