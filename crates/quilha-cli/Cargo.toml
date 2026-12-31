@@ -19,6 +19,8 @@ demo-grove.workspace = true
 demo-model.workspace = true
 demo-workshop.workspace = true
 quilha-core.workspace = true
+# With what reads FBX, for `quilha import`.
+quilha-assets = { workspace = true, features = ["fbx"] }
 quilha-engine.workspace = true
 quilha-player = { path = "../quilha-player" }
 clap.workspace = true

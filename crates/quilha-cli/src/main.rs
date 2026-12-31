@@ -1,5 +1,6 @@
 //! `quilha`: runs and inspects the engine from the terminal.
 
+mod import;
 mod package;
 mod profile;
 mod scene;
@@ -161,6 +162,32 @@ enum Command {
     Apply {
         /// RON list of commands; it does its own Load and Save
         file: PathBuf,
+    },
+    /// Turn a character or its animations into files that a scene uses
+    ///
+    /// Reads FBX, as Mixamo gives it, GLB and glTF. A mesh becomes hero.glb, for a
+    /// Model, and each animation becomes a .clip, for the `file` of an Animation:
+    /// it plays on any character whose bones are known. Without --out nothing is
+    /// saved: it only lists the animations and the bones that it knows, and which
+    /// ones are missing. To correct them, write what is wrong in a file beside
+    /// this one, as hero.fbx.bones:
+    /// (version: 1, bones: {"LeftUpperArm": "name in the file", "LeftToes": ""})
+    #[command(verbatim_doc_comment)]
+    Import {
+        /// File ending in .fbx, .glb or .gltf
+        file: PathBuf,
+        /// Folder to save in
+        #[arg(long, short)]
+        out: Option<PathBuf>,
+        /// Only these animations, as in Walk,Run
+        #[arg(long, value_name = "NAMES", value_delimiter = ',')]
+        only: Vec<String>,
+        /// Save the animations in a single file with this name
+        #[arg(long, value_name = "NAME", requires = "out")]
+        together: Option<String>,
+        /// Replace the files that are already there
+        #[arg(long)]
+        overwrite: bool,
     },
     /// Make the folder that is given to a player
     ///
@@ -454,6 +481,8 @@ enum CliError {
     GameWithoutFile,
     #[error("{0}")]
     Package(String),
+    #[error("{0}")]
+    Import(String),
     #[error("could not save {path}: {reason}. Check the folder and its permissions")]
     Save { path: PathBuf, reason: String },
     #[error(transparent)]
@@ -592,6 +621,22 @@ fn execute(command: Option<Command>) -> Result<(), CliError> {
         Some(Command::Inspect { file, json }) => scene::inspect(&file, json)?,
         Some(Command::Schema) => scene::schema()?,
         Some(Command::Apply { file }) => scene::apply(&file)?,
+        Some(Command::Import {
+            file,
+            out,
+            only,
+            together,
+            overwrite,
+        }) => {
+            let report = import::import(&import::ImportOptions {
+                file,
+                out,
+                only,
+                together,
+                overwrite,
+            })?;
+            print(report.trim_end())?;
+        }
         Some(Command::Package {
             scene,
             name,

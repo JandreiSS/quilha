@@ -253,7 +253,7 @@ fn known_component(name: &str) -> Option<Words> {
         "Animation" => words(
             "Animation",
             "Animação",
-            "Toca um clipe do Modelo da mesma entidade.",
+            "Toca um clipe no Modelo da mesma entidade.",
         ),
         "Camera2d" => words(
             "2D camera",
@@ -577,11 +577,7 @@ fn known_field(component: &str, field: &str) -> Option<Words> {
             "Inclinação da rampa mais íngreme que ele sobe.",
         ),
 
-        ("Animation", "clip") => words(
-            "Clip",
-            "Clipe",
-            "Nome do clipe no modelo; vazio toca o primeiro.",
-        ),
+        ("Animation", "clip") => words("Clip", "Clipe", "Nome do clipe; vazio toca o primeiro."),
         ("Animation", "speed") => measure(
             "Speed",
             "Velocidade",
@@ -598,6 +594,12 @@ fn known_field(component: &str, field: &str) -> Option<Words> {
             "Repeat",
             "Repetir",
             "Recomeça ao chegar ao fim, em vez de ficar na última pose.",
+        ),
+        ("Animation", "file") => words(
+            "File",
+            "Arquivo",
+            "Onde está o clipe: um arquivo .clip feito pelo comando de importar da Quilha, a \
+             partir da pasta da cena, que toca em qualquer esqueleto humano; vazio usa os clipes do modelo.",
         ),
 
         ("Camera2d", "height") => measure(

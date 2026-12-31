@@ -48,6 +48,8 @@ pub enum AssetKind {
     Script,
     /// A `.png` file, for sprites.
     Image,
+    /// A `.clip` file, for `Animation`.
+    Clips,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,7 +111,7 @@ impl Project {
         Ok(path)
     }
 
-    /// The scenes, models, input scripts and images, sorted by path. Links are not
+    /// The scenes, models, clips, input scripts and images, sorted by path. Links are not
     /// followed, and `target` and what starts with a dot are left out.
     pub fn assets(&self) -> Vec<Asset> {
         let mut assets = Vec::new();
@@ -185,6 +187,12 @@ impl Project {
         self.path_from(scene, image, &["png"], "is not an image. Use a .png file")
     }
 
+    /// `Animation.file` for clips of the project used in `scene`.
+    pub fn clips_path(&self, scene: &Path, clips: &str) -> Result<String, ProjectError> {
+        let refusal = "is not an animation. Use a .clip file, which `quilha import` makes";
+        self.path_from(scene, clips, &["clip"], refusal)
+    }
+
     /// The way from the folder of `scene` to a file of the project.
     fn path_from(
         &self,
@@ -251,10 +259,17 @@ impl Project {
         let mut checked: HashMap<&str, Result<(), Problem>> = HashMap::new();
         for entity in document.entities() {
             for data in &entity.components {
-                if let ComponentData::Model(model) = data
+                let file = match data {
+                    ComponentData::Model(model) => Some(("Model.path", &model.path)),
+                    ComponentData::Animation(animation) if !animation.file.is_empty() => {
+                        Some(("Animation.file", &animation.file))
+                    }
+                    _ => None,
+                };
+                if let Some((field, path)) = file
                     && let Err(problem) = checked
-                        .entry(&model.path)
-                        .or_insert_with(|| self.check_model(&folder, &model.path))
+                        .entry(path)
+                        .or_insert_with(|| self.check_model(&folder, field, path))
                 {
                     errors.push(error(Some(&entity.id), problem.clone()));
                 }
@@ -295,11 +310,16 @@ impl Project {
         Ok((parts, file))
     }
 
-    /// A `Model.path` of a scene in `folder`, and what its file refers to.
-    fn check_model(&self, folder: &[OsString], text: &str) -> Result<(), Problem> {
+    /// A `Model.path` or `Animation.file` of a scene in `folder`, and what its
+    /// file, which is a glTF in both cases, refers to.
+    fn check_model(&self, folder: &[OsString], field: &str, text: &str) -> Result<(), Problem> {
         #[cfg(test)]
         tests::CHECKED.set(tests::CHECKED.get() + 1);
-        let (parts, file) = self.check_file(folder, "Model.path", text)?;
+        let (parts, file) = self.check_file(folder, field, text)?;
+        let bad = |reason| match field {
+            "Model.path" => Problem::BadModel(reason),
+            _ => Problem::BadClips(reason),
+        };
         if !file.is_file() {
             return Ok(());
         }
@@ -307,17 +327,15 @@ impl Project {
         let base = file.parent().unwrap_or(Path::new(""));
         let references = referenced_files(&file).map_err(|cause| match cause {
             // Then nothing is known about what it refers to.
-            AssetError::Read { cause, .. } => {
-                Problem::BadModel(format!("cannot read the model {text:?}: {cause}"))
-            }
-            other => Problem::BadModel(self.hide_root(&other.to_string())),
+            AssetError::Read { cause, .. } => bad(format!("cannot read {text:?}: {cause}")),
+            other => bad(self.hide_root(&other.to_string())),
         })?;
         let model_folder = &parts[..parts.len().saturating_sub(1)];
         for reference in references {
             let relative = reference.strip_prefix(base).unwrap_or(&reference);
             let refuse = |reason: &str| {
                 Problem::OutsideProject(format!(
-                    "the model {text:?} refers to {relative:?}, which {reason}"
+                    "the file {text:?} refers to {relative:?}, which {reason}"
                 ))
             };
             let parts = join_inside(model_folder, relative).ok_or_else(|| refuse(OUTSIDE))?;
@@ -550,6 +568,9 @@ fn kind_of(path: &Path) -> Option<AssetKind> {
     }
     if has_extension(path, &["png"]) {
         return Some(AssetKind::Image);
+    }
+    if has_extension(path, &["clip"]) {
+        return Some(AssetKind::Clips);
     }
     if !has_extension(path, &["ron"]) {
         return None;
@@ -916,7 +937,11 @@ mod tests {
         }
         // A scene cannot hold these, but the check does not count on that.
         for text in ["/a.glb", r"\\server\a.glb", "C:/a.glb"] {
-            let error = temp.project.check_model(&[], text).unwrap_err().to_string();
+            let error = temp
+                .project
+                .check_model(&[], "Model.path", text)
+                .unwrap_err()
+                .to_string();
             assert!(error.contains("not relative"), "{error}");
         }
         let elsewhere = Document::from_text(
@@ -999,6 +1024,8 @@ mod tests {
             ("models/m.GLB", "1234"),
             ("models/m.gltf", "{}"),
             ("models/m.bin", ""),
+            ("moves/walk.clip", ""),
+            ("moves/walk.fbx", ""),
             ("target/t.glb", ""),
             (".hidden/h.glb", ""),
             (".h.glb", ""),
@@ -1016,6 +1043,7 @@ mod tests {
                 ("art/hero.PNG", AssetKind::Image),
                 ("models/m.GLB", AssetKind::Model),
                 ("models/m.gltf", AssetKind::Model),
+                ("moves/walk.clip", AssetKind::Clips),
                 ("out/o.glb", AssetKind::Model),
                 ("scenes/a.ron", AssetKind::Script),
                 ("scenes/b.RON", AssetKind::Scene),
@@ -1043,6 +1071,10 @@ mod tests {
             of("new/deep/a.ron", "assets/boat.glb").unwrap(),
             "../../assets/boat.glb"
         );
+        temp.write("project/moves/walk.clip", "");
+        let clips = |file| temp.project.clips_path(&root.join("scenes/a.ron"), file);
+        assert_eq!(clips("moves/walk.clip").unwrap(), "../moves/walk.clip");
+        assert!(clips("assets/boat.glb").is_err());
         assert!(of("a.ron", "a.txt").is_err());
         assert!(of("a.ron", "../outside/boat.glb").is_err());
         assert!(of("../a.ron", "assets/boat.glb").is_err());

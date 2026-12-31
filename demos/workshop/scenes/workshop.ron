@@ -645,6 +645,7 @@
                     speed: 1.0,
                     fade: 0.4,
                     repeat: true,
+                    file: "",
                 ),
             ],
         ),

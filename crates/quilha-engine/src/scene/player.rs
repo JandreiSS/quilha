@@ -11,7 +11,9 @@ use glam::Vec3;
 use quilha_render::{self as render, Gpu, Renderer, SpriteSheet, View};
 
 use super::light_file::{bake_command, find_light};
-use super::models::{Fingerprints, ModelFiles, missing_clip, read_models, upload_models};
+use super::models::{
+    ClipFiles, Fingerprints, ModelFiles, missing_clip, read_models, read_moves, upload_models,
+};
 use super::sprites::{
     IMAGE_BUDGET, SpriteImages, advance_sprites, extract_or_tell, load_sprite_images, sheet_of,
     wanted_images,
@@ -21,7 +23,7 @@ use super::{
     Animation, Camera, Camera2d, Document, EntityRecord, GpuModel, Model, Models, Sprite,
     Transform, extract, spawn,
 };
-use crate::animation::advance;
+use crate::animation::{advance, find_clip};
 use crate::{App, EngineError, FlyCamera, Input};
 use quilha_core::FIXED_DT;
 
@@ -36,8 +38,10 @@ pub struct SceneApp {
     /// Read, but without their images once `loaded`.
     files: Option<ModelFiles>,
     models: Models,
-    /// Already in the log, by model and name.
-    missing_clips: HashSet<(String, String)>,
+    /// Read along with `files`.
+    moves: ClipFiles,
+    /// Already in the log, by model, file and name.
+    missing_clips: HashSet<(String, String, String)>,
     images: SpriteImages,
     /// Already in the log.
     missing_images: HashMap<String, HashSet<SpriteSheet>>,
@@ -76,6 +80,7 @@ impl SceneApp {
             folder: PathBuf::new(),
             files: None,
             models,
+            moves: ClipFiles::new(),
             missing_clips: HashSet::new(),
             images: SpriteImages::new(),
             missing_images: HashMap::new(),
@@ -110,19 +115,30 @@ impl SceneApp {
     pub(crate) fn world_and_files(&mut self) -> Result<(&mut World, &ModelFiles), EngineError> {
         let files = match self.files.take() {
             Some(files) => files,
-            None => read_models(&mut self.world, &self.folder)?,
+            None => self.read_files()?,
         };
         Ok((&mut self.world, self.files.insert(files)))
     }
 
+    fn read_files(&mut self) -> Result<ModelFiles, EngineError> {
+        let files = read_models(&mut self.world, &self.folder)?;
+        self.moves = read_moves(&mut self.world, &self.folder, &files)?;
+        Ok(files)
+    }
+
     /// The clip that `animation`, of `entity`, names: an empty name is the first
-    /// one of its model.
+    /// one of its file or, without a file, of its model.
     pub(crate) fn clip_name(&self, entity: Entity, animation: &Animation) -> String {
-        let model = self.world.get::<Model>(entity).zip(self.files.as_ref());
-        let model = model.and_then(|(model, files)| files.get(&model.path));
-        let first = model.and_then(|model| model.clips.first());
-        match first.filter(|_| animation.clip.is_empty()) {
-            Some(first) => first.name.clone(),
+        let clips = self.world.get::<Model>(entity).and_then(|model| {
+            if animation.file.is_empty() {
+                let model = self.files.as_ref()?.get(&model.path)?;
+                return Some(&model.clips[..]);
+            }
+            let key = (model.path.clone(), animation.file.clone());
+            self.moves.get(&key).map(|clips| &**clips)
+        });
+        match clips.and_then(|clips| find_clip(clips, &animation.clip)) {
+            Some(clip) => clip.name.clone(),
             None => animation.clip.clone(),
         }
     }
@@ -179,15 +195,28 @@ impl SceneApp {
         self.scene.overlay = overlay;
     }
 
-    /// Says once that a clip does not exist: the model stays at rest.
+    /// Says once that a clip does not exist, or that its file was not loaded: the
+    /// model stays at rest.
     fn warn_about_missing_clips(&mut self) {
         let mut query = self.world.query::<(&Model, &Animation)>();
-        for (Model { path }, Animation { clip, .. }) in query.iter(&self.world) {
+        for (Model { path }, animation) in query.iter(&self.world) {
             let rig = self.models.get(path).and_then(|model| model.rig.as_ref());
-            if let Some(problem) = rig.and_then(|rig| missing_clip(rig, clip, path))
-                && self.missing_clips.insert((path.clone(), clip.clone()))
-            {
-                tracing::warn!("{problem}");
+            let Some(rig) = rig else { continue };
+            let Animation { file, clip, .. } = animation;
+            let problem = if rig.has(file) {
+                missing_clip(rig, animation, path).map(|problem| problem.to_string())
+            } else {
+                Some(format!(
+                    "{path:?} is still: the animations of {file:?} were not loaded with it. An \
+                     entity of the scene has to use both from the start. To change clips while \
+                     running, keep them in one file, with `quilha import --together`"
+                ))
+            };
+            if let Some(problem) = problem {
+                let key = (path.clone(), file.clone(), clip.clone());
+                if self.missing_clips.insert(key) {
+                    tracing::warn!("{problem}");
+                }
             }
         }
     }
@@ -297,9 +326,14 @@ impl App for SceneApp {
         let read = self.files.take().filter(|_| !self.loaded);
         let mut files = match read {
             Some(files) => files,
-            None => read_models(&mut self.world, &self.folder)?,
+            None => self.read_files()?,
         };
-        let (models, fingerprints) = upload_models(&mut files, &self.folder, gpu, renderer)?;
+        let (mut models, fingerprints) = upload_models(&mut files, &self.folder, gpu, renderer)?;
+        for ((path, file), clips) in &self.moves {
+            if let Some(rig) = models.get_mut(path).and_then(|model| model.rig.as_mut()) {
+                rig.add(file, clips.clone());
+            }
+        }
         self.files = Some(files);
         self.models = models;
         let budget = IMAGE_BUDGET;

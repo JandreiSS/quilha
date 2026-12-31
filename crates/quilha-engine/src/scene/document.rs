@@ -1,6 +1,6 @@
 //! The authored scene and its history. Every change goes through [`Command`].
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io::{self, Read};
@@ -348,6 +348,20 @@ impl Document {
             tracing::warn!(
                 "no model at {}, used by {users} entities. Model.path is relative to the scene file",
                 folder.join(path).display()
+            );
+        }
+        let components = self.entities.iter().flat_map(|entity| &entity.components);
+        let clips: BTreeSet<&str> = components
+            .filter_map(|data| match data {
+                ComponentData::Animation(animation) => Some(animation.file.as_str()),
+                _ => None,
+            })
+            .filter(|file| !file.is_empty() && !folder.join(file).is_file())
+            .collect();
+        for file in clips {
+            tracing::warn!(
+                "no animation at {}. Animation.file is relative to the scene file",
+                folder.join(file).display()
             );
         }
     }
