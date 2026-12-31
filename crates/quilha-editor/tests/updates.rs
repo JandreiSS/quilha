@@ -177,3 +177,29 @@ fn the_jobs_tell_the_end_of_what_was_asked() {
     let jobs = jobs.with_updates(Source::default(), Some(Installed::Setup));
     assert!(jobs.can_update());
 }
+
+/// The whole way, as the window does it: finds, fetches, checks and runs the
+/// installer, which then opens the new editor. See `docs/M11.md` for the folder.
+#[test]
+#[ignore = "installs what QUILHA_UPDATES has on this computer"]
+fn a_release_in_a_folder_is_installed() {
+    let from = std::env::var("QUILHA_UPDATES").unwrap();
+    let folder = common::Folder::new("updates-real", "models");
+    let mut editor = Editor::new(Project::open(&folder.0).unwrap());
+    let (sender, woken) = channel();
+    let jobs = Jobs::new(move || sender.send(()).unwrap());
+    let mut jobs = jobs.with_updates(Source::folder(&from), Some(Installed::Setup));
+    let mut wait = |jobs: &mut Jobs, editor: &mut Editor| {
+        assert!(!jobs.serve(editor));
+        woken.recv_timeout(Duration::from_secs(60)).unwrap();
+        jobs.collect(editor);
+    };
+
+    editor.perform(Edit::LookForUpdate);
+    wait(&mut jobs, &mut editor);
+    let updating = editor.updating();
+    assert!(matches!(updating, Some(Updating::Found(_))), "{updating:?}");
+    editor.perform(Edit::Update { discard: false });
+    wait(&mut jobs, &mut editor);
+    assert!(jobs.serve(&mut editor), "{:?}", editor.updating());
+}
