@@ -143,10 +143,10 @@ fn every_part_of_the_boat_arrives_on_screen() {
     assert_golden("model", &image);
 }
 
-/// Models come from the folder of the scene, and follow their parents.
+/// Models and materials come from the folder of the scene, and follow their parents.
 #[test]
 fn scene_files_place_models() {
-    for name in ["harbor", "reference"] {
+    for name in ["harbor", "reference", "materials"] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("scenes/{name}.ron"));
         let document = Document::open(&path).expect("the scene is valid");
         check_models(&document).expect("its models load");
