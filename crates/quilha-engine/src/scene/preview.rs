@@ -31,7 +31,7 @@ use super::{
     spawn,
 };
 use crate::EngineError;
-use crate::animation::Poser;
+use crate::animation::{Playing, Poser};
 use crate::physics::{matrix_above, outline};
 
 /// Follows a [`Document`] without playing it: nothing falls or walks, and clips
@@ -818,6 +818,25 @@ impl Preview {
         let animation = self.get::<Animation>(entity);
         let file = animation.map_or("", |animation| animation.file.as_str());
         rig.map_or_else(Vec::new, |rig| rig.names(file))
+    }
+
+    /// Whether the model of an entity has a skeleton, for clips to move. `None`
+    /// without a model, or while it is not loaded.
+    pub fn has_skeleton(&self, entity: &str) -> Option<bool> {
+        let model = self.models.get(&self.get::<Model>(entity)?.path)?;
+        // One that could not be read has no parts.
+        (!model.parts.is_empty()).then_some(model.rig.is_some())
+    }
+
+    /// Shows the clip of the `Animation` of an entity at a time, in seconds, until
+    /// the entity changes.
+    pub fn hold_clip(&mut self, entity: &str, time: f32) {
+        if let Some(&entity) = self.ids.get(entity)
+            && let Some(animation) = self.world.get::<Animation>(entity)
+        {
+            let playing = Playing::at(animation, time);
+            self.world.entity_mut(entity).insert(playing);
+        }
     }
 
     /// The bones that something held to the model of an entity can name, the human

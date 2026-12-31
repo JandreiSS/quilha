@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
 use std::time::Duration;
 
-use egui::{Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use egui::{Color32, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use quilha_engine::AssetKind;
 use quilha_engine::assets::load_clips;
 
@@ -19,6 +19,7 @@ use crate::film::Film;
 use crate::packs::PACKS;
 use crate::state::Edit;
 use crate::texts::{self, fold, label, note};
+use crate::thumbnails::{self, Actor};
 
 /// Of the list of packs and files, at the left.
 const LIST: f32 = 300.0;
@@ -262,6 +263,8 @@ impl Library {
         let lines = found.len().div_ceil(columns) as f32;
         let (_, area) = ui.allocate_space(vec2(whole, lines * (TILE.y + GAP) - GAP));
         let time = ui.input(|input| input.time);
+        // The character that is selected plays the clip that is chosen.
+        let actor = pass.editor.actor();
         let mut chosen = None;
         for (place, (index, clip)) in found.into_iter().enumerate() {
             let at = vec2(
@@ -290,11 +293,32 @@ impl Library {
                 let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
                 painter.rect_filled(rect, theme::LARGE_RADIUS, fill);
                 let tall = TILE.y - 24.0;
-                let color = if moves { theme::ACCENT } else { theme::WEAK };
-                for line in film.lines(clip, time) {
-                    let ends = line
-                        .map(|at| pos2(rect.center().x + at.x * tall, rect.top() + at.y * tall));
-                    painter.line_segment(ends, Stroke::new(2.0, color));
+                let actor = actor.as_ref().filter(|_| selected);
+                let picture = actor.and_then(|model| {
+                    let actor = Actor {
+                        model: model.clone(),
+                        clips: file.path.clone(),
+                        clip: clip.name.clone(),
+                        duration: clip.duration,
+                        changes: self.changes,
+                    };
+                    pass.thumbnails.actor(actor, time)
+                });
+                if let Some(picture) = picture {
+                    let stage = Rect::from_min_size(rect.min, vec2(TILE.x, tall));
+                    let whole = thumbnails::SIZE;
+                    let wide = stage.aspect_ratio() * whole.1 as f32 / whole.0 as f32;
+                    let part = vec2(wide.min(1.0), wide.recip().min(1.0));
+                    let uv = Rect::from_center_size(pos2(0.5, 0.5), part);
+                    painter.image(picture, stage.shrink(2.0), uv, Color32::WHITE);
+                } else {
+                    let color = if moves { theme::ACCENT } else { theme::WEAK };
+                    for line in film.lines(clip, time) {
+                        let ends = line.map(|at| {
+                            pos2(rect.center().x + at.x * tall, rect.top() + at.y * tall)
+                        });
+                        painter.line_segment(ends, Stroke::new(2.0, color));
+                    }
                 }
                 let name = Rect::from_min_max(
                     pos2(rect.left() + 6.0, rect.bottom() - 22.0),

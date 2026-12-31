@@ -131,6 +131,21 @@ struct Layer {
     fade: f32,
 }
 
+impl Playing {
+    /// A clip held at a time, for what shows it without steps.
+    pub fn at(animation: &Animation, time: f32) -> Self {
+        let layer = Layer {
+            time: f64::from(time),
+            ..Layer::new(animation, 0.0)
+        };
+        Self {
+            layers: vec![layer],
+            moved: 0.0,
+            dt: 0.0,
+        }
+    }
+}
+
 impl Layer {
     fn new(animation: &Animation, fade: f32) -> Self {
         Self {

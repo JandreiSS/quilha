@@ -7,27 +7,34 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use common::Folder;
 use quilha_editor::{Edit, Editor, Harness, Jobs, Level, PACKS, Request};
 use quilha_engine::Project;
-use quilha_engine::scene::{Animation, ComponentData, ComponentKind, Document, Locomotion};
+use quilha_engine::glam::Vec3;
+use quilha_engine::scene::{
+    Animation, Attach, Command, ComponentData, ComponentKind, Document, Locomotion, Transform,
+};
 
 const PACK: &[u8] = include_bytes!("data/packs/quaternius-1.clip");
 const FILE: &str = "characters/quaternius-1.clip";
+/// Three boxes, one for each bone of the pack.
+const PERSON: &[u8] = include_bytes!("data/packs/person.glb");
 /// A character with the model below it, and something without any.
 const SCENE: &str = r#"
     (id: "hero", name: "Hero", components: [Transform(), Walker()]),
-    (id: "body", name: "Body", parent: "hero", components: [Transform(), Model(path: "../models/boat.glb")]),
+    (id: "body", name: "Body", parent: "hero", components: [Transform(), Model(path: "../models/person.glb")]),
     (id: "hat", name: "Hat", parent: "body", components: [Transform(), Shape(Cube)]),
+    (id: "boat", name: "Boat", components: [Transform(position: (-9, 0, 0)), Model(path: "../models/boat.glb")]),
     (id: "lamp", name: "Lamp", components: [Transform(position: (9, 0, 0)), PointLight()]),"#;
 
 /// A project with a scene in a folder, so that paths have to go around.
 fn project(name: &str) -> Folder {
     let folder = Folder::new(name, "models");
+    fs::write(folder.0.join("models/person.glb"), PERSON).unwrap();
     fs::create_dir_all(folder.0.join("scenes")).unwrap();
     let path = folder.0.join("scenes/a.ron");
     fs::write(&path, format!("(version: 1, entities: [{SCENE}])")).unwrap();
@@ -134,7 +141,7 @@ fn all_of_the_line_is_told_when_nothing_can_import() {
 }
 
 /// Runs the import of a file with a program, to its end.
-fn run_with(folder: &Folder, importer: fn() -> std::io::Result<Command>) -> Editor {
+fn run_with(folder: &Folder, importer: fn() -> std::io::Result<process::Command>) -> Editor {
     let mut editor = open(folder);
     let (sender, woken) = channel();
     let jobs = Jobs::new(move || {
@@ -152,11 +159,11 @@ fn run_with(folder: &Folder, importer: fn() -> std::io::Result<Command>) -> Edit
 #[test]
 fn an_import_that_fails_is_told() {
     let folder = project("library-fails");
-    let editor = run_with(&folder, || Ok(Command::new("quilha-is-not-here")));
+    let editor = run_with(&folder, || Ok(process::Command::new("quilha-is-not-here")));
     assert!(last(&editor).contains("não foi encontrado"));
     // The editor has no such arguments, and refuses them in the same way.
     let editor = run_with(&folder, || {
-        Ok(Command::new(env!("CARGO_BIN_EXE_quilha-editor")))
+        Ok(process::Command::new(env!("CARGO_BIN_EXE_quilha-editor")))
     });
     let told = last(&editor);
     assert!(told.starts_with("O arquivo não foi importado"), "{told}");
@@ -263,6 +270,13 @@ fn a_clip_is_seen_and_dragged_to_a_character() {
     // The body is selected now.
     editor.double_click("library/clip/Walk_Loop").unwrap();
     assert_eq!(animation(editor.editor()).unwrap().clip, "Walk_Loop");
+    // What has no bones to move is told so.
+    editor
+        .drag_to("library/clip/Nod", "hierarchy/boat")
+        .unwrap();
+    assert!(last(editor.editor()).starts_with("Uma animação precisa"));
+    let boat = editor.editor().document().entity("boat").unwrap();
+    assert!(boat.component(ComponentKind::Animation).is_none());
     editor.type_into("library/search", "walk").unwrap();
     assert!(editor.find("library/clip/Nod").is_err());
     editor.find("library/clip/Walk_Loop").unwrap();
@@ -309,4 +323,120 @@ fn the_window_rests_after_the_tab_is_closed_while_a_file_is_read() {
         editor.frame(Vec::new()).unwrap();
     }
     panic!("{:?}", editor.rest());
+}
+
+/// Holds the lamp by the head of the body, which bends in `Nod`, and returns where
+/// it is.
+fn held(editor: &mut Harness) -> Vec3 {
+    editor.settle().unwrap();
+    give(editor.editor_mut(), "body", "Nod");
+    for command in [
+        Command::Reparent {
+            entity: "lamp".to_owned(),
+            parent: Some("body".to_owned()),
+            keep_place: false,
+        },
+        Command::SetComponent {
+            entity: "lamp".to_owned(),
+            component: ComponentData::Attach(Attach {
+                bone: "Head".to_owned(),
+            }),
+        },
+        Command::SetComponent {
+            entity: "lamp".to_owned(),
+            component: ComponentData::Transform(Transform {
+                position: [0.3, 0.2, 0.1],
+                ..Default::default()
+            }),
+        },
+    ] {
+        editor.editor_mut().perform(Edit::Command(command));
+    }
+    editor.settle().unwrap();
+    assert_eq!(errors(editor.editor()), 0);
+    let place = place(editor);
+    // The head is at 1.7.
+    assert!(place.distance(Vec3::new(0.3, 1.9, 0.1)) < 1e-3, "{place}");
+    place
+}
+
+fn place(editor: &Harness) -> Vec3 {
+    let matrix = editor.editor().preview().matrix("lamp").unwrap();
+    matrix.w_axis.truncate()
+}
+
+#[test]
+fn what_a_bone_holds_stays_in_place_when_it_is_let_go_of() {
+    let folder = project("library-held");
+    with_pack(&folder);
+    let Some(mut editor) = window(&folder) else {
+        return;
+    };
+    let before = held(&mut editor);
+    let lamp = |editor: &Harness| editor.editor().document().entity("lamp").unwrap().clone();
+    let now = lamp(&editor);
+    let reparent = |parent: Option<&str>| {
+        Edit::Command(Command::Reparent {
+            entity: "lamp".to_owned(),
+            parent: parent.map(str::to_owned),
+            keep_place: true,
+        })
+    };
+    for parent in [None, Some("hat"), Some("hero")] {
+        editor.editor_mut().perform(reparent(parent));
+        editor.settle().unwrap();
+        let there = lamp(&editor);
+        assert_eq!(there.parent.as_deref(), parent);
+        assert!(there.component(ComponentKind::Attach).is_none());
+        assert!(place(&editor).distance(before) < 1e-3, "{parent:?}");
+        // One step, all of it.
+        editor.editor_mut().perform(Edit::Command(Command::Undo));
+        assert_eq!(lamp(&editor), now);
+    }
+    // What is below something held goes along with the bone too.
+    editor
+        .editor_mut()
+        .perform(Edit::Command(Command::Reparent {
+            entity: "hat".to_owned(),
+            parent: Some("lamp".to_owned()),
+            keep_place: true,
+        }));
+    editor.settle().unwrap();
+    let hat = editor.editor().preview().matrix("hat").unwrap();
+    assert!(hat.w_axis.truncate().length() < 1e-3, "{hat}");
+}
+
+#[test]
+fn the_character_that_is_selected_plays_the_clip() {
+    let folder = project("library-actor");
+    with_pack(&folder);
+    let Some(mut editor) = window(&folder) else {
+        return;
+    };
+    editor.click("bottom/library").unwrap();
+    editor.click("library/clip/Walk_Loop").unwrap();
+    editor.settle().unwrap();
+    let mut pictures = |name: &str| {
+        editor.dress().unwrap();
+        editor.settle().unwrap();
+        let image = editor.image().unwrap();
+        let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out");
+        fs::create_dir_all(&out).unwrap();
+        image.save(out.join(name)).unwrap();
+        let tile = editor.find("library/clip/Walk_Loop").unwrap();
+        // Cloth is orange, and nothing else in the tile is.
+        let orange = |x: u32, y: u32| {
+            let [red, green, blue, _] = image.get_pixel(x, y).0;
+            red > 120 && red > green + 40 && green > blue
+        };
+        let (left, top) = (tile.min.x as u32, tile.min.y as u32);
+        let (right, bottom) = (tile.max.x as u32, tile.max.y as u32 - 26);
+        let pixels = (top..bottom).flat_map(|y| (left..right).map(move |x| (x, y)));
+        let found = pixels.filter(|&(x, y)| orange(x, y)).count();
+        editor.click("hierarchy/body").unwrap();
+        found
+    };
+    assert_eq!(pictures("library-lines.png"), 0, "nobody is selected");
+    let found = pictures("library-actor.png");
+    assert!(found > 200, "{found}");
 }

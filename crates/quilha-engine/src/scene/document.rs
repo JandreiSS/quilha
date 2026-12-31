@@ -9,7 +9,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use glam::{DMat4, DQuat, DVec3, EulerRot};
+use glam::{DMat4, DQuat, DVec3, EulerRot, Mat4};
 
 use super::error::did_you_mean;
 use super::format::{self, write_atomic};
@@ -464,7 +464,10 @@ fn edit(entities: &mut Vec<EntityRecord>, command: Command) -> Result<(), SceneE
                 return Ok(());
             }
             let end = block_end(entities, start);
-            if keep_place {
+            // What is held starts from the bone, wherever its model is: it stays as it
+            // is in the hand when another character takes it.
+            let is_held = entities[start].component(ComponentKind::Attach).is_some();
+            if keep_place && !is_held {
                 keep_in_place(entities, start..end, parent.as_deref())?;
             }
             let mut block: Vec<_> = entities.drain(start..end).collect();
@@ -573,6 +576,14 @@ fn local_matrix(transform: &Transform) -> DMat4 {
         DQuat::from_euler(EulerRot::YXZ, yaw, pitch, roll),
         wide(transform.position),
     )
+}
+
+impl Transform {
+    /// The one that puts something at `world` when it starts from `above`. Both are
+    /// matrices to the world.
+    pub fn below(above: Mat4, world: Mat4) -> Result<Self, Problem> {
+        place_below(above.as_dmat4(), world.as_dmat4())
+    }
 }
 
 /// The `Transform` that puts something at `world` when it is below `target`.

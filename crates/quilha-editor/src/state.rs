@@ -16,8 +16,8 @@ use quilha_engine::render::{
 };
 use quilha_engine::scene::{
     Animation, Command, ComponentData, ComponentKind, DiskState, Document, EntityRecord,
-    FieldValue, LightStatus, MaterialFile, Model, Preview, Problem, SceneErrors, Shape, Sprite,
-    Transform, light_path,
+    FieldValue, LightStatus, MaterialFile, Model, Preview, Problem, SceneError, SceneErrors, Shape,
+    Sprite, Transform, light_path,
 };
 use quilha_engine::{EngineError, Input, Project, ProjectError};
 
@@ -789,10 +789,27 @@ impl Editor {
         self.below(entity).into_iter().find(has)
     }
 
+    /// The model of what is selected, from the folder of the project, if clips can
+    /// move it.
+    pub fn actor(&self) -> Option<String> {
+        let entity = self.dressed(self.selection.as_deref()?)?;
+        let record = self.document.entity(&entity)?;
+        let Some(ComponentData::Model(model)) = record.component(ComponentKind::Model) else {
+            return None;
+        };
+        let moves = self.preview.has_skeleton(&entity) == Some(true);
+        let scene = self.document.path().filter(|_| moves)?;
+        self.project.from_scene(scene, &model.path)
+    }
+
     fn play_clip(&mut self, entity: &str, file: &str, clip: &str) {
         let Some(target) = self.dressed(entity) else {
             return self.tell(Level::Error, note::CLIP_NEEDS_MODEL);
         };
+        // Unknown until it is loaded, and then its errors are told.
+        if self.preview.has_skeleton(&target) == Some(false) {
+            return self.tell(Level::Error, note::CLIP_NEEDS_MODEL);
+        }
         let Some(scene) = self.document.path() else {
             return self.tell(Level::Error, note::CLIPS_NEED_FILE);
         };
@@ -1248,6 +1265,12 @@ impl Editor {
         if matches!(command, Command::Load { .. } | Command::Save { .. }) {
             return self.tell(Level::Error, note::NOT_A_COMMAND);
         }
+        if let Some(commands) = self.moved_with_bones(&command) {
+            return match commands {
+                Ok((entity, commands)) => self.apply_together(commands, &entity),
+                Err(errors) => self.refuse(&errors),
+            };
+        }
         let makes = matches!(command, Command::Create { .. } | Command::Duplicate { .. });
         let deletes = matches!(command, Command::Delete { .. });
         // From the selection up.
@@ -1410,11 +1433,88 @@ impl Editor {
 
     fn add(&mut self, entity: String, components: Vec<ComponentData>) {
         let commands = adding(&entity, components);
+        self.apply_together(commands, &entity);
+    }
+
+    /// What gives an entity another parent and leaves it where it is seen, if there
+    /// is a bone in the way: the document does not know where the bones are.
+    fn moved_with_bones(
+        &self,
+        command: &Command,
+    ) -> Option<Result<(String, Vec<Command>), SceneErrors>> {
+        let Command::Reparent {
+            entity,
+            parent,
+            keep_place: true,
+        } = command
+        else {
+            return None;
+        };
+        let has = |id: &str, kind| {
+            let record = self.document.entity(id);
+            record.is_some_and(|record| record.component(kind).is_some())
+        };
+        let is_held = |id: Option<&str>| {
+            let mut next = id;
+            while let Some(id) = next {
+                if has(id, ComponentKind::Attach) {
+                    return true;
+                }
+                let record = self.document.entity(id);
+                next = record.and_then(|record| record.parent.as_deref());
+            }
+            false
+        };
+        let held = has(entity, ComponentKind::Attach);
+        let takes = parent.as_deref();
+        // From hand to hand, it stays as it is in the hand.
+        if held && takes.is_some_and(|id| has(id, ComponentKind::Model)) {
+            return None;
+        }
+        if !is_held(Some(entity)) && !is_held(takes) {
+            return None;
+        }
+        let world = self.preview.matrix(entity)?;
+        let above = match takes {
+            Some(parent) => self.preview.matrix(parent)?,
+            None => Mat4::IDENTITY,
+        };
+        let place = match Transform::below(above, world) {
+            Ok(place) => place,
+            Err(problem) => {
+                return Some(Err(SceneErrors(vec![SceneError {
+                    entity: Some(entity.clone()),
+                    ..problem.into()
+                }])));
+            }
+        };
+        // It is let go of: nothing else can hold it.
+        let release = held.then(|| Command::RemoveComponent {
+            entity: entity.clone(),
+            component: ComponentKind::Attach,
+        });
+        let mut commands: Vec<Command> = release.into_iter().collect();
+        commands.extend([
+            Command::Reparent {
+                entity: entity.clone(),
+                parent: parent.clone(),
+                keep_place: false,
+            },
+            Command::SetComponent {
+                entity: entity.clone(),
+                component: ComponentData::Transform(place),
+            },
+        ]);
+        Some(Ok((entity.clone(), commands)))
+    }
+
+    /// Edits of an entity, as one step to undo.
+    fn apply_together(&mut self, commands: Vec<Command>, entity: &str) {
         if let Err(error) = self.document.apply_as_one(commands) {
             return self.refuse(&error.errors);
         }
         self.notices
-            .retain(|notice| notice.entity.as_ref() != Some(&entity));
+            .retain(|notice| notice.entity.as_deref() != Some(entity));
         self.scene_was_last();
         self.follow_document();
     }
