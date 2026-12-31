@@ -30,7 +30,8 @@ cube of height 0.2 whose top is at y = 0 goes at y = -0.1.
 Body Dynamic. BoxCollider {} covers a Cube. Under a Plane, use a BoxCollider with size [1, 0.1, 1] \
 and offset [0, -0.05, 0].
 - For someone to walk in the scene: an entity with Walker at the feet, and a child with Camera about \
-1.65 m above it.
+1.65 m above it. With PlayerView on the Camera, the game shows it through the eyes of the Walker or, \
+with `behind`, from behind it, and V changes between the two. Use it when the Walker has a body.
 - At most one Camera, Sun, Sky, Fog, LightVolume and Walker per scene. Without Sun or Sky, default \
 ones light it.
 - Paths of tools start at the project folder and use /, such as \"scenes/room.ron\". Model.path is \
@@ -43,6 +44,8 @@ with `quilha import`, which also turns an FBX character into the .glb that Model
 child of it. Locomotion chooses between idle, walk, run, jump and fall by the speed and the ground, \
 and the steps follow the speed. Each is a clip of the model by its name, a .clip file from the folder \
 of the scene, or one clip of a file, as in \"moves/pack.clip#Walk\". It takes the place of Animation.
+- Gestures, on the entity of the Locomotion, gives clips to the mouse: `attack` is played once by the \
+left button and pushes the Dynamic bodies ahead, and `guard` is kept while the right one is held.
 - Attach holds an entity, such as a sword, to a bone of the Model of its parent: Head, RightHand, \
 LeftHand and other human bones have the same names in every skeleton. Its Transform starts there.
 - Material is a plain look for one Shape. Surface uses a material file (.material.ron) instead, on a \

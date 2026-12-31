@@ -144,11 +144,12 @@ pub(crate) fn validate_edit(entities: &[EntityRecord], edited: &[usize]) -> Vec<
                 let path = animation.file.clone();
                 issue(Place::Field(kind, "file"), Problem::BadClipPath { path });
             }
-            if let ComponentData::Locomotion(_) = data {
+            if let ComponentData::Locomotion(_) | ComponentData::Gestures(_) = data {
                 for (field, path) in data.clip_files() {
                     if !is_portable(path, &["clip"]) {
                         let path = path.to_owned();
-                        issue(Place::Field(kind, field), Problem::BadMove { field, path });
+                        let problem = Problem::BadMove { kind, field, path };
+                        issue(Place::Field(kind, field), problem);
                     }
                 }
             }
@@ -435,7 +436,12 @@ fn physics(entities: &[EntityRecord], parents: &[Option<usize>], issues: &mut Ve
 /// The rules of what moves and holds the bodies of characters.
 fn bodies(entities: &[EntityRecord], parents: &[Option<usize>], issues: &mut Vec<Issue>) {
     let moved = |entity: &EntityRecord| {
-        let kinds = [ComponentKind::Locomotion, ComponentKind::Attach];
+        let kinds = [
+            ComponentKind::Locomotion,
+            ComponentKind::Attach,
+            ComponentKind::PlayerView,
+            ComponentKind::Gestures,
+        ];
         kinds.iter().any(|&kind| entity.component(kind).is_some())
     };
     if !entities.iter().any(moved) {
@@ -464,6 +470,23 @@ fn bodies(entities: &[EntityRecord], parents: &[Option<usize>], issues: &mut Vec
                     }
                     if has(index, ComponentKind::Animation) {
                         issue(Problem::LocomotionWithAnimation);
+                    }
+                }
+                ComponentData::Gestures(_) => {
+                    if !has(index, ComponentKind::Locomotion) {
+                        issue(Problem::GesturesWithoutLocomotion);
+                    }
+                }
+                ComponentData::PlayerView(_) => {
+                    if !has(index, ComponentKind::Camera) {
+                        issue(Problem::PlayerViewWithoutCamera);
+                    }
+                    let walks = |above| has(above, ComponentKind::Walker);
+                    if !parents[index].is_some_and(walks) {
+                        issue(Problem::PlayerViewWithoutWalker);
+                    }
+                    if has(index, ComponentKind::Attach) {
+                        issue(Problem::PlayerViewWithAttach);
                     }
                 }
                 ComponentData::Attach(_) => {
@@ -629,6 +652,8 @@ fn flat_scene(entities: &[EntityRecord], camera: &str, issues: &mut Vec<Issue>) 
                 | ComponentKind::CylinderCollider
                 | ComponentKind::Locomotion
                 | ComponentKind::Attach
+                | ComponentKind::PlayerView
+                | ComponentKind::Gestures
                 | ComponentKind::Surface => false,
             };
             if !works {
@@ -978,6 +1003,10 @@ mod tests {
                                 | Problem::HingeWithoutBody
                                 | Problem::LocomotionWithoutModel
                                 | Problem::LocomotionWithoutWalker
+                                | Problem::GesturesWithoutLocomotion
+                                | Problem::PlayerViewWithoutCamera
+                                | Problem::PlayerViewWithoutWalker
+                                | Problem::PlayerViewWithAttach
                         )
                     });
                     assert_eq!(found.is_empty(), valid, "{text}");
@@ -1337,7 +1366,38 @@ mod tests {
         assert_eq!(found, []);
         let found: Vec<Problem> = body(&[model, "Locomotion(run: \"C:/run.clip\")"]);
         let path = "C:/run.clip".to_owned();
-        assert_eq!(found, [Problem::BadMove { field: "run", path }]);
+        let kind = ComponentKind::Locomotion;
+        let field = "run";
+        assert_eq!(found, [Problem::BadMove { kind, field, path }]);
+        let found: Vec<Problem> = body(&[model, "Locomotion()", "Gestures(guard: \"/a.clip\")"]);
+        let (kind, field, path) = (ComponentKind::Gestures, "guard", "/a.clip".to_owned());
+        assert_eq!(found, [Problem::BadMove { kind, field, path }]);
+        let found: Vec<Problem> = body(&[model, "Gestures()"]);
+        assert_eq!(found, [Problem::GesturesWithoutLocomotion]);
+    }
+
+    #[test]
+    fn the_view_of_a_player_is_of_a_camera_below_a_walker() {
+        let scene = |parent: &str, parts: &[&str]| {
+            let found = told(&[
+                ("hero", "", &["Walker()"]),
+                ("neck", "hero", &[]),
+                ("eye", parent, parts),
+            ]);
+            found.into_iter().map(|(_, problem)| problem).collect()
+        };
+        let found: Vec<Problem> = scene("hero", &["Camera()", "PlayerView()"]);
+        assert_eq!(found, []);
+        // What is between the two could turn it or be moved by a bone.
+        let found: Vec<Problem> = scene("neck", &["Camera()", "PlayerView()"]);
+        assert_eq!(found, [Problem::PlayerViewWithoutWalker]);
+        let found: Vec<Problem> = scene("hero", &["Camera()", "PlayerView()", "Attach()"]);
+        assert!(found.contains(&Problem::PlayerViewWithAttach));
+        let found: Vec<Problem> = scene("hero", &["PlayerView()"]);
+        assert_eq!(found, [Problem::PlayerViewWithoutCamera]);
+        // Not even in the entity of the walker, whose place is at the feet.
+        let found: Vec<Problem> = scene("", &["Camera()", "Walker2d()", "PlayerView()"]);
+        assert!(found.contains(&Problem::PlayerViewWithoutWalker));
     }
 
     #[test]

@@ -6,9 +6,9 @@ use std::collections::HashMap;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec3, Vec4};
 
-use crate::Gpu;
 use crate::mesh::{Mesh, Vertex};
 use crate::renderer::Draw;
+use crate::{Gpu, Sight};
 
 /// The most vertices that a dispatch takes, in groups of 64.
 const TASK_VERTICES: u32 = 65535 * 64;
@@ -111,7 +111,7 @@ impl Geometry {
         draws: &[Draw],
         skins: [&wgpu::Buffer; 2],
     ) -> Result<(Vec<Place>, bool), String> {
-        let poses = draws.iter().filter(|draw| draw.bent.is_some());
+        let poses = draws.iter().filter(|draw| is_bent(draw));
         let bent_vertices = poses.map(|draw| u64::from(meshes[draw.mesh].vertex_count));
         let mut is_new = self.copy(gpu, meshes, bent_vertices.sum())?;
         let device = &gpu.device;
@@ -126,7 +126,7 @@ impl Geometry {
             let mesh = &meshes[draw.mesh];
             let place = self.places[draw.mesh];
             let mut first_vertex = place.vertex;
-            if let Some([influence, joint, _]) = draw.bent {
+            if let Some([influence, joint, _]) = draw.bent.filter(|_| is_bent(draw)) {
                 first_vertex = next_vertex;
                 next_vertex += mesh.vertex_count;
                 // One of the last frame will do, as they are made again.
@@ -148,7 +148,7 @@ impl Geometry {
                         done,
                     });
                 }
-            } else {
+            } else if draw.sight != Sight::Camera {
                 self.fixed.entry(kind).or_insert_with(|| {
                     self.new.push(kind);
                     Structure::new(device, mesh, draw.has_holes, false)
@@ -292,7 +292,9 @@ impl Geometry {
         }
         let mut bent = self.bent.iter();
         for (index, draw) in draws[..count].iter().enumerate() {
-            let structure = if draw.bent.is_some() {
+            let structure = if draw.sight == Sight::Camera {
+                None
+            } else if draw.bent.is_some() {
                 bent.next().map(|bent| &bent.structure)
             } else {
                 self.fixed.get(&(draw.mesh, draw.has_holes))
@@ -395,6 +397,11 @@ impl Structure {
         );
         Self { blas, size }
     }
+}
+
+/// Whether rays find it in a pose.
+fn is_bent(draw: &Draw) -> bool {
+    draw.bent.is_some() && draw.sight != Sight::Camera
 }
 
 fn top(device: &wgpu::Device, max_instances: u32) -> wgpu::Tlas {

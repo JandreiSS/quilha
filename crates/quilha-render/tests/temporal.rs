@@ -111,6 +111,7 @@ fn tiles(projection: Projection, shift: Vec3) -> Vec<Object> {
                 ..Default::default()
             },
             key,
+            sight: Default::default(),
         })
         .collect()
 }

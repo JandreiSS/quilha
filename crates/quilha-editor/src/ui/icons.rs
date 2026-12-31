@@ -750,7 +750,10 @@ pub fn of_component(kind: ComponentKind) -> (Icon, Color32) {
         ComponentKind::CylinderCollider => (Icon::CylinderCollider, PHYSICS),
         ComponentKind::MeshCollider => (Icon::MeshCollider, PHYSICS),
         ComponentKind::Walker => (Icon::Walker, LIVING),
-        ComponentKind::Animation | ComponentKind::Locomotion => (Icon::Animation, LIVING),
+        ComponentKind::Animation | ComponentKind::Locomotion | ComponentKind::Gestures => {
+            (Icon::Animation, LIVING)
+        }
+        ComponentKind::PlayerView => (Icon::Camera, VIEW),
         ComponentKind::Attach => (Icon::Hinge, LIVING),
         ComponentKind::Camera2d => (Icon::Camera, VIEW),
         ComponentKind::Sprite => (Icon::Sprite, SOLID),

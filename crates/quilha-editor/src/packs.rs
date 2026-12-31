@@ -75,6 +75,21 @@ pub fn move_of(clip: &str) -> Option<&'static str> {
     }
 }
 
+/// The same for `Gestures`, for a clip that [`move_of`] does not tell.
+pub fn gesture_of(clip: &str) -> Option<&'static str> {
+    let clip = clip.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| clip.contains(word));
+    if has(&["block", "guard", "aim"]) {
+        Some("guard")
+    } else if has(&[
+        "attack", "punch", "melee", "hook", "kick", "slash", "strike", "shoot", "sword",
+    ]) {
+        Some("attack")
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,6 +108,20 @@ mod tests {
             ("Sword_Attack", None),
         ] {
             assert_eq!(move_of(clip), expected, "{clip}");
+        }
+        for (clip, expected) in [
+            ("Sword_Attack", Some("attack")),
+            ("Punch_Jab", Some("attack")),
+            ("Sword_Regular_A", Some("attack")),
+            ("Sword_Block", Some("guard")),
+            ("Pistol_Aim_Neutral", Some("guard")),
+            ("Dance_Loop", None),
+        ] {
+            assert_eq!(
+                (move_of(clip), gesture_of(clip)),
+                (None, expected),
+                "{clip}"
+            );
         }
     }
 

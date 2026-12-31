@@ -235,6 +235,15 @@ impl Runner<'_> {
         self.set_looking(looking);
     }
 
+    /// The right button also looks around, where the cursor is not captured.
+    fn click(&mut self, button: MouseButton, state: ElementState) {
+        self.input.button_event(button, state);
+        if button == MouseButton::Right {
+            self.right_held = state.is_pressed();
+            self.sync_cursor();
+        }
+    }
+
     fn lose_focus(&mut self) {
         self.focused = false;
         self.right_held = false;
@@ -318,15 +327,7 @@ impl ApplicationHandler for Runner<'_> {
                     self.input.key_event(key, event.state);
                 }
             }
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Right,
-                ..
-            } => {
-                self.right_held = state.is_pressed();
-                self.sync_cursor();
-            }
-            WindowEvent::MouseInput { state, button, .. } => self.input.button_event(button, state),
+            WindowEvent::MouseInput { state, button, .. } => self.click(button, state),
             WindowEvent::CursorMoved { position, .. } => self.cursor = Some(position),
             WindowEvent::CursorLeft { .. } => self.cursor = None,
             WindowEvent::Focused(true) => {
@@ -438,6 +439,36 @@ mod tests {
             assert!(!runner.input.is_down(Action::Forward));
             assert_eq!(runner.input.pressed(Action::Pause), pauses, "{cursor:?}");
             assert!(!runner.focused && !runner.right_held);
+        }
+    }
+
+    #[test]
+    fn both_buttons_reach_the_game_with_the_cursor_captured() {
+        let mut app = Still;
+        let mut runner = Runner {
+            app: &mut app,
+            options: RunOptions::default(),
+            input: Input::default(),
+            state: None,
+            mode: WindowMode {
+                cursor: CursorMode::Captured,
+                ..Default::default()
+            },
+            focused: true,
+            right_held: false,
+            cursor: None,
+            presented: 0,
+            error: None,
+        };
+        for (button, action) in [
+            (MouseButton::Left, Action::Attack),
+            (MouseButton::Right, Action::Guard),
+        ] {
+            runner.click(button, ElementState::Pressed);
+            assert!(runner.input.pressed(action) && runner.input.held(action));
+            runner.input.end_frame();
+            runner.click(button, ElementState::Released);
+            assert!(!runner.input.is_down(action));
         }
     }
 

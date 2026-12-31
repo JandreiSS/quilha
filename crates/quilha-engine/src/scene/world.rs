@@ -11,15 +11,17 @@ use bevy_ecs::name::Name;
 use bevy_ecs::query::Without;
 use bevy_ecs::world::World;
 use glam::{Mat4, Vec3};
+use quilha_assets::HumanBone;
 use quilha_render as render;
 
 use crate::animation::{Playing, Poser};
-use crate::locomotion::Moving;
+use crate::character::Viewing;
+use crate::locomotion::{Moving, walker_of};
 
 use super::{
     Attach, Camera, Camera2d, Document, EntityRecord, Fog, LightVolume, Material, Materials, Model,
-    Models, PointLight, Problem, ReflectionProbe, SceneError, SceneErrors, Shape, Sky, SpotLight,
-    Sun, Surface, Transform, Walker,
+    Models, PlayerView, PointLight, Problem, ReflectionProbe, SceneError, SceneErrors, Shape, Sky,
+    SpotLight, Sun, Surface, Transform, Walker,
 };
 
 /// The id the entity has in its scene.
@@ -248,25 +250,48 @@ pub(super) fn extract_placed(
     let cameras = any::<Camera>(world);
     let (flats, fogs) = (any::<Camera2d>(world), any::<Fog>(world));
     let volumes = any::<LightVolume>(world);
+    let views = any::<PlayerView>(world);
     let (suns, skies) = (any::<Sun>(world), any::<Sky>(world));
     let world = &*world;
     let placed_if = |any: bool| if any { placed } else { &[] };
     let mut scene = render::Scene::default();
     let mut poser = Poser::default();
+    let headless = if views { headless(world, placed) } else { None };
     let things = modeled || points || spots || shapes;
+    // Only the camera does not see what is on its own head.
+    let sight_of = |entity| {
+        if headless.is_some_and(|walker| is_on_head(world, models, walker, entity)) {
+            render::Sight::Others
+        } else {
+            render::Sight::All
+        }
+    };
     for &(entity, matrix) in placed_if(things) {
         let surface = world.get::<Surface>(entity).filter(|_| covered);
         let model = world.get::<Model>(entity);
         if let Some(model) = model.and_then(|model| models.get(&model.path)) {
             let first_pose = scene.poses.len();
+            let mut without_head = None;
             if let Some(rig) = &model.rig {
                 poser.pose(rig, world, entity, matrix, alpha);
-                let skins = (0..).zip(&rig.skins);
-                scene.poses.extend(skins.map(|(number, skin)| render::Pose {
-                    key: key(entity, number),
-                    joints: poser.joints(skin),
-                }));
+                let mut add = |poser: &Poser, first: u64| {
+                    let skins = (first..).zip(&rig.skins);
+                    scene.poses.extend(skins.map(|(number, skin)| render::Pose {
+                        key: key(entity, number),
+                        joints: poser.joints(skin),
+                    }));
+                };
+                add(&poser, 0);
+                let head = rig.bones.get(HumanBone::Head);
+                let own = walker_of(world, entity).filter(|&walker| headless == Some(walker));
+                if let Some(head) = head.filter(|_| own.is_some()) {
+                    poser.shrink(rig, head);
+                    add(&poser, HEADLESS);
+                    without_head = Some(first_pose + rig.skins.len());
+                }
             }
+            let sight = sight_of(entity);
+            let first_mesh = scene.meshes.len();
             scene
                 .meshes
                 .extend((1..).zip(&model.parts).map(|(number, part)| {
@@ -277,8 +302,22 @@ pub(super) fn extract_placed(
                     part.transform = matrix * part.transform;
                     part.key = key(entity, number);
                     part.pose = part.pose.map(|skin| first_pose + skin);
+                    part.sight = sight;
                     part
                 }));
+            if let Some(first) = without_head {
+                for index in first_mesh..scene.meshes.len() {
+                    let part = &mut scene.meshes[index];
+                    let Some(pose) = part.pose else { continue };
+                    let seen = render::MeshInstance {
+                        pose: Some(pose - first_pose + first),
+                        sight: render::Sight::Camera,
+                        ..*part
+                    };
+                    part.sight = render::Sight::Others;
+                    scene.meshes.push(seen);
+                }
+            }
         }
         if let Some(light) = world.get::<PointLight>(entity) {
             scene.lights.push(render::Light {
@@ -313,6 +352,7 @@ pub(super) fn extract_placed(
                 transform: matrix,
                 key: key(entity, 0),
                 pose: None,
+                sight: sight_of(entity),
             });
             continue;
         }
@@ -333,6 +373,7 @@ pub(super) fn extract_placed(
                 grid: material.grid,
             }),
             key: key(entity, 0),
+            sight: sight_of(entity),
         });
     }
     if let Some((entity, matrix)) = choose_camera(world, placed_if(cameras))
@@ -340,7 +381,11 @@ pub(super) fn extract_placed(
     {
         place_camera(&mut scene.camera, lens, matrix);
         // Another camera does not continue the picture of this one.
-        scene.camera.shot = entity.to_bits();
+        let cuts = world
+            .get::<Viewing>(entity)
+            .map_or(0, |viewing| viewing.cuts);
+        // Far from the bits of any entity.
+        scene.camera.shot = entity.to_bits() ^ cuts.rotate_right(8);
         scene.effects.bloom = lens.bloom;
     }
     let flat = placed_if(flats)
@@ -396,6 +441,44 @@ pub(super) fn extract_placed(
         };
     }
     scene
+}
+
+/// Of the poses that lack a head, after any number of skins.
+const HEADLESS: u64 = 1 << 32;
+
+/// The walker that the picture is seen from within the head of.
+fn headless(world: &World, placed: &[(Entity, Mat4)]) -> Option<Entity> {
+    let (camera, _) = choose_camera(world, placed)?;
+    // The rules may have taken the camera from it, as for a cut scene.
+    world.get::<PlayerView>(camera)?;
+    let viewing = world.get::<Viewing>(camera)?;
+    walker_of(world, camera).filter(|_| viewing.in_head)
+}
+
+/// Whether an [`Attach`] holds the entity, or one above it, to the head of
+/// `walker`, or to what is on it.
+fn is_on_head(world: &World, models: &Models, walker: Entity, entity: Entity) -> bool {
+    let mut next = Some(entity);
+    while let Some(at) = next {
+        let parent = world.get::<ChildOf>(at).map(ChildOf::parent);
+        let on_head = || {
+            let attach = world.get::<Attach>(at)?;
+            let body = parent?;
+            let model = models.get(&world.get::<Model>(body)?.path)?;
+            let rig = model.rig.as_ref()?;
+            let head = rig.bones.get(HumanBone::Head)?;
+            let mut node = rig.bone(&attach.bone);
+            while node.is_some_and(|node| node != head) {
+                node = node.and_then(|node| rig.nodes[node].parent);
+            }
+            (node.is_some() && walker_of(world, body)? == walker).then_some(())
+        };
+        if on_head().is_some() {
+            return true;
+        }
+        next = parent;
+    }
+    false
 }
 
 /// What tells one thing drawn from the others, the same in every frame: FNV-1a
@@ -826,6 +909,103 @@ pub(super) mod tests {
         world.get_mut::<Transform>(ids["cube"]).unwrap().position = [1.0; 3];
         world.entity_mut(ids["both"]).insert(Material::default());
         assert_eq!(keys(&mut world), first);
+    }
+
+    #[test]
+    fn only_the_camera_does_not_see_the_head_it_is_in() {
+        let gpu = match Gpu::headless() {
+            Ok(gpu) => gpu,
+            Err(RenderError::NoAdapter { .. }) if std::env::var("QUILHA_REQUIRE_GPU").is_err() => {
+                eprintln!("SKIPPED: no GPU available");
+                return;
+            }
+            Err(error) => panic!("{error}"),
+        };
+        let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../demos/model/assets/boat.glb");
+        let boat = quilha_assets::load_gltf(&file).unwrap();
+        let mut parts = upload_model(&boat, &gpu, &mut renderer).unwrap();
+        parts.truncate(1);
+        parts[0].pose = Some(0);
+        let mut body = crate::gestures::tests::body();
+        // The chest and the head.
+        body.skins[0].joints = vec![8, 9];
+        body.skins[0].inverse_binds = vec![Mat4::IDENTITY; 2];
+        let model = GpuModel {
+            parts,
+            rig: Rig::of(&body),
+            materials: Vec::new(),
+        };
+        let models = Models::from([("body.glb".to_owned(), model)]);
+        let held = |id: &str, parent: &str, bone: Option<&str>| {
+            let bone = bone.map(str::to_owned);
+            let attach = bone.map(|bone| ComponentData::Attach(Attach { bone }));
+            let shape = ComponentData::Shape(Shape::Cube);
+            let components = std::iter::once(shape).chain(attach).collect();
+            record(id, Some(parent), components)
+        };
+        let body = |id: &str, parent: Option<&str>| {
+            let path = "body.glb".to_owned();
+            record(id, parent, vec![ComponentData::Model(Model { path })])
+        };
+        let mut world = World::new();
+        let ids = spawn(
+            &mut world,
+            &[
+                record(
+                    "walker",
+                    None,
+                    vec![ComponentData::Walker(Walker::default())],
+                ),
+                record(
+                    "eyes",
+                    Some("walker"),
+                    vec![
+                        ComponentData::Camera(Camera::default()),
+                        ComponentData::PlayerView(PlayerView::default()),
+                    ],
+                ),
+                body("body", Some("walker")),
+                held("hat", "body", Some("Head")),
+                held("feather", "hat", None),
+                held("sword", "body", Some("RightHand")),
+                body("other", None),
+            ],
+        );
+        let mut seen = |in_head| {
+            let mut viewing = Viewing::default();
+            viewing.in_head = in_head;
+            world.entity_mut(ids["eyes"]).insert(viewing);
+            extract(&mut world, &models, &Materials::default(), 1.0)
+        };
+        let sights = |scene: &render::Scene| -> Vec<render::Sight> {
+            let objects = scene.objects.iter().map(|object| object.sight);
+            objects
+                .chain(scene.meshes.iter().map(|m| m.sight))
+                .collect()
+        };
+        use render::Sight::{All, Camera as Own, Others};
+        let outside = seen(false);
+        assert_eq!(sights(&outside), [All; 5]);
+        assert_eq!(outside.poses.len(), 2);
+
+        let inside = seen(true);
+        // The hat, the feather, the sword, and the body twice.
+        assert_eq!(sights(&inside), [Others, Others, All, Others, Own, All]);
+        assert_eq!(inside.poses.len(), 3);
+        let keys: HashSet<u64> = inside.poses.iter().map(|pose| pose.key).collect();
+        assert_eq!(keys.len(), 3);
+        let pose = |mesh: usize| &inside.poses[inside.meshes[mesh].pose.unwrap()].joints;
+        assert_eq!(pose(0), &outside.poses[0].joints);
+        let [whole, own] = [pose(0), pose(1)];
+        assert_eq!(whole[0], own[0]);
+        let size = |joint: Mat4| joint.x_axis.truncate().length();
+        assert!(size(whole[1]) > 0.9 && size(own[1]) < 0.01);
+
+        // The view is gone, and what it left behind does not count.
+        world.entity_mut(ids["eyes"]).remove::<PlayerView>();
+        let scene = extract(&mut world, &models, &Materials::default(), 1.0);
+        assert_eq!(sights(&scene), [All; 5]);
     }
 
     #[test]

@@ -280,6 +280,7 @@ fn instance(mesh: MeshHandle, material: MaterialHandle, transform: Mat4) -> Mesh
         transform,
         key: 0,
         pose: None,
+        sight: Default::default(),
     }
 }
 
@@ -483,6 +484,7 @@ fn rays_find_meshes_in_their_pose() {
             });
             scene.meshes.push(MeshInstance {
                 pose: Some(index),
+                sight: Default::default(),
                 ..instance(skinned, studio.material, turned(Vec3::ONE, x))
             });
         }

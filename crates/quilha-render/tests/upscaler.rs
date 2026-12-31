@@ -44,6 +44,7 @@ fn scene(shift: f32) -> Scene {
             ..Default::default()
         },
         key: ((x + 20) * 100 + y + 20) as u64,
+        sight: Default::default(),
     };
     let places = (-16..=16).flat_map(|x| (-10..=10).map(move |y| (x, y)));
     Scene {

@@ -13,7 +13,7 @@ use rapier3d::dynamics::{CoefficientCombineRule, RigidBody};
 use rapier3d::dynamics::{RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType};
 use rapier3d::geometry::{
     Collider, ColliderBuilder, ColliderHandle, Group, InteractionGroups, InteractionTestMode, Ray,
-    Shape, TypedShape,
+    Shape, SharedShape, TypedShape,
 };
 use rapier3d::math::{Pose, Rotation, Vector};
 use rapier3d::parry::bounding_volume::BoundingVolume;
@@ -45,6 +45,11 @@ const IMPACT_SPEED: f32 = 0.8;
 /// Meters in one step. What goes farther was put there, and hits nothing on
 /// its way.
 const LEAP: f32 = 1.0;
+/// Meters from side to side that a blow takes.
+const BLOW_WIDTH: f32 = 0.9;
+/// Meters per second that a blow gives at most, or it would shoot small things
+/// away.
+const BLOW_SPEED: f32 = 9.0;
 /// Meters. Limits hold for scene files, but a game can write anything.
 const SIZES: (f32, f32) = (1e-4, 1e6);
 
@@ -78,6 +83,19 @@ pub struct Impact {
     pub point: Vec3,
     /// Meters per second lost at once.
     pub speed: f32,
+}
+
+/// The hit of a character. See [`Physics::strike`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Blow {
+    pub feet: Vec3,
+    /// Horizontal and of unit length.
+    pub ahead: Vec3,
+    /// Meters from the feet to the top of the head, and ahead.
+    pub height: f32,
+    pub reach: f32,
+    /// Kilograms times meters per second.
+    pub push: f32,
 }
 
 /// What a walker did in one step.
@@ -214,6 +232,87 @@ impl Physics {
             point: outward(ray.point_at(hit.time_of_impact)),
             normal: outward(hit.normal),
         })
+    }
+
+    /// How many meters a ball goes before it touches what is fixed or moved by the
+    /// game, up to `reach`. `direction` is of unit length.
+    pub(crate) fn room(&self, from: Vec3, direction: Vec3, reach: f32, radius: f32) -> f32 {
+        let filter = QueryFilter::exclude_dynamic()
+            .exclude_sensors()
+            // No walker is in this one.
+            .groups(groups(WALKER, WORLD));
+        let options = ShapeCastOptions {
+            max_time_of_impact: reach,
+            // Let it leave what it starts in.
+            stop_at_penetration: false,
+            ..Default::default()
+        };
+        if !(from.is_finite() && direction.is_finite()) {
+            return 0.0;
+        }
+        let ball = SharedShape::ball(radius);
+        let start = Pose::from_translation(inward(from));
+        let hit = self
+            .rapier
+            .cast_shape(&start, inward(direction), &*ball, options, filter);
+        hit.map_or(reach, |(_, hit)| hit.time_of_impact.clamp(0.0, reach))
+    }
+
+    /// Hits what moves ahead of `walker` and is not behind a wall or a door, and
+    /// pushes what is dynamic. Returns what was hit, in the order of the scene.
+    pub(crate) fn strike(&mut self, walker: Entity, blow: &Blow) -> Vec<Entity> {
+        let &Blow {
+            feet,
+            ahead,
+            height,
+            reach,
+            push,
+        } = blow;
+        if !(feet.is_finite() && ahead.is_finite() && reach > 0.0) {
+            return Vec::new();
+        }
+        let half = Vec3::new(BLOW_WIDTH, height, reach) / 2.0;
+        let middle = feet + Vec3::Y * half.y + ahead * half.z;
+        let place = pose(middle, Quat::from_rotation_arc(Vec3::NEG_Z, ahead));
+        let shape = SharedShape::cuboid(size(half.x), size(half.y), size(half.z));
+        let others = |_: ColliderHandle, collider: &Collider| owner(collider) != walker;
+        let filter = QueryFilter::exclude_fixed()
+            .exclude_sensors()
+            .predicate(&others);
+        let chest = feet + Vec3::Y * (height * 0.7);
+        let mut found: Vec<(usize, Entity)> = self
+            .rapier
+            .intersect_shape(place, &*shape, filter)
+            .filter(|(_, other)| {
+                let target = outward(other.compute_aabb().center());
+                let way = target - chest;
+                let between = |_: ColliderHandle, wall: &Collider| {
+                    ![walker, owner(other)].contains(&owner(wall))
+                };
+                // A door is a wall, too.
+                let walls = QueryFilter::exclude_dynamic()
+                    .exclude_sensors()
+                    .predicate(&between);
+                let ray = Ray::new(inward(chest), inward(way));
+                self.rapier.cast_ray(&ray, 1.0, true, walls).is_none()
+            })
+            .map(|(handle, other)| (self.order(handle), owner(other)))
+            .collect();
+        found.sort_unstable();
+        let hit = distinct(found.into_iter().map(|(_, entity)| entity));
+        for &entity in &hit {
+            let free = |record: &BodyRecord| record.carry == Carry::No;
+            if !self.bodies.get(&entity).is_some_and(free) || !push.is_finite() {
+                continue;
+            }
+            if let Some(body) = self.dynamic_mut(entity) {
+                let push = push.min(body.mass() * BLOW_SPEED);
+                if push > 0.0 {
+                    body.apply_impulse(inward(ahead * push), true);
+                }
+            }
+        }
+        hit
     }
 
     /// What is inside of the colliders of `entity`, in the order of the scene.

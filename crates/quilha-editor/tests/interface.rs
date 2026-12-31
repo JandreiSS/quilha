@@ -222,7 +222,13 @@ fn each_field_of_each_component_has_a_control() {
         editor.click("hierarchy/create").unwrap();
         editor.type_into("create/name", "Thing").unwrap();
         if kind == ComponentKind::Attach {
-            hold(&mut editor);
+            let model = Model {
+                path: "models/boat.glb".to_owned(),
+            };
+            hold(&mut editor, ComponentData::Model(model));
+        }
+        if kind == ComponentKind::PlayerView {
+            hold(&mut editor, ComponentKind::Walker.default_data());
         }
         for needed in needs(kind) {
             add(&mut editor, *needed);
@@ -290,7 +296,7 @@ fn each_field_of_each_component_has_a_control() {
                     let text = match kind {
                         ComponentKind::Sprite => "images/other.png",
                         ComponentKind::Animation if part.name == "file" => "moves/other.clip",
-                        ComponentKind::Locomotion => "moves/other.clip",
+                        ComponentKind::Locomotion | ComponentKind::Gestures => "moves/other.clip",
                         ComponentKind::Attach => "Head",
                         ComponentKind::Surface => "other.material.ron",
                         _ => "models/other.glb",
@@ -317,20 +323,15 @@ fn each_field_of_each_component_has_a_control() {
     }
 }
 
-/// Puts the thing below another, which has the model it is held to.
-fn hold(editor: &mut Harness) {
-    let model = Model {
-        path: "models/boat.glb".to_owned(),
-    };
+/// Puts the thing below another, which has the model it is held to or the character
+/// it follows.
+fn hold(editor: &mut Harness, holder: ComponentData) {
     let editor = editor.editor_mut();
     editor.perform(Edit::Command(Command::Create {
         id: Some("holder".to_owned()),
         name: "Holder".to_owned(),
         parent: None,
-        components: vec![
-            ComponentKind::Transform.default_data(),
-            ComponentData::Model(model),
-        ],
+        components: vec![ComponentKind::Transform.default_data(), holder],
     }));
     editor.perform(Edit::Command(Command::Reparent {
         entity: "thing".to_owned(),
@@ -344,7 +345,9 @@ fn hold(editor: &mut Harness) {
 fn needs(kind: ComponentKind) -> &'static [ComponentKind] {
     match kind {
         // A character comes along with the clips of its movement.
-        ComponentKind::Animation | ComponentKind::Locomotion => &[ComponentKind::Model],
+        ComponentKind::Animation | ComponentKind::Locomotion | ComponentKind::Gestures => {
+            &[ComponentKind::Model]
+        }
         ComponentKind::Body => &[ComponentKind::BoxCollider],
         // Only one that moves needs it, as the variants make it.
         ComponentKind::Body2d => &[ComponentKind::BoxCollider2d],

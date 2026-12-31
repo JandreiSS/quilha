@@ -112,6 +112,7 @@ pub fn upload_model(
             transform: instance.transform,
             key: 0,
             pose: instance.skin,
+            sight: Default::default(),
         })
         .collect())
 }

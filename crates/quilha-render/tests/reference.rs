@@ -105,6 +105,7 @@ fn white_things_vanish_in_a_white_sky() {
                     ..Default::default()
                 },
                 key: 0,
+                sight: Default::default(),
             });
         }
     }
@@ -140,6 +141,7 @@ fn light_adds_up_in_a_closed_room() {
                         ..Default::default()
                     },
                     key: 0,
+                    sight: Default::default(),
                 });
             }
         }
@@ -176,6 +178,7 @@ fn more_paths_only_remove_noise() {
             ..Default::default()
         },
         key: 0,
+        sight: Default::default(),
     };
     scene.objects = vec![
         object(Shape::Plane, Mat4::from_scale(Vec3::splat(20.0)), 0.9, 0.0),

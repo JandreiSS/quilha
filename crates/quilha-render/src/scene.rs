@@ -317,6 +317,20 @@ pub struct MeshInstance {
     /// [`Renderer::add_skinned_mesh`](crate::Renderer::add_skinned_mesh), which
     /// appear as modeled without it.
     pub pose: Option<usize>,
+    pub sight: Sight,
+}
+
+/// Who sees a thing of the scene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Sight {
+    #[default]
+    All,
+    /// Only the camera: it casts no shadow, and no ray finds it.
+    Camera,
+    /// All but the camera: its shadow falls, and mirrors of traced light show it.
+    /// With [`Sight::Camera`], the camera and the rest see different things, as
+    /// the body of whoever looks without its head.
+    Others,
 }
 
 /// Where the joints of a skinned mesh are. Many meshes can share one.
@@ -336,6 +350,7 @@ pub struct Object {
     pub material: Material,
     /// Tells it apart from one frame to the next. 0 for what never moves.
     pub key: u64,
+    pub sight: Sight,
 }
 
 /// Built-in shapes, one unit wide and centered at the origin.

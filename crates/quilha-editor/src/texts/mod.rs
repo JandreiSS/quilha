@@ -617,10 +617,11 @@ pub mod note {
          hierarquia, ou selecione um antes",
     );
     pub const CLIP_OF_NO_MOVE: Text = text(
-        "The name of this animation does not tell if it is for standing, walking, running, jumping \
-         or falling. Choose it in one of the fields of Movement clips, in the inspector",
-        "O nome desta animação não diz se é de parado, andar, correr, pular ou cair. Escolha-a em um \
-         dos campos de Movimento, no inspetor",
+        "The name of this animation does not tell if it is for standing, walking, running, \
+         jumping, falling, striking or guarding. Choose it in one of the fields of Movement clips or \
+         of Mouse gestures, in the inspector",
+        "O nome desta animação não diz se é de parado, andar, correr, pular, cair, golpear ou \
+         guardar. Escolha-a em um dos campos de Movimento ou de Gestos do mouse, no inspetor",
     );
     pub const IMPORT_HELP: Text = text(
         "Copies the character and its animations into the folder characters of the project. A file \
