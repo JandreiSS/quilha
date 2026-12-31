@@ -165,6 +165,7 @@ impl MaterialPanel {
                 let live = Live {
                     file: open.file().to_owned(),
                     material: material.clone(),
+                    images: open.images().clone(),
                     draft: open.is_draft(),
                     solid,
                 };

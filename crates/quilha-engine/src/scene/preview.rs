@@ -412,6 +412,8 @@ impl Preview {
         if !unused.is_empty() {
             for path in std::mem::take(&mut self.heavy_materials) {
                 self.material_errors.remove(&path);
+                // One from before may be in its place.
+                self.stale.insert(path);
             }
         }
     }
@@ -484,7 +486,8 @@ impl Preview {
         // What is on its way is of before.
         let is_reading = |reading: &ReadingMaterial| reading.path == path;
         let waiting = self.reading_material.as_ref().is_some_and(is_reading);
-        let same_textures = if waiting {
+        // One that has to be read again has other images, even by the same names.
+        let same_textures = if waiting || self.stale.contains(path) {
             None
         } else {
             self.materials
@@ -764,7 +767,9 @@ impl Preview {
         self.clip_errors.clear();
         self.image_errors.clear();
         self.over_budget.clear();
-        self.material_errors.clear();
+        // One from before may be in the place of what failed.
+        let failed = std::mem::take(&mut self.material_errors);
+        self.stale.extend(failed.into_keys());
         self.heavy_materials.clear();
     }
 
@@ -1598,6 +1603,21 @@ mod tests {
 
         preview.reload_material("a.material.ron");
         finish(&mut preview, &gpu, &mut renderer);
+        assert_eq!(preview.fingerprints, print);
+
+        // What failed is tried again also with one from before in its place.
+        let file = folder.0.join("a.material.ron");
+        let good = std::fs::read(&file).unwrap();
+        std::fs::write(&file, "(version: 1, color: 3)").unwrap();
+        preview.reload_material("a.material.ron");
+        finish(&mut preview, &gpu, &mut renderer);
+        preview.retry_models();
+        finish(&mut preview, &gpu, &mut renderer);
+        assert_eq!(preview.material_errors().len(), 1);
+        std::fs::write(&file, good).unwrap();
+        preview.retry_models();
+        finish(&mut preview, &gpu, &mut renderer);
+        assert!(preview.material_errors().is_empty());
         assert_eq!(preview.fingerprints, print);
 
         preview.sync(&has("b"));

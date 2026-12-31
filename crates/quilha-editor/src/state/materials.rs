@@ -32,7 +32,11 @@ pub struct OpenMaterial {
     now: MaterialFile,
     /// The file, to know when someone else changed it.
     text: String,
+    /// What its images were when last looked at.
+    images: Watched,
     draft: Option<MaterialFile>,
+    /// The picture may still have a draft.
+    tried: bool,
     undo: Vec<MaterialFile>,
     redo: Vec<MaterialFile>,
 }
@@ -50,6 +54,11 @@ impl OpenMaterial {
     /// Where it is, to find its images.
     pub fn file(&self) -> &Path {
         &self.file
+    }
+
+    /// Changes when one of its images does.
+    pub fn images(&self) -> &Watched {
+        &self.images
     }
 
     pub fn can_undo(&self) -> bool {
@@ -91,10 +100,10 @@ pub struct Use {
 }
 
 /// What tells one version of a file from another. `None` while there is none.
-type Stamp = Option<(u64, SystemTime)>;
+pub type Stamp = Option<(u64, SystemTime)>;
 
 /// The file of a material and its images, as they were last seen.
-type Watched = Vec<(PathBuf, Stamp)>;
+pub type Watched = Vec<(PathBuf, Stamp)>;
 
 fn stamp(file: &Path) -> Stamp {
     let data = fs::metadata(file).ok()?;
@@ -108,6 +117,10 @@ fn watch(file: &Path) -> Watched {
         .map(|file| (stamp(&file), file))
         .map(|(at, file)| (file, at))
         .collect()
+}
+
+fn watch_images(file: &Path) -> Watched {
+    watch(file).split_off(1)
 }
 
 /// What the editor knows about materials.
@@ -223,8 +236,10 @@ impl Editor {
                 if let Err(problem) = self.project.check_material(&file, &now) {
                     return self.refuse(&problem.into());
                 }
-                self.materials.last = false;
+                self.close_material();
                 self.materials.open = Some(OpenMaterial {
+                    images: watch_images(&file),
+                    tried: false,
                     path: path.to_owned(),
                     file,
                     now,
@@ -239,8 +254,15 @@ impl Editor {
     }
 
     pub(super) fn close_material(&mut self) {
-        self.materials.open = None;
         self.materials.last = false;
+        let Some(open) = self.materials.open.take().filter(|open| open.tried) else {
+            return;
+        };
+        // Nothing would take a draft that is still in the picture out of it.
+        for path in self.scene_paths(&open.path) {
+            self.preview.reload_material(&path);
+        }
+        self.revision += 1;
     }
 
     pub(super) fn new_material(&mut self, path: &str, material: &MaterialFile) {
@@ -302,6 +324,7 @@ impl Editor {
     pub(super) fn draft_material(&mut self, material: MaterialFile) {
         if let Some(open) = &mut self.materials.open {
             open.draft = Some(material);
+            open.tried = true;
             self.revision += 1;
         }
     }
@@ -347,11 +370,12 @@ impl Editor {
         else {
             return;
         };
+        let text = self.material_text();
         let done = self.write_material(back.clone());
         if let Some(open) = &mut self.materials.open {
             if done {
                 open.redo.push(now);
-            } else {
+            } else if open.text == text {
                 open.undo.push(back);
             }
         }
@@ -364,15 +388,22 @@ impl Editor {
         else {
             return;
         };
+        let text = self.material_text();
         let done = self.write_material(next.clone());
         if let Some(open) = &mut self.materials.open {
             if done {
                 open.remember(now);
-            } else {
+            } else if open.text == text {
                 open.redo.push(next);
             }
         }
         self.materials.last = true;
+    }
+
+    /// With another one, the step that was being taken back is not the last anymore.
+    fn material_text(&self) -> String {
+        let open = self.materials.open.as_ref();
+        open.map(|open| open.text.clone()).unwrap_or_default()
     }
 
     /// Whether the file has it now. If not, there is a notice.
@@ -389,6 +420,7 @@ impl Editor {
             Ok(text) => {
                 open.now = material;
                 open.text = text;
+                open.images = watch_images(&open.file);
                 let (path, file) = (open.path.clone(), open.file.clone());
                 // It is already shown.
                 for used in self.scene_paths(&path) {
@@ -476,6 +508,9 @@ impl Editor {
         };
         let same = fs::read_to_string(&open.file).is_ok_and(|text| text == open.text);
         if same {
+            for (file, at) in &mut open.images {
+                *at = stamp(file);
+            }
             return;
         }
         let path = open.path.clone();
@@ -483,6 +518,7 @@ impl Editor {
             Ok((now, text)) => {
                 let before = std::mem::replace(&mut open.now, now);
                 open.text = text;
+                open.images = watch_images(&open.file);
                 if before != open.now {
                     // What was here can be taken back.
                     open.remember(before);

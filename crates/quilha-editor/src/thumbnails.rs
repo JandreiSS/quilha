@@ -27,6 +27,7 @@ use quilha_engine::scene::{
 use quilha_engine::{Asset, AssetKind, Project, rest_poses, upload_model};
 
 use crate::flat;
+use crate::state::Watched;
 
 /// In pixels.
 pub const SIZE: (u32, u32) = (320, 200);
@@ -90,6 +91,8 @@ pub struct Live {
     /// Where it is, to find its images.
     pub file: PathBuf,
     pub material: MaterialFile,
+    /// What they were when last looked at: they change by the same names.
+    pub images: Watched,
     /// Has less detail and comes sooner.
     pub draft: bool,
     pub solid: Solid,
@@ -140,6 +143,8 @@ pub struct Thumbnails {
     wanted: Option<Live>,
     drawing: Option<Live>,
     live: Option<(Live, Option<TextureHandle>)>,
+    /// The thread ended with it in its hands.
+    live_broke: bool,
     /// The first one in sight without a picture.
     next: Option<Job>,
     /// The folder of the project of this frame.
@@ -202,6 +207,11 @@ impl Thumbnails {
             }
         };
         if let Some(live) = self.drawing.take() {
+            // As below: it is asked for again, once.
+            self.live_broke = done.is_none() && !self.live_broke;
+            if self.live_broke {
+                return;
+            }
             let image = done.and_then(|done| done.image);
             let texture = image.map(|image| texture(ctx, "material", &image));
             // The last picture is better than none.
@@ -554,6 +564,8 @@ struct Studio {
     drawn: u32,
     /// What the material that is open is shown on. It frees what it does not show.
     stand: Option<(PathBuf, Solid, Preview)>,
+    /// As they are in the stand.
+    images: Watched,
 }
 
 impl Studio {
@@ -568,6 +580,7 @@ impl Studio {
                 target,
                 drawn: 0,
                 stand: None,
+                images: Vec::new(),
             })
         };
         let made: Result<Self, quilha_engine::render::RenderError> = made();
@@ -585,6 +598,7 @@ impl Studio {
             AssetKind::Material => {
                 let material = allowed(project, &job.file)?;
                 let solid = Solid::of(&material);
+                self.forget_images();
                 self.material(&job.file, &material, false, solid)?
             }
             AssetKind::Script | AssetKind::Clips => return None,
@@ -601,8 +615,21 @@ impl Studio {
     }
 
     fn live(&mut self, live: &Live) -> Option<RgbaImage> {
+        if self.images != live.images {
+            self.forget_images();
+            self.images.clone_from(&live.images);
+        }
         let (scene, _) = self.material(&live.file, &live.material, live.draft, live.solid)?;
         self.capture(&scene, "material")
+    }
+
+    /// What the stand has is read again.
+    fn forget_images(&mut self) {
+        if let Some((file, _, preview)) = &mut self.stand
+            && let Some(name) = file.file_name().and_then(|name| name.to_str())
+        {
+            preview.reload_material(name);
+        }
     }
 
     /// Something of one meter covered by it.

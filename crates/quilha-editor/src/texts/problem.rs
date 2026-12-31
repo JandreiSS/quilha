@@ -69,6 +69,17 @@ pub fn engine_error(language: Language, error: &EngineError) -> String {
         ),
         EngineError::NoSceneFile => note::NO_PATH.get(language).to_owned(),
         EngineError::NothingToBake { .. } => note::NOTHING_TO_BAKE.get(language).to_owned(),
+        EngineError::HeavyMaterial { path } => {
+            let path = path.display();
+            say!(
+                language,
+                "{path}: this material does not fit on the GPU along with the others, and the \
+                 light without it would be wrong. Use fewer pixels in the recipes or smaller \
+                 images",
+                "{path}: este material não cabe na placa de vídeo com os outros, e a luz sem ele \
+                 sairia errada. Use menos pixels nas receitas ou imagens menores",
+            )
+        }
         EngineError::NoEntity { id } => say!(
             language,
             "The scene has no entity with the id {id:?}, which the game needs. Add one with that \

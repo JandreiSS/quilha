@@ -1530,7 +1530,12 @@ impl Renderer {
             let previous = self.temporal.previous_transform(mesh.key, mesh.transform);
             let mut instance = Instance::from_mesh(mesh.transform, previous);
             if let Some(size) = self.materials[draw.material].size {
-                instance = instance.tiled(self.tiling(draw.mesh, &mesh.transform, size));
+                // A skeleton may bring a scale of its own, as from centimeters.
+                let pose = mesh.pose.and_then(|index| scene.poses.get(index));
+                let pose = pose.filter(|_| self.meshes[draw.mesh].skin.is_some());
+                let first = pose.and_then(|pose| pose.joints.first());
+                let whole = first.map_or(mesh.transform, |joint| mesh.transform * *joint);
+                instance = instance.tiled(self.tiling(draw.mesh, &whole, size));
             }
             if let Some((bounds, first)) = self.bend(scene, mesh, draw.mesh, &joints) {
                 draw.bounds = bounds;

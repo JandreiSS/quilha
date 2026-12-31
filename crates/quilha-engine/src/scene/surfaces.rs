@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use bevy_ecs::world::World;
 use glam::Vec3;
 use quilha_assets::recipe::{RECIPE_VERSION, bumps};
-use quilha_assets::{Fingerprint, RgbaImage, load_image};
+use quilha_assets::{Fingerprint, RgbaImage, image_size, load_image};
 use quilha_render::{
     self as render, ColorSpace, Gpu, MaterialData, MaterialHandle, MeshHandle, RenderError,
     Renderer, Sampling, TextureData, TextureHandle,
@@ -160,6 +160,21 @@ impl ReadImages {
             "" => Ok(None),
             path => load_image(&folder.join(path)).map(Some),
         };
+        // Before any of them takes its place in memory.
+        let named = images.paths().into_iter().filter(|(_, it)| !it.is_empty());
+        let sizes = named.filter_map(|(_, path)| image_size(&folder.join(path)));
+        let bytes: u64 = sizes.map(|(w, h)| 4 * u64::from(w) * u64::from(h)).sum();
+        if bytes > MATERIAL_BUDGET {
+            return Err(MaterialError::Value {
+                path: material.to_owned(),
+                problem: format!(
+                    "its images take {} MiB, more than the {} MiB for all the materials. Use \
+                     smaller images",
+                    bytes >> 20,
+                    MATERIAL_BUDGET >> 20
+                ),
+            });
+        }
         let mut normal = read(&images.normal)?;
         if images.flip_normal {
             for texel in normal.iter_mut().flat_map(|image| image.pixels_mut()) {
@@ -537,7 +552,7 @@ fn data(file: &MaterialFile, textures: [Option<TextureHandle>; 4]) -> MaterialDa
 }
 
 /// The material files that the entities of `world` use.
-pub(super) fn wanted_materials(world: &mut World) -> BTreeSet<String> {
+pub(crate) fn wanted_materials(world: &mut World) -> BTreeSet<String> {
     let mut query = world.query::<&Surface>();
     let surfaces = query.iter(world);
     surfaces

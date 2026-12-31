@@ -9,7 +9,7 @@ use crate::EngineError;
 use crate::scene::{
     ComponentKind, Document, EntityRecord, LightFile, MATERIAL_BUDGET, bake_settings, extract,
     is_replaceable_light, light_path, load_materials, read_models, scene_key, spawn,
-    static_entities, upload_models, write_atomic,
+    static_entities, upload_models, wanted_materials, write_atomic,
 };
 
 /// Bakes the light of the `LightVolume` and of the `ReflectionProbe`s of the
@@ -45,9 +45,17 @@ pub fn bake(document: &Document) -> Result<PathBuf, EngineError> {
     };
     let budget = MATERIAL_BUDGET;
     let (materials, more) = load_materials(&mut world, folder, budget, &gpu, &mut renderer)?;
+    // The light without a material would be another.
+    let missing = wanted_materials(&mut world);
+    let missing = missing.into_iter().find(|path| !more.contains_key(path));
     let fingerprints = fingerprints.into_iter().chain(more).collect();
-    // Also fails if a material did not load, whose light would be another.
+    // Also fails if a material cannot be read, and says why.
     let key = scene_key(document, fingerprints)?;
+    if let Some(path) = missing {
+        return Err(EngineError::HeavyMaterial {
+            path: folder.join(path),
+        });
+    }
     // Without baked light: the bake starts from the sky and the lamps.
     let scene = extract(&mut world, &models, &materials, 1.0);
     tracing::info!("baking the light of {}", scene_file.display());

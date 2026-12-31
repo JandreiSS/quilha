@@ -9,9 +9,10 @@ use std::fs;
 use common::Folder;
 use egui::{Key, Modifiers, PointerButton};
 use quilha_editor::{Edit, Harness, UsedMaterial};
+use quilha_engine::render::RgbaImage;
 use quilha_engine::scene::{
-    ComponentData, ComponentKind, Document, MaterialFile, Recipe, RecipeKind, Surface, Texture,
-    check_materials,
+    ComponentData, ComponentKind, Document, Images, MaterialFile, Recipe, RecipeKind, Surface,
+    Texture, check_materials,
 };
 
 const SCENE: &str = r#"(version: 1, entities: [
@@ -268,6 +269,91 @@ fn a_material_is_dropped_on_what_it_covers() {
 }
 
 /// An AI, or a person with another program, may change the same file.
+/// The same name, but another picture.
+#[test]
+fn an_image_that_changes_is_read_again() {
+    let Some((folder, mut editor)) = open("materials-image") else {
+        return;
+    };
+    let paint = |color: [u8; 3]| {
+        let image = RgbaImage::from_fn(4, 4, |_, _| [color[0], color[1], color[2], 255].into());
+        image.save(folder.0.join("paint.png")).unwrap();
+    };
+    paint([255, 0, 0]);
+    let path = "painted.material.ron";
+    let painted = MaterialFile {
+        texture: Texture::Images(Images {
+            color: "paint.png".to_owned(),
+            ..Images::default()
+        }),
+        ..MaterialFile::default()
+    };
+    write(&folder, path, &painted);
+    for edit in [
+        Edit::ApplyMaterial {
+            entity: "box".to_owned(),
+            part: None,
+            material: path.to_owned(),
+        },
+        Edit::OpenMaterial(path.to_owned()),
+    ] {
+        editor.editor_mut().perform(edit);
+    }
+    editor.settle().unwrap();
+    // The first look is what the next ones are compared to.
+    editor.editor_mut().poll_disk();
+    let before = editor.scene_image().unwrap().unwrap();
+    paint([0, 0, 255]);
+    // Whatever the clock of the disk.
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    let file = folder.0.join("paint.png");
+    let file = fs::File::options().write(true).open(file).unwrap();
+    file.set_modified(later).unwrap();
+    editor.editor_mut().poll_disk();
+    editor.settle().unwrap();
+    assert!(editor.scene_image().unwrap().unwrap() != before);
+}
+
+/// Leaving in the middle of a change does not leave the smaller textures behind.
+#[test]
+fn a_draft_does_not_stay_in_the_scene() {
+    let Some((folder, mut editor)) = open("materials-draft") else {
+        return;
+    };
+    let path = "bark.material.ron";
+    let bark = MaterialFile::from_recipe(RecipeKind::Bark);
+    write(&folder, path, &bark);
+    editor.editor_mut().perform(Edit::ApplyMaterial {
+        entity: "box".to_owned(),
+        part: None,
+        material: path.to_owned(),
+    });
+    editor
+        .editor_mut()
+        .perform(Edit::OpenMaterial(path.to_owned()));
+    editor.settle().unwrap();
+    let mut other = bark.clone();
+    if let Texture::Recipe(recipe) = &mut other.texture {
+        recipe.scale += 2.0;
+    }
+    editor
+        .editor_mut()
+        .perform(Edit::DraftMaterial(other.clone()));
+    editor.settle().unwrap();
+    let draft = editor.scene_image().unwrap().unwrap();
+    editor.editor_mut().perform(Edit::Commit);
+    editor.editor_mut().perform(Edit::CloseMaterial);
+    editor.settle().unwrap();
+    let after = editor.scene_image().unwrap().unwrap();
+    assert_eq!(read(&folder, path), other);
+    assert!(after != draft);
+    editor
+        .editor_mut()
+        .perform(Edit::OpenMaterial(path.to_owned()));
+    editor.settle().unwrap();
+    assert!(editor.scene_image().unwrap().unwrap() == after);
+}
+
 #[test]
 fn a_change_from_outside_is_seen_and_not_lost() {
     let Some((folder, mut editor)) = open("materials-outside") else {

@@ -27,7 +27,7 @@ mod source;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-pub use crate::image::load_image;
+pub use crate::image::{image_size, load_image};
 pub use ::image::RgbaImage;
 pub use adapt::{AdaptError, Adapted, Whose, adapt};
 pub use animation::{Channel, Clip, Values};

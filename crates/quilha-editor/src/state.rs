@@ -21,7 +21,7 @@ use quilha_engine::scene::{
 };
 use quilha_engine::{EngineError, Input, Project};
 
-pub use materials::{OpenMaterial, Use, UsedMaterial};
+pub use materials::{OpenMaterial, Use, UsedMaterial, Watched};
 pub(crate) use materials::{material_name, with_material_extension};
 
 use crate::flat;
