@@ -36,6 +36,12 @@ Sprite.image and Animation.file. `list_files` gives them.
 - Animation plays a clip on the Model of its entity, which needs a skeleton. An empty `file` uses the \
 clips of the model. A .clip file plays on any human skeleton: the person makes it from FBX or GLB \
 with `quilha import`, which also turns an FBX character into the .glb that Model takes.
+- For a character that is seen walking, put Model and Locomotion on the entity of the Walker or on a \
+child of it. Locomotion chooses between idle, walk, run, jump and fall by the speed and the ground, \
+and the steps follow the speed. Each is a clip of the model by its name, a .clip file from the folder \
+of the scene, or one clip of a file, as in \"moves/pack.clip#Walk\". It takes the place of Animation.
+- Attach holds an entity, such as a sword, to a bone of the Model of its parent: Head, RightHand, \
+LeftHand and other human bones have the same names in every skeleton. Its Transform starts there.
 
 2D scenes (`schema` has a whole example in `flat_scene`):
 - One Camera2d makes the scene 2D. It looks at the XY plane from the front, +X right and +Y up, and \

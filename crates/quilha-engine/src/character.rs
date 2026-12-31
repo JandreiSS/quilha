@@ -56,6 +56,8 @@ pub struct WalkerState {
     shift_before: f32,
     /// In this step the rules let it look around.
     follows: bool,
+    /// In this step the rules let it walk, so `velocity` is of now.
+    pub(crate) walked: bool,
 }
 
 impl Stage<'_> {
@@ -187,6 +189,7 @@ fn go(
     state.leaning = grounded && done.leaning;
     state.going = going;
     state.rising = rising;
+    state.walked = true;
     state.velocity = (moved / FIXED_DT).with_y(if grounded { 0.0 } else { rising });
     moved
 }
@@ -246,6 +249,7 @@ pub(crate) fn remember(world: &mut World) {
     for mut state in world.query::<&mut WalkerState>().iter_mut(world) {
         state.shift_before = state.shift;
         state.follows = false;
+        state.walked = false;
     }
 }
 

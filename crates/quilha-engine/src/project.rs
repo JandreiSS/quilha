@@ -187,7 +187,8 @@ impl Project {
         self.path_from(scene, image, &["png"], "is not an image. Use a .png file")
     }
 
-    /// `Animation.file` for clips of the project used in `scene`.
+    /// `Animation.file`, or a clip of a `Locomotion`, for clips of the project
+    /// used in `scene`.
     pub fn clips_path(&self, scene: &Path, clips: &str) -> Result<String, ProjectError> {
         let refusal = "is not an animation. Use a .clip file, which `quilha import` makes";
         self.path_from(scene, clips, &["clip"], refusal)
@@ -259,19 +260,20 @@ impl Project {
         let mut checked: HashMap<&str, Result<(), Problem>> = HashMap::new();
         for entity in document.entities() {
             for data in &entity.components {
-                let file = match data {
-                    ComponentData::Model(model) => Some(("Model.path", &model.path)),
-                    ComponentData::Animation(animation) if !animation.file.is_empty() => {
-                        Some(("Animation.file", &animation.file))
-                    }
+                let clips = data.clip_files().into_iter();
+                let clips = clips.map(|(field, path)| (format!("{}.{field}", data.kind()), path));
+                let model = match data {
+                    ComponentData::Model(model) => Some(&*model.path),
                     _ => None,
                 };
-                if let Some((field, path)) = file
-                    && let Err(problem) = checked
+                let model = model.map(|path| ("Model.path".to_owned(), path));
+                for (field, path) in model.into_iter().chain(clips) {
+                    if let Err(problem) = checked
                         .entry(path)
-                        .or_insert_with(|| self.check_model(&folder, field, path))
-                {
-                    errors.push(error(Some(&entity.id), problem.clone()));
+                        .or_insert_with(|| self.check_model(&folder, &field, path))
+                    {
+                        errors.push(error(Some(&entity.id), problem.clone()));
+                    }
                 }
                 if let ComponentData::Sprite(sprite) = data
                     && let Err(problem) = self.check_file(&folder, "Sprite.image", &sprite.image)
@@ -310,7 +312,7 @@ impl Project {
         Ok((parts, file))
     }
 
-    /// A `Model.path` or `Animation.file` of a scene in `folder`, and what its
+    /// A `Model.path` or a file of clips of a scene in `folder`, and what its
     /// file, which is a glTF in both cases, refers to.
     fn check_model(&self, folder: &[OsString], field: &str, text: &str) -> Result<(), Problem> {
         #[cfg(test)]

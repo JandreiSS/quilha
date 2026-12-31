@@ -311,8 +311,8 @@ pub(crate) fn bake_command(scene: &Path) -> String {
     }
 }
 
-/// What stays where the scene puts it: without `Walker`, `Animation` and moving
-/// bodies, and without what is below them. The baked light is made of this.
+/// What stays where the scene puts it: without `Walker`, `Animation`,
+/// `Locomotion`, `Attach` and moving bodies, and without what is below them. The baked light is made of this.
 pub(crate) fn static_entities(document: &Document) -> Vec<EntityRecord> {
     let mut moving = HashSet::new();
     let mut still = Vec::new();
@@ -324,6 +324,8 @@ pub(crate) fn static_entities(document: &Document) -> Vec<EntityRecord> {
                 ComponentData::Walker(_)
                     | ComponentData::Walker2d(_)
                     | ComponentData::Animation(_)
+                    | ComponentData::Locomotion(_)
+                    | ComponentData::Attach(_)
                     | ComponentData::Body(Body::Dynamic | Body::Kinematic)
                     | ComponentData::Body2d(Body2d::Dynamic | Body2d::Kinematic)
             )
@@ -484,7 +486,9 @@ pub fn light_key(document: &Document, models: &HashMap<String, u64>) -> u64 {
                 | ComponentData::CylinderCollider(_)
                 | ComponentData::MeshCollider(_)
                 | ComponentData::Walker(_)
-                | ComponentData::Animation(_) => continue,
+                | ComponentData::Animation(_)
+                | ComponentData::Locomotion(_)
+                | ComponentData::Attach(_) => continue,
                 // What is 2D neither gives light nor takes it.
                 ComponentData::Camera2d(_)
                 | ComponentData::Sprite(_)

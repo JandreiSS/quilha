@@ -11,7 +11,8 @@ use quilha_assets::{
 use quilha_render::{Gpu, MeshInstance, Renderer};
 
 use super::{
-    Animation, ComponentData, ComponentKind, Document, Model, Problem, SceneError, SceneErrors,
+    Animation, ComponentData, ComponentKind, Document, EntityRecord, Locomotion, Model, Problem,
+    SceneError, SceneErrors,
 };
 use crate::animation::Rig;
 use crate::{EngineError, upload_model};
@@ -45,8 +46,21 @@ pub(crate) fn read_models(world: &mut World, folder: &Path) -> Result<ModelFiles
     Ok(files)
 }
 
-/// The clips of each [`Animation::file`], made for the model that plays them.
+/// The clips of each [`played_files`], made for the model that plays them.
 pub(crate) type ClipFiles = BTreeMap<(String, String), Arc<[Clip]>>;
+
+/// The files of clips that an entity plays.
+pub(super) fn played_files<'a>(
+    animation: Option<&'a Animation>,
+    locomotion: Option<&'a Locomotion>,
+) -> Vec<&'a str> {
+    let animation = animation.map(|animation| animation.file.as_str());
+    let animation = animation.filter(|file| !file.is_empty());
+    let clips = locomotion.into_iter().flat_map(Locomotion::clips);
+    let clips = clips.map(|(_, text)| Locomotion::named(text).0);
+    let clips = clips.filter(|file| !file.is_empty());
+    animation.into_iter().chain(clips).collect()
+}
 
 /// Reads the clips that the entities of `world` play on `models`: a file once,
 /// and once for each model that it moves. The key has the model first.
@@ -55,16 +69,17 @@ pub(crate) fn read_moves(
     folder: &Path,
     models: &ModelFiles,
 ) -> Result<ClipFiles, EngineError> {
-    let mut query = world.query::<(&Model, &Animation)>();
+    let mut query = world.query::<(&Model, Option<&Animation>, Option<&Locomotion>)>();
     let mut files: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for (model, animation) in query.iter(world) {
+    for (model, animation, locomotion) in query.iter(world) {
         // What has no skeleton does not move.
         let bends = models
             .get(&model.path)
             .is_some_and(|model| !model.skins.is_empty());
-        if bends && !animation.file.is_empty() {
-            let users = files.entry(&animation.file).or_default();
-            users.insert(&model.path);
+        if bends {
+            for file in played_files(animation, locomotion) {
+                files.entry(file).or_default().insert(&model.path);
+            }
         }
     }
     let mut moves = ClipFiles::new();
@@ -144,7 +159,7 @@ pub(super) fn send(
         source,
     })?;
     model.images = Vec::new();
-    let rig = Rig::of(model);
+    let rig = Rig::of(model).map(|rig| rig.mapped(file)).transpose()?;
     Ok(GpuModel { parts, rig })
 }
 
@@ -158,6 +173,32 @@ pub(super) fn missing_clip(rig: &Rig, animation: &Animation, path: &str) -> Opti
         clip: clip.to_owned(),
         path: path.to_owned(),
         known,
+    })
+}
+
+/// What is wrong with the clips of a [`Locomotion`] that are names. `path` is the
+/// one of the model.
+pub(super) fn missing_moves(rig: &Rig, locomotion: &Locomotion, path: &str) -> Vec<Problem> {
+    let clips = locomotion.clips().into_iter();
+    let missing = clips.filter_map(|(field, text)| {
+        let (file, clip) = Locomotion::named(text);
+        Some(Problem::MissingMove {
+            field,
+            clip: text.to_owned(),
+            path: if file.is_empty() { path } else { file }.to_owned(),
+            known: rig.names_without(file, clip)?,
+        })
+    });
+    missing.collect()
+}
+
+/// Whether the skeleton of `path` has the bone of an [`Attach`](super::Attach).
+pub(super) fn missing_bone(rig: Option<&Rig>, bone: &str, path: &str) -> Option<Problem> {
+    let missing = rig.is_none_or(|rig| rig.bone(bone).is_none());
+    missing.then(|| Problem::MissingBone {
+        bone: bone.to_owned(),
+        path: path.to_owned(),
+        known: rig.map(Rig::bone_names).unwrap_or_default(),
     })
 }
 
@@ -189,57 +230,93 @@ pub fn check_models(document: &Document) -> Result<(), SceneErrors> {
     let mut results: HashMap<&str, Result<Option<Rig>, String>> = HashMap::new();
     let mut moves: HashMap<(&str, &str), Result<(), String>> = HashMap::new();
     let mut errors = Vec::new();
+    let mut tell = |entity: &EntityRecord, problem: Problem| {
+        errors.push(SceneError {
+            file: document.path().map(Path::to_owned),
+            entity: Some(entity.id.clone()),
+            ..problem.into()
+        });
+    };
     for entity in document.entities() {
-        for data in &entity.components {
-            let ComponentData::Model(model) = data else {
+        let Some(ComponentData::Model(model)) = entity.component(ComponentKind::Model) else {
+            continue;
+        };
+        let result = results.entry(&model.path).or_insert_with(|| {
+            let file = folder.join(&model.path);
+            let read = load_gltf(&file).and_then(|model| {
+                let rig = Rig::of(&model).map(|rig| rig.mapped(&file));
+                rig.transpose()
+            });
+            match read {
+                Ok(rig) => wrong_case(&file).map_or(Ok(rig), Err),
+                Err(error) => Err(error.to_string()),
+            }
+        });
+        let players = [ComponentKind::Animation, ComponentKind::Locomotion];
+        let players = players
+            .into_iter()
+            .filter_map(|kind| entity.component(kind));
+        let rig = match result {
+            Ok(rig) => rig,
+            Err(message) => {
+                tell(entity, Problem::BadModel(message.clone()));
+                continue;
+            }
+        };
+        for player in players {
+            let Some(rig) = rig else {
+                tracing::warn!(
+                    "entity \"{}\": its {kind} does nothing, as {:?} has no skin. Export the \
+                     model with its skeleton, or remove the {kind}",
+                    entity.id,
+                    model.path,
+                    kind = player.kind()
+                );
                 continue;
             };
-            let result = results.entry(&model.path).or_insert_with(|| {
-                let file = folder.join(&model.path);
-                match load_gltf(&file) {
-                    Ok(model) => wrong_case(&file).map_or_else(|| Ok(Rig::of(&model)), Err),
-                    Err(error) => Err(error.to_string()),
+            let files: BTreeSet<&str> = player.clip_files().iter().map(|(_, file)| *file).collect();
+            let mut read_all = true;
+            for name in files {
+                let read = moves.entry((model.path.as_str(), name)).or_insert_with(|| {
+                    let (path, file) = (folder.join(&model.path), folder.join(name));
+                    let clips = load_clips(&file)
+                        .map_err(EngineError::from)
+                        .and_then(|set| fit(&set, &file, &rig.nodes, &rig.skins, &path));
+                    rig.add(name, clips.map_err(|error| error.to_string())?);
+                    wrong_case(&file).map_or(Ok(()), Err)
+                });
+                if let Err(message) = read {
+                    tell(entity, Problem::BadClips(message.clone()));
+                    read_all = false;
                 }
-            });
-            let problem = match (result, entity.component(ComponentKind::Animation)) {
-                (Err(message), _) => Problem::BadModel(message.clone()),
-                (Ok(Some(rig)), Some(ComponentData::Animation(animation))) => {
-                    let key = (model.path.as_str(), animation.file.as_str());
-                    let read = moves.entry(key).or_insert_with(|| {
-                        if animation.file.is_empty() {
-                            return Ok(());
-                        }
-                        let (path, file) = (folder.join(key.0), folder.join(key.1));
-                        let clips = load_clips(&file)
-                            .map_err(EngineError::from)
-                            .and_then(|set| fit(&set, &file, &rig.nodes, &rig.skins, &path));
-                        rig.add(key.1, clips.map_err(|error| error.to_string())?);
-                        wrong_case(&file).map_or(Ok(()), Err)
-                    });
-                    match read {
-                        Err(message) => Problem::BadClips(message.clone()),
-                        Ok(()) => match missing_clip(rig, animation, &model.path) {
-                            Some(problem) => problem,
-                            None => continue,
-                        },
+            }
+            match player {
+                ComponentData::Animation(animation) if read_all => {
+                    if let Some(problem) = missing_clip(rig, animation, &model.path) {
+                        tell(entity, problem);
                     }
                 }
-                (Ok(None), Some(_)) => {
-                    tracing::warn!(
-                        "entity \"{}\": its Animation does nothing, as {:?} has no skin. Export \
-                         the model with its skeleton, or remove the Animation",
-                        entity.id,
-                        model.path
-                    );
-                    continue;
+                ComponentData::Locomotion(locomotion) => {
+                    for problem in missing_moves(rig, locomotion, &model.path) {
+                        tell(entity, problem);
+                    }
                 }
-                (Ok(_), _) => continue,
-            };
-            errors.push(SceneError {
-                file: document.path().map(Path::to_owned),
-                entity: Some(entity.id.clone()),
-                ..problem.into()
-            });
+                _ => {}
+            }
+        }
+    }
+    for entity in document.entities() {
+        let Some(ComponentData::Attach(attach)) = entity.component(ComponentKind::Attach) else {
+            continue;
+        };
+        let parent = entity.parent.as_deref().and_then(|id| document.entity(id));
+        let model = parent.and_then(|parent| parent.component(ComponentKind::Model));
+        // A model that was not read is already told.
+        if let Some(ComponentData::Model(model)) = model
+            && let Some(Ok(rig)) = results.get(model.path.as_str())
+            && let Some(problem) = missing_bone(rig.as_ref(), &attach.bone, &model.path)
+        {
+            tell(entity, problem);
         }
     }
     if errors.is_empty() {
@@ -296,6 +373,32 @@ mod tests {
         ] {
             let error = check(animation).unwrap_err();
             assert!(error.contains(expected), "{animation}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_clips_of_a_locomotion_and_the_bone_of_what_is_held_are_checked() {
+        let folder = Folder::new("locomotion-check");
+        folder.write_moves("nod");
+        let check = |locomotion: &str, bone: &str| {
+            let scene = folder.scene(&format!(
+                "(id: \"hero\", components: [Walker(), Model(path: \"figure.glb\"), \
+                 Locomotion({locomotion})]), \
+                 (id: \"hat\", parent: \"hero\", components: [Attach(bone: \"{bone}\")]),"
+            ));
+            check_models(&scene).map_err(|errors| errors.to_string())
+        };
+        check(r#"idle: "stand", walk: "moves.clip""#, "top").unwrap();
+        check("", "top").unwrap();
+        for (locomotion, bone, expected) in [
+            (r#"idle: "stnad""#, "top", "Locomotion.idle"),
+            (r#"idle: "stnad""#, "top", "Did you mean \"stand\"?"),
+            (r#"run: "none.clip""#, "top", "none.clip"),
+            (r#"run: "moves.clip#nof""#, "top", "Did you mean \"nod\"?"),
+            ("", "Head", "Attach.bone is \"Head\""),
+        ] {
+            let error = check(locomotion, bone).unwrap_err();
+            assert!(error.contains(expected), "{error}");
         }
     }
 

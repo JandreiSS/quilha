@@ -32,7 +32,7 @@ pub use {command::*, document::*, format::*, models::*, player::*, validate::*, 
 // What baking and physics take from here.
 pub(crate) use format::write_atomic;
 pub(crate) use light_file::{is_replaceable_light, scene_key, static_entities};
-pub(crate) use models::{ModelFiles, read_models, upload_models};
+pub(crate) use models::{ClipFiles, ModelFiles, read_models, upload_models};
 pub(crate) use sprites::advance_sprites;
 pub(crate) use world::{Motion, bake_settings, descend, remember_places};
 

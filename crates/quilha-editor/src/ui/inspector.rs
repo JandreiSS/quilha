@@ -291,11 +291,14 @@ fn bundle(editor: &Editor, record: &EntityRecord, kind: ComponentKind) -> Vec<Co
             | Kind::Camera2d
     );
     let alone = vec![data.clone()];
-    if !of_2d {
+    if !of_2d && kind != Kind::Locomotion {
         return alone;
     }
     let lacks = |kind| record.component(kind).is_none();
     let mut parts = Vec::new();
+    if kind == Kind::Locomotion && lacks(Kind::Walker) {
+        parts.push(Kind::Walker.default_data());
+    }
     if lacks(Kind::Transform) {
         parts.push(ComponentData::Transform(Transform::default()));
     }
@@ -995,12 +998,17 @@ impl Section<'_> {
         let is_clip = kind == ComponentKind::Animation && field.name == "clip";
         let is_image = kind == ComponentKind::Sprite && field.name == "image";
         let is_moves = kind == ComponentKind::Animation && field.name == "file";
-        let listed = is_model || is_clip || is_image || is_moves;
+        // A clip of the model or a file, in the same field.
+        let is_move = kind == ComponentKind::Locomotion;
+        let is_bone = kind == ComponentKind::Attach;
+        let listed = is_model || is_clip || is_image || is_moves || is_move || is_bone;
         let list = if listed { 34.0 } else { 0.0 };
         let hint = if is_clip {
             label::FIRST_CLIP.get(language)
         } else if is_moves {
             label::CLIPS_OF_MODEL.get(language)
+        } else if is_move {
+            label::NO_CLIP.get(language)
         } else {
             ""
         };
@@ -1016,7 +1024,11 @@ impl Section<'_> {
         pass.mark(ui, mark, &response);
         let mut chosen = None;
         if listed {
-            let icon = if is_clip { Icon::Down } else { Icon::Folder };
+            let icon = if is_clip || is_bone {
+                Icon::Down
+            } else {
+                Icon::Folder
+            };
             let tip = label::CHOOSE.get(language);
             let button = widgets::icon_button(ui, icon, tip, true, false);
             let list = format!("{mark}/list");
@@ -1030,7 +1042,20 @@ impl Section<'_> {
                     choose_image(ui, pass, assets, &list)
                 } else if is_moves {
                     ui.set_width(380.0);
-                    choose_moves(ui, pass, assets, &list, value)
+                    let own = (
+                        String::new(),
+                        label::CLIPS_OF_MODEL.get(language).to_owned(),
+                    );
+                    choose_moves(ui, pass, assets, &list, value, vec![own])
+                } else if is_move {
+                    ui.set_width(380.0);
+                    let mut own = vec![(String::new(), label::NO_CLIP.get(language).to_owned())];
+                    let clips = pass.editor.preview().clip_names(self.entity).into_iter();
+                    own.extend(clips.map(|clip| (clip.clone(), clip)));
+                    choose_moves(ui, pass, assets, &list, value, own)
+                } else if is_bone {
+                    ui.set_width(220.0);
+                    self.choose_bone(ui, pass, &list, value)
                 } else {
                     self.choose_clip(ui, pass, &list, value)
                 };
@@ -1077,6 +1102,34 @@ impl Section<'_> {
                 chosen = Some(clip);
             }
         }
+        chosen
+    }
+
+    /// The bones of the model that the entity is held to.
+    fn choose_bone(
+        &self,
+        ui: &mut Ui,
+        pass: &mut Pass<'_>,
+        mark: &str,
+        value: &str,
+    ) -> Option<String> {
+        let record = pass.editor.document().entity(self.entity);
+        let holder = record.and_then(|record| record.parent.clone());
+        let bones = holder.map(|holder| pass.editor.preview().bone_names(&holder));
+        let bones = bones.unwrap_or_default();
+        if bones.is_empty() {
+            ui.label(note::NO_BONES.get(pass.language));
+        }
+        let mut chosen = None;
+        ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            for bone in bones {
+                let item = Item::choice(&bone, bone == value);
+                if item.show(ui, pass, &format!("{mark}/{bone}")).clicked() {
+                    chosen = Some(bone);
+                }
+            }
+        });
         chosen
     }
 
@@ -1148,20 +1201,23 @@ fn choose_image(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets, mark: &str) -
     chosen
 }
 
-/// The clips of the project. Returns the path that one has in the scene, or none
-/// for those of the model.
+/// The clips of the project, after `own`: what else can be written, and how it is
+/// shown. Returns the path that a file has in the scene.
 fn choose_moves(
     ui: &mut Ui,
     pass: &mut Pass<'_>,
     assets: &Assets,
     mark: &str,
     value: &str,
+    own: Vec<(String, String)>,
 ) -> Option<String> {
     let language = pass.language;
     let mut chosen = None;
-    let own = Item::choice(label::CLIPS_OF_MODEL.get(language), value.is_empty());
-    if own.show(ui, pass, &format!("{mark}/")).clicked() {
-        chosen = Some(String::new());
+    for (text, shown) in own {
+        let item = Item::choice(&shown, text == value);
+        if item.show(ui, pass, &format!("{mark}/{text}")).clicked() {
+            chosen = Some(text);
+        }
     }
     let Some(scene) = pass.editor.document().path().map(std::path::Path::to_owned) else {
         ui.label(note::CLIPS_NEED_FILE.get(language));

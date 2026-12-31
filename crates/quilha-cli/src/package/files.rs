@@ -60,14 +60,14 @@ pub(super) fn files_of(document: &Document, root: &Path) -> Result<BTreeSet<Path
                     files.insert(inside(&other, root)?);
                 }
             }
-            ComponentData::Animation(animation) if !animation.file.is_empty() => {
-                let clips = folder.join(&animation.file);
-                files.insert(inside(&clips, root)?);
-                for other in referenced_files(&clips).map_err(quilha_engine::EngineError::from)? {
-                    files.insert(inside(&other, root)?);
-                }
-            }
             _ => {}
+        }
+        for (_, clips) in data.clip_files() {
+            let clips = folder.join(clips);
+            files.insert(inside(&clips, root)?);
+            for other in referenced_files(&clips).map_err(quilha_engine::EngineError::from)? {
+                files.insert(inside(&other, root)?);
+            }
         }
     }
     Ok(files)

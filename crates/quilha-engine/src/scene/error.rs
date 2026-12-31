@@ -147,6 +147,48 @@ pub enum Problem {
         path: String,
         known: Vec<String>,
     },
+    /// A clip of a `Locomotion` that is a file, but not a path of a scene.
+    #[error(
+        "Locomotion.{field} is {path:?}. Use a .clip file relative to the scene file and written with /, such as \"moves/walk.clip\", or the name of a clip of the model"
+    )]
+    BadMove { field: &'static str, path: String },
+    #[error(
+        "Locomotion.{field} is {clip:?}, which is not a clip of {path:?}.{}",
+        or_moves(clip, known)
+    )]
+    MissingMove {
+        field: &'static str,
+        clip: String,
+        /// Of the model, or of the file.
+        path: String,
+        known: Vec<String>,
+    },
+    #[error(
+        "Locomotion moves the Model of the same entity, and there is none. Add a Model with a skeleton before it"
+    )]
+    LocomotionWithoutModel,
+    #[error(
+        "Locomotion follows a Walker, and there is none here or above. Add a Walker, or put the entity below the one that has it"
+    )]
+    LocomotionWithoutWalker,
+    #[error(
+        "Animation and Locomotion would both move the Model of the entity. Remove one of the two"
+    )]
+    LocomotionWithAnimation,
+    #[error(
+        "Attach holds the entity to a bone of the Model of its parent, and the parent has none. Put it directly below the entity with the Model, or remove Attach"
+    )]
+    AttachWithoutModel,
+    #[error(
+        "Attach.bone is {bone:?}, which the skeleton of {path:?} does not have.{}",
+        or_bones(bone, known)
+    )]
+    MissingBone {
+        bone: String,
+        /// Of the model.
+        path: String,
+        known: Vec<String>,
+    },
     /// A file of the scene is, or may be, outside the folder of its project.
     /// The text names it.
     #[error("{0}")]
@@ -427,6 +469,23 @@ fn or_clips(name: &str, known: &[String]) -> String {
     }
     let known: Vec<&str> = known.iter().map(String::as_str).collect();
     or_list(name, &known, "Use one of its clips")
+}
+
+fn or_moves(name: &str, known: &[String]) -> String {
+    if known.is_empty() {
+        return " The model has no clips: use a .clip file".to_owned();
+    }
+    let known: Vec<&str> = known.iter().map(String::as_str).collect();
+    let name = super::Locomotion::named(name).1;
+    or_list(name, &known, "Use a .clip file or one of its clips")
+}
+
+fn or_bones(name: &str, known: &[String]) -> String {
+    if known.is_empty() {
+        return " It has no skeleton: export the model with it, or remove Attach".to_owned();
+    }
+    let known: Vec<&str> = known.iter().map(String::as_str).collect();
+    or_list(name, &known, "Use one of its bones")
 }
 
 fn or_else(suggestion: &Option<String>, otherwise: &str) -> String {

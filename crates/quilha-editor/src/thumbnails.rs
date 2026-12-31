@@ -403,10 +403,8 @@ fn needs(project: &Project, job: &Job) -> Vec<Need> {
                         models.push(file);
                     }
                 }
-                if let ComponentData::Animation(animation) = data
-                    && !animation.file.is_empty()
-                {
-                    needs.push(folder.join(&animation.file));
+                for (_, file) in data.clip_files() {
+                    needs.push(folder.join(file));
                 }
             }
         }

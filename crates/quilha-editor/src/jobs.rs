@@ -1,9 +1,12 @@
 //! What goes on outside of the interface: the game and the bake.
 
 use std::any::Any;
+use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::process::Command;
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
@@ -13,7 +16,7 @@ use quilha_engine::scene::Document;
 use crate::play::{Playing, cannot_play};
 use crate::state::{Editor, Options, Request};
 use crate::texts::{self, Language, Message, note};
-use crate::update::{Fetched, Installed, Number, Release, Source};
+use crate::update::{Fetched, Installed, Number, Release, Source, without_console};
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 /// Of what a thread does.
@@ -28,6 +31,10 @@ pub struct Jobs {
     wake: Wake,
     /// The program that plays, given another one by tests.
     program: fn() -> io::Result<Command>,
+    /// The one that imports, which is the only one that reads FBX.
+    importer: fn() -> io::Result<Command>,
+    importing: Option<End<()>>,
+    packing: Option<End<()>>,
     baking: Option<End<()>>,
     playing: Option<Playing>,
     source: Source,
@@ -42,6 +49,9 @@ impl Jobs {
         Self {
             wake: Arc::new(wake),
             program: || std::env::current_exe().map(Command::new),
+            importer: quilha,
+            importing: None,
+            packing: None,
             baking: None,
             playing: None,
             source: Source::chosen(),
@@ -58,7 +68,12 @@ impl Jobs {
         Self { program, ..self }
     }
 
-    /// Looks for new versions elsewhere, as if the editor was `installed` so.
+    /// Imports with another program, which has to take the arguments of `quilha`.
+    pub fn with_importer(self, importer: fn() -> io::Result<Command>) -> Self {
+        Self { importer, ..self }
+    }
+
+    /// Looks for new versions and for packs elsewhere, as if the editor was `installed` so.
     pub fn with_updates(self, source: Source, installed: Option<Installed>) -> Self {
         Self {
             source,
@@ -75,7 +90,8 @@ impl Jobs {
     /// Starts what was requested. Returns whether the editor has to close.
     pub fn serve(&mut self, editor: &mut Editor) -> bool {
         let mut close = false;
-        for request in editor.take_requests() {
+        let mut requests = VecDeque::from(editor.take_requests());
+        while let Some(request) = requests.pop_front() {
             match request {
                 Request::Bake(document) => self.bake(document),
                 Request::Play(document) => {
@@ -90,6 +106,26 @@ impl Jobs {
                     }
                 }
                 Request::Close => close = true,
+                Request::Import { file, to } => match (self.importer)() {
+                    Ok(program) => {
+                        self.importing = Some(run(Arc::clone(&self.wake), move || {
+                            import(program, &file, &to)
+                        }));
+                    }
+                    Err(error) => {
+                        editor.import_ended(Err(no_importer(&error)));
+                        // The next one in the line, which no other frame would ask for.
+                        requests.extend(editor.take_requests());
+                        // For what was told to be seen.
+                        (self.wake)();
+                    }
+                },
+                Request::FetchPack { pack, to } => {
+                    let source = self.source.clone();
+                    self.packing = Some(run(Arc::clone(&self.wake), move || {
+                        source.fetch_pack(pack, &to)
+                    }));
+                }
                 Request::LookForUpdate => {
                     let source = self.source.clone();
                     self.looking = Some(run(Arc::clone(&self.wake), move || {
@@ -115,6 +151,14 @@ impl Jobs {
         if let Some(result) = self.baking.as_ref().and_then(|end| end.try_recv().ok()) {
             self.baking = None;
             editor.bake_ended(result);
+        }
+        if let Some(result) = self.importing.as_ref().and_then(|end| end.try_recv().ok()) {
+            self.importing = None;
+            editor.import_ended(result);
+        }
+        if let Some(result) = self.packing.as_ref().and_then(|end| end.try_recv().ok()) {
+            self.packing = None;
+            editor.pack_fetched(result);
         }
         if let Some(result) = self.looking.as_ref().and_then(|end| end.try_recv().ok()) {
             self.looking = None;
@@ -173,6 +217,55 @@ impl Jobs {
                 .map_err(|error| Message::of(|language| texts::bake_failed(language, &error)))
         }));
     }
+}
+
+/// The program `quilha`, which the installers put beside this one.
+fn quilha() -> io::Result<Command> {
+    let name = format!("quilha{}", std::env::consts::EXE_SUFFIX);
+    let program = std::env::current_exe()?.with_file_name(name);
+    if program.is_file() {
+        Ok(Command::new(program))
+    } else {
+        Err(io::ErrorKind::NotFound.into())
+    }
+}
+
+fn no_importer(error: &io::Error) -> Message {
+    tracing::warn!("could not run quilha: {error}");
+    note::NO_IMPORTER.into()
+}
+
+/// Makes the files of a character and its clips in the folder `to`.
+fn import(mut program: Command, file: &Path, to: &Path) -> Result<(), Message> {
+    // In one word each: a name may start with a dash.
+    let mut out = OsString::from("--out=");
+    out.push(to);
+    let mut together = OsString::from("--together=");
+    together.push(file.file_stem().unwrap_or_default());
+    program
+        .arg("import")
+        .args([out, together])
+        .arg("--")
+        .arg(file);
+    program.stdin(Stdio::null());
+    without_console(&mut program);
+    let output = program.output().map_err(|error| no_importer(&error))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&output.stderr);
+    // After what it logs.
+    let error = said
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("error: "));
+    let error = error.unwrap_or(said.trim()).to_owned();
+    if error.contains("already exists") {
+        return Err(note::IMPORT_EXISTS.into());
+    }
+    Err(Message::of(|language| {
+        texts::import_failed(language, &error)
+    }))
 }
 
 /// Runs `work` in a thread. Whatever happens, there is a result, and then `wake`.

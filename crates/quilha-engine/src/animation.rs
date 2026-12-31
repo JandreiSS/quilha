@@ -4,17 +4,21 @@
 //! joints are when it is time to draw.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use bevy_ecs::component::Component;
 use bevy_ecs::entity::Entity;
 use bevy_ecs::query::{With, Without};
 use bevy_ecs::world::World;
-use glam::Mat4;
-use quilha_assets::{Clip, Model, Node, Placement, Skin};
+use glam::{Mat4, Vec3};
+use quilha_assets::{
+    AssetError, Bones, Clip, HumanBone, Model, Node, Placement, Skin, front, load_bones,
+};
 use quilha_render::Pose;
 
-use crate::scene::Animation;
+use crate::locomotion::{Moving, walker_ahead};
+use crate::scene::{Animation, Locomotion};
 
 /// Clips that can be mixed. Only changing clips many times within a fade needs
 /// more, and by then the oldest one hardly shows.
@@ -25,6 +29,8 @@ const MAX_LAYERS: usize = 4;
 pub(crate) struct Rig {
     pub nodes: Vec<Node>,
     pub skins: Vec<Skin>,
+    /// The nodes that are human bones.
+    pub bones: Bones,
     /// By [`Animation::file`]; those of the model itself are under no name.
     clips: HashMap<String, Arc<[Clip]>>,
 }
@@ -35,8 +41,16 @@ impl Rig {
         (!model.skins.is_empty()).then(|| Self {
             nodes: model.nodes.clone(),
             skins: model.skins.clone(),
+            bones: Bones::recognize(&model.nodes),
             clips: HashMap::from([(String::new(), model.clips.clone().into())]),
         })
+    }
+
+    /// With the bones corrected by the map beside the model in `path`, if there is
+    /// one.
+    pub fn mapped(mut self, path: &Path) -> Result<Self, AssetError> {
+        self.bones = load_bones(path, &self.nodes)?;
+        Ok(self)
     }
 
     /// Gives it the clips of a file, which move its own nodes.
@@ -46,6 +60,24 @@ impl Rig {
 
     pub fn has(&self, file: &str) -> bool {
         self.clips.contains_key(file)
+    }
+
+    /// The node of a human bone, or else the first one with this name.
+    pub fn bone(&self, name: &str) -> Option<usize> {
+        let human = HumanBone::from_name(name).and_then(|bone| self.bones.get(bone));
+        human.or_else(|| self.nodes.iter().position(|node| node.name == name))
+    }
+
+    /// What [`Self::bone`] finds, the human ones first.
+    pub fn bone_names(&self) -> Vec<String> {
+        let human = self.bones.iter().map(|(bone, _)| bone.name().to_owned());
+        let mut names: Vec<String> = human.collect();
+        for node in &self.nodes {
+            if !node.name.is_empty() && !names.contains(&node.name) {
+                names.push(node.name.clone());
+            }
+        }
+        names
     }
 
     /// The clip that [`Animation::file`] and [`Animation::clip`] name.
@@ -195,10 +227,23 @@ pub(crate) struct Poser {
 
 impl Poser {
     /// Places the nodes as `entity` has them, `alpha` of the way from the step
-    /// before the last one (0) to the last one (1). Without an [`Animation`] they
-    /// are at rest.
-    pub fn pose(&mut self, rig: &Rig, world: &World, entity: Entity, alpha: f32) {
+    /// before the last one (0) to the last one (1). Without an [`Animation`] or a
+    /// [`Locomotion`] they are at rest. `matrix` is from the entity to the world.
+    pub fn pose(&mut self, rig: &Rig, world: &World, entity: Entity, matrix: Mat4, alpha: f32) {
         rest(&mut self.nodes, rig);
+        if let Some(locomotion) = world.get::<Locomotion>(entity) {
+            let moving = world.get::<Moving>(entity);
+            let gone = self.go(rig, locomotion, moving, alpha);
+            let facing = moving.and_then(|moving| moving.facing(alpha));
+            let facing = facing.or_else(|| walker_ahead(world, entity));
+            let turn = facing.map_or(Mat4::IDENTITY, |facing| turned(rig, matrix, facing));
+            self.connect(rig);
+            let base = turn * Mat4::from_translation(-gone);
+            for world in &mut self.worlds {
+                *world = base * *world;
+            }
+            return;
+        }
         if let Some(animation) = world.get::<Animation>(entity) {
             if let Some(playing) = world.get::<Playing>(entity) {
                 self.mix(rig, playing, alpha);
@@ -208,6 +253,60 @@ impl Poser {
             }
         }
         self.connect(rig);
+    }
+
+    /// Places the nodes as a [`Locomotion`] has them, and returns how far the
+    /// clips take the body from its place.
+    fn go(
+        &mut self,
+        rig: &Rig,
+        locomotion: &Locomotion,
+        moving: Option<&Moving>,
+        alpha: f32,
+    ) -> Vec3 {
+        let Some(moving) = moving else {
+            // No step was taken yet.
+            let (file, clip) = Locomotion::named(&locomotion.idle);
+            let idle = rig.clip(file, clip).filter(|_| !locomotion.idle.is_empty());
+            if let Some(idle) = idle {
+                idle.apply(&mut self.nodes, 0.0);
+            }
+            return Vec3::ZERO;
+        };
+        // What has no clip is at rest.
+        let shown: f32 = moving.shown(alpha).map(|shown| shown.weight).sum();
+        let (mut total, mut gone) = ((1.0 - shown).max(0.0), Vec3::ZERO);
+        for shown in moving.shown(alpha) {
+            let Some(clip) = rig.clip(shown.file, shown.clip) else {
+                continue;
+            };
+            rest(&mut self.layer, rig);
+            clip.apply(&mut self.layer, shown.time);
+            total += shown.weight;
+            // One over the other, each ends up with its part of the whole.
+            let part = shown.weight / total;
+            gone = gone.lerp(shown.gone, part);
+            self.blend(part);
+        }
+        gone
+    }
+
+    /// Takes the nodes `weight` of the way to the layer.
+    fn blend(&mut self, weight: f32) {
+        if weight >= 1.0 {
+            std::mem::swap(&mut self.nodes, &mut self.layer);
+            return;
+        }
+        for (below, above) in self.nodes.iter_mut().zip(&self.layer) {
+            below.translation = below.translation.lerp(above.translation, weight);
+            below.rotation = below.rotation.slerp(above.rotation, weight);
+            below.scale = below.scale.lerp(above.scale, weight);
+        }
+    }
+
+    /// From a node to the model, in the pose last worked out.
+    pub fn node(&self, node: usize) -> Mat4 {
+        self.worlds[node]
     }
 
     fn mix(&mut self, rig: &Rig, playing: &Playing, alpha: f32) {
@@ -227,15 +326,7 @@ impl Poser {
                 };
                 clip.apply(&mut self.layer, time as f32);
             }
-            if index == 0 || weight >= 1.0 {
-                std::mem::swap(&mut self.nodes, &mut self.layer);
-                continue;
-            }
-            for (below, above) in self.nodes.iter_mut().zip(&self.layer) {
-                below.translation = below.translation.lerp(above.translation, weight);
-                below.rotation = below.rotation.slerp(above.rotation, weight);
-                below.scale = below.scale.lerp(above.scale, weight);
-            }
+            self.blend(if index == 0 { 1.0 } else { weight });
         }
     }
 
@@ -261,6 +352,19 @@ impl Poser {
     }
 }
 
+/// Turns a model, whose entity is placed by `matrix`, to face `facing`, which is
+/// horizontal and of the world.
+fn turned(rig: &Rig, matrix: Mat4, facing: Vec3) -> Mat4 {
+    // As glTF says that a model looks.
+    let front = front(&rig.nodes, &rig.bones).unwrap_or(Vec3::Z);
+    let local = matrix.inverse().transform_vector3(facing).with_y(0.0);
+    let Some(local) = local.try_normalize() else {
+        return Mat4::IDENTITY;
+    };
+    let sin = front.z * local.x - front.x * local.z;
+    Mat4::from_rotation_y(sin.atan2(front.dot(local)))
+}
+
 fn rest(nodes: &mut Vec<Placement>, rig: &Rig) {
     nodes.clear();
     nodes.extend(rig.nodes.iter().map(|node| node.rest));
@@ -283,7 +387,7 @@ pub fn rest_poses(model: &Model) -> Vec<Pose> {
 pub(crate) mod tests {
     use std::path::PathBuf;
 
-    use glam::{Quat, Vec3};
+    use glam::Quat;
     use quilha_assets::{Channel, Values};
     use quilha_core::FIXED_DT;
     use quilha_render::{Gpu, OffscreenTarget, RenderError, Renderer, RgbaImage, Scene, View};
@@ -506,6 +610,7 @@ pub(crate) mod tests {
                 joints: vec![1],
                 inverse_binds: vec![Mat4::from_translation(Vec3::Z)],
             }],
+            bones: Bones::default(),
             clips: HashMap::from([
                 (
                     String::new(),
@@ -537,7 +642,7 @@ pub(crate) mod tests {
     /// Where the second node is, along X.
     fn x(world: &World, entity: Entity, alpha: f32) -> f32 {
         let (mut poser, rig) = (Poser::default(), rig());
-        poser.pose(&rig, world, entity, alpha);
+        poser.pose(&rig, world, entity, Mat4::IDENTITY, alpha);
         poser.joints(&rig.skins[0])[0].w_axis.x
     }
 
@@ -552,7 +657,7 @@ pub(crate) mod tests {
         let entity = world.spawn(playing("still")).id();
         let (mut poser, rig) = (Poser::default(), rig());
         let mut place = |world: &World| {
-            poser.pose(&rig, world, entity, 1.0);
+            poser.pose(&rig, world, entity, Mat4::IDENTITY, 1.0);
             poser.joints(&rig.skins[0])[0].w_axis.truncate()
         };
         // The clip replaces the place at rest of the second node only.

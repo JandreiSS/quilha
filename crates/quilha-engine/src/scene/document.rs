@@ -352,15 +352,13 @@ impl Document {
         }
         let components = self.entities.iter().flat_map(|entity| &entity.components);
         let clips: BTreeSet<&str> = components
-            .filter_map(|data| match data {
-                ComponentData::Animation(animation) => Some(animation.file.as_str()),
-                _ => None,
-            })
-            .filter(|file| !file.is_empty() && !folder.join(file).is_file())
+            .flat_map(|data| data.clip_files())
+            .map(|(_, file)| file)
+            .filter(|file| !folder.join(file).is_file())
             .collect();
         for file in clips {
             tracing::warn!(
-                "no animation at {}. Animation.file is relative to the scene file",
+                "no animation at {}. The path is relative to the scene file",
                 folder.join(file).display()
             );
         }

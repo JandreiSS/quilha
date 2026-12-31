@@ -181,6 +181,14 @@ pub fn field_of(problem: &Problem) -> Option<(ComponentKind, Option<&'static str
         Problem::BadDirection => (Kind::Sun, Some("direction")),
         Problem::BadModelPath { .. } => (Kind::Model, Some("path")),
         Problem::BadClipPath { .. } | Problem::BadClips(_) => (Kind::Animation, Some("file")),
+        Problem::BadMove { field, .. } | Problem::MissingMove { field, .. } => {
+            (Kind::Locomotion, Some(*field))
+        }
+        Problem::LocomotionWithoutModel
+        | Problem::LocomotionWithoutWalker
+        | Problem::LocomotionWithAnimation => (Kind::Locomotion, None),
+        Problem::AttachWithoutModel => (Kind::Attach, None),
+        Problem::MissingBone { .. } => (Kind::Attach, Some("bone")),
         Problem::SpotAngles { .. } => (Kind::SpotLight, Some("inner_angle")),
         Problem::MissingClip { .. } => (Kind::Animation, Some("clip")),
         Problem::MeshColliderWithoutModel | Problem::MovingMeshCollider { .. } => {
@@ -440,6 +448,87 @@ pub fn problem(language: Language, problem: &Problem) -> String {
             "não foi possível usar a animação. Corrija o arquivo ou escolha outro. Detalhe: \
              {detail}",
         ),
+        Problem::BadMove { field, path } => {
+            let place = at(ComponentKind::Locomotion, field);
+            say!(
+                language,
+                "{place} is {path:?}. Use a .clip file, from the folder of the scene and written \
+                 with /, such as \"moves/walk.clip\", or the name of a clip of the model",
+                "{place} é {path:?}. Use um arquivo .clip, a partir da pasta da cena e escrito com \
+                 /, como \"moves/walk.clip\", ou o nome de um clipe do modelo",
+            )
+        }
+        Problem::MissingMove {
+            field,
+            clip,
+            path,
+            known,
+        } => {
+            let place = at(ComponentKind::Locomotion, field);
+            let fix = if known.is_empty() {
+                say!(
+                    language,
+                    "There are none there: choose a .clip file",
+                    "Não há nenhum lá: escolha um arquivo .clip"
+                )
+            } else {
+                let known = known.join(", ");
+                say!(
+                    language,
+                    "Use one of these: {known}",
+                    "Use um destes: {known}"
+                )
+            };
+            say!(
+                language,
+                "{place} is {clip:?}, a clip that {path:?} does not have. {fix}",
+                "{place} é {clip:?}, um clipe que não existe em {path:?}. {fix}",
+            )
+        }
+        Problem::LocomotionWithoutModel => fixed(text(
+            "the Movement clips move the Model of the same entity, and there is none. Add a Model \
+             with a skeleton first",
+            "o Movimento anima o Modelo da mesma entidade, e não há um. Acrescente antes um Modelo \
+             com esqueleto",
+        )),
+        Problem::LocomotionWithoutWalker => fixed(text(
+            "the Movement clips follow a Character, and there is none here or above. Add a \
+             Character, or put the entity below the one that has it",
+            "o Movimento acompanha um Personagem, e não há um aqui nem acima. Acrescente um \
+             Personagem, ou ponha a entidade abaixo da que o tem",
+        )),
+        Problem::LocomotionWithAnimation => fixed(text(
+            "the Animation and the Movement clips would both move the Model of the entity. Remove \
+             one of the two",
+            "a Animação e o Movimento moveriam o mesmo Modelo. Remova um dos dois",
+        )),
+        Problem::AttachWithoutModel => fixed(text(
+            "it is held by a bone of the Model of its parent, which has none. Put it directly below \
+             the entity with the Model, or remove Held by a bone",
+            "ela se prende a um osso do Modelo do pai, que não tem um. Ponha-a logo abaixo da \
+             entidade com o Modelo, ou remova Preso a um osso",
+        )),
+        Problem::MissingBone { bone, path, known } => {
+            let fix = if known.is_empty() {
+                say!(
+                    language,
+                    "It has no skeleton: use a model that has one",
+                    "Ele não tem esqueleto: use um modelo que tenha"
+                )
+            } else {
+                let known = known.join(", ");
+                say!(
+                    language,
+                    "Use one of these: {known}",
+                    "Use um destes: {known}"
+                )
+            };
+            say!(
+                language,
+                "the Bone is {bone:?}, which the skeleton of {path:?} does not have. {fix}",
+                "o Osso é {bone:?}, que não existe no esqueleto de {path:?}. {fix}",
+            )
+        }
         Problem::SpotAngles { inner, outer } => say!(
             language,
             "the Inner angle of the Spot light is {inner} degrees, wider than the Outer angle \
@@ -1123,6 +1212,36 @@ mod tests {
             Problem::BadModelPath { path: text() },
             Problem::BadClipPath { path: text() },
             Problem::BadClips("walk.clip: something".to_owned()),
+            Problem::BadMove {
+                field: "walk",
+                path: text(),
+            },
+            Problem::MissingMove {
+                field: "walk",
+                clip: text(),
+                path: text(),
+                known: vec![text()],
+            },
+            Problem::MissingMove {
+                field: "run",
+                clip: text(),
+                path: text(),
+                known: Vec::new(),
+            },
+            Problem::LocomotionWithoutModel,
+            Problem::LocomotionWithoutWalker,
+            Problem::LocomotionWithAnimation,
+            Problem::AttachWithoutModel,
+            Problem::MissingBone {
+                bone: text(),
+                path: text(),
+                known: vec![text()],
+            },
+            Problem::MissingBone {
+                bone: text(),
+                path: text(),
+                known: Vec::new(),
+            },
             Problem::SpotAngles {
                 inner: 30.0,
                 outer: 20.0,

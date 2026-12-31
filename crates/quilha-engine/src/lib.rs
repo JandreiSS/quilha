@@ -13,6 +13,7 @@ mod character2d;
 mod error;
 mod game;
 mod input;
+mod locomotion;
 mod model;
 mod physics;
 mod physics2d;

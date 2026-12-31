@@ -771,6 +771,35 @@ mod tests {
         }
     }
 
+    /// As the editor calls it, with names that start with a dash.
+    #[test]
+    fn import_takes_any_name() {
+        let args = [
+            "quilha",
+            "import",
+            "--out=-a",
+            "--together=-b",
+            "--",
+            "-b.fbx",
+        ];
+        let Ok(cli) = Cli::try_parse_from(args) else {
+            panic!("the editor could not import");
+        };
+        let Some(Command::Import {
+            file,
+            out,
+            together,
+            overwrite,
+            ..
+        }) = cli.command
+        else {
+            panic!("another command");
+        };
+        assert_eq!(file, Path::new("-b.fbx"));
+        assert_eq!(out.as_deref(), Some(Path::new("-a")));
+        assert_eq!((together.as_deref(), overwrite), (Some("-b"), false));
+    }
+
     #[test]
     fn profile_has_its_own_default_size_and_needs_frames() {
         let parse = |args: &[&str]| Cli::try_parse_from(args).map(|cli| cli.command);

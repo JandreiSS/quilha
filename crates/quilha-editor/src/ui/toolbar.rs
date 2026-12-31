@@ -425,6 +425,7 @@ fn view(ui: &mut Ui, pass: &mut Pass<'_>) {
         ("hierarchy", label::HIERARCHY, None),
         ("inspector", label::INSPECTOR, None),
         ("files", label::ASSETS, Some(Tab::Files)),
+        ("library", label::LIBRARY, Some(Tab::Library)),
         ("notices", label::NOTICES, Some(Tab::Notices)),
     ] {
         let shown = &pass.shown;

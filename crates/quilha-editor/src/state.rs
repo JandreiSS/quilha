@@ -1,6 +1,6 @@
 //! What is being edited, and everything that can be done to it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::mem;
@@ -13,13 +13,15 @@ use quilha_engine::render::{
     self, Camera, Gpu, Lighting, OffscreenTarget, RenderError, Renderer, Resolution, Upscaler,
 };
 use quilha_engine::scene::{
-    Command, ComponentData, ComponentKind, DiskState, Document, EntityRecord, FieldValue,
-    LightStatus, Model, Preview, Problem, SceneErrors, Shape, Sprite, Transform, light_path,
+    Animation, Command, ComponentData, ComponentKind, DiskState, Document, EntityRecord,
+    FieldValue, LightStatus, Model, Preview, Problem, SceneErrors, Shape, Sprite, Transform,
+    light_path,
 };
-use quilha_engine::{EngineError, Input, Project};
+use quilha_engine::{EngineError, Input, Project, ProjectError};
 
 use crate::flat;
 use crate::gizmo::{Axes, Frame, Gizmo, Snap, Subject, Turns};
+use crate::packs::{self, Pack};
 use crate::texts::{self, Language, Message, Text, note};
 use crate::update::{Number, Release};
 use crate::view::View;
@@ -88,6 +90,22 @@ pub enum Edit {
         /// From the folder of the project.
         image: String,
         at: Vec3,
+    },
+    /// Makes a character and its clips, in the project, from an FBX or a glTF of
+    /// anywhere. One after the other, if there are many.
+    Import {
+        file: PathBuf,
+    },
+    /// Downloads a pack of animations to the project, by its [`Pack::id`].
+    FetchPack(&'static str),
+    /// Gives a clip to a character: to its `Locomotion`, in the field that the name
+    /// of the clip tells, or else to its `Animation`.
+    PlayClip {
+        /// The one with the model, or one above or below it.
+        entity: String,
+        /// From the folder of the project.
+        file: String,
+        clip: String,
     },
     /// Adds components to an entity, as one step to undo.
     Add {
@@ -183,6 +201,16 @@ pub enum Request {
     Play(Document),
     StopPlay,
     Close,
+    /// To files in the folder `to`. It ends with [`Editor::import_ended`].
+    Import {
+        file: PathBuf,
+        to: PathBuf,
+    },
+    /// To the file `to`. It ends with [`Editor::pack_fetched`].
+    FetchPack {
+        pack: &'static Pack,
+        to: PathBuf,
+    },
     /// It ends with [`Editor::looked_for_update`].
     LookForUpdate,
     /// It ends with [`Editor::update_fetched`].
@@ -392,6 +420,11 @@ pub struct Editor {
     baking: bool,
     playing: bool,
     updating: Option<Updating>,
+    /// The first one is being imported.
+    imports: VecDeque<PathBuf>,
+    fetching: Option<&'static Pack>,
+    /// Grows when there may be other files of animations.
+    library: u64,
 
     /// What someone else wrote over our changes, not settled yet.
     conflict: Option<Version>,
@@ -450,6 +483,9 @@ impl Editor {
             baking: false,
             playing: false,
             updating: None,
+            imports: VecDeque::new(),
+            fetching: None,
+            library: 0,
             conflict: None,
             kept: None,
             rejected: None,
@@ -603,6 +639,158 @@ impl Editor {
         }
     }
 
+    /// The file that is being imported.
+    pub fn importing(&self) -> Option<&Path> {
+        self.imports.front().map(PathBuf::as_path)
+    }
+
+    /// The pack that is being downloaded, by its [`Pack::id`].
+    pub fn fetching_pack(&self) -> Option<&'static str> {
+        self.fetching.map(|pack| pack.id)
+    }
+
+    /// Another number each time that something was imported or downloaded.
+    pub fn library_changes(&self) -> u64 {
+        self.library
+    }
+
+    fn import(&mut self, file: PathBuf) {
+        let end = file.extension().unwrap_or_default().to_ascii_lowercase();
+        if !["fbx", "glb", "gltf"].iter().any(|known| end == *known) {
+            return self.tell(Level::Error, note::NOT_IMPORTED);
+        }
+        if self.imports.contains(&file) {
+            return;
+        }
+        self.imports.push_back(file);
+        if self.imports.len() == 1 {
+            self.next_import();
+        }
+    }
+
+    fn next_import(&mut self) {
+        let Some(file) = self.imports.front().cloned() else {
+            return;
+        };
+        // Only the folder matters, and only a file can be asked for.
+        let inside = format!("{}/x.clip", packs::FOLDER);
+        match self.project.writable(&inside, "clip") {
+            Ok(path) => {
+                let to = path.parent().unwrap_or(Path::new("")).to_owned();
+                self.requests.push(Request::Import { file, to });
+            }
+            Err(error) => {
+                self.imports.clear();
+                self.tell_project(&error);
+            }
+        }
+    }
+
+    /// The end of a [`Request::Import`].
+    pub fn import_ended(&mut self, result: Result<(), Message>) {
+        let Some(file) = self.imports.pop_front() else {
+            return;
+        };
+        self.library += 1;
+        match result {
+            Ok(()) => {
+                let name = file.file_name().unwrap_or_default().to_string_lossy();
+                let told = Message::of(|language| texts::imported(language, &name));
+                self.tell(Level::Info, told);
+            }
+            Err(error) => self.tell(Level::Error, error),
+        }
+        self.next_import();
+    }
+
+    fn fetch_pack(&mut self, id: &str) {
+        let Some(pack) = Pack::by_id(id).filter(|_| self.fetching.is_none()) else {
+            return;
+        };
+        match self.project.writable(&pack.place(), "clip") {
+            // There already, whatever a list that is late may tell.
+            Ok(to) if to.exists() => self.library += 1,
+            Ok(to) => {
+                self.fetching = Some(pack);
+                self.requests.push(Request::FetchPack { pack, to });
+            }
+            Err(error) => self.tell_project(&error),
+        }
+    }
+
+    /// The end of a [`Request::FetchPack`].
+    pub fn pack_fetched(&mut self, result: Result<(), Message>) {
+        self.fetching = None;
+        self.library += 1;
+        match result {
+            Ok(()) => self.tell(Level::Info, note::PACK_FETCHED),
+            Err(error) => self.tell(Level::Error, error),
+        }
+    }
+
+    fn tell_project(&mut self, error: &ProjectError) {
+        let told = Message::of(|language| texts::project_error(language, error));
+        self.tell(Level::Error, told);
+    }
+
+    /// The entity with the model that `entity` is a part of: itself, the closest
+    /// one above it or the first one below it.
+    fn dressed(&self, entity: &str) -> Option<String> {
+        let mut above = self.document.entity(entity);
+        while let Some(record) = above {
+            if record.component(ComponentKind::Model).is_some() {
+                return Some(record.id.clone());
+            }
+            let parent = record.parent.as_deref();
+            above = parent.and_then(|parent| self.document.entity(parent));
+        }
+        let has = |id: &String| {
+            let record = self.document.entity(id);
+            record.is_some_and(|it| it.component(ComponentKind::Model).is_some())
+        };
+        self.below(entity).into_iter().find(has)
+    }
+
+    fn play_clip(&mut self, entity: &str, file: &str, clip: &str) {
+        let Some(target) = self.dressed(entity) else {
+            return self.tell(Level::Error, note::CLIP_NEEDS_MODEL);
+        };
+        let Some(scene) = self.document.path() else {
+            return self.tell(Level::Error, note::CLIPS_NEED_FILE);
+        };
+        let path = match self.project.clips_path(scene, file) {
+            Ok(path) => path,
+            Err(error) => return self.tell_project(&error),
+        };
+        let now = |kind| self.document.entity(&target)?.component(kind).cloned();
+        let component = if let Some(mut moves) = now(ComponentKind::Locomotion) {
+            let Some(field) = packs::move_of(clip) else {
+                return self.tell(Level::Error, note::CLIP_OF_NO_MOVE);
+            };
+            let text = FieldValue::Text(format!("{path}#{clip}"));
+            // It has all of the fields that `move_of` tells.
+            if moves.set_field(field, text).is_err() {
+                return;
+            }
+            moves
+        } else {
+            let animation = match now(ComponentKind::Animation) {
+                Some(ComponentData::Animation(animation)) => animation,
+                _ => Animation::default(),
+            };
+            ComponentData::Animation(Animation {
+                file: path,
+                clip: clip.to_owned(),
+                ..animation
+            })
+        };
+        self.command(Command::SetComponent {
+            entity: target.clone(),
+            component,
+        });
+        self.selection = Some(target);
+    }
+
     pub fn updating(&self) -> Option<&Updating> {
         self.updating.as_ref()
     }
@@ -748,6 +936,9 @@ impl Editor {
             }
             Edit::PlaceModel { model, at } => self.place_model(&model, at),
             Edit::PlaceImage { image, at } => self.place_image(&image, at),
+            Edit::Import { file } => self.import(file),
+            Edit::FetchPack(id) => self.fetch_pack(id),
+            Edit::PlayClip { entity, file, clip } => self.play_clip(&entity, &file, &clip),
             Edit::Add { entity, components } => self.add(entity, components),
             Edit::RetryModels => {
                 self.preview.retry_models();
@@ -1765,10 +1956,7 @@ impl Editor {
 
     /// From the parent of an entity to the world, as shown.
     pub(crate) fn above(&self, entity: &str) -> Mat4 {
-        let record = self.document.entity(entity);
-        let parent = record.and_then(|record| record.parent.as_deref());
-        let parent = parent.and_then(|parent| self.preview.matrix(parent));
-        parent.unwrap_or(Mat4::IDENTITY)
+        self.preview.above(entity).unwrap_or(Mat4::IDENTITY)
     }
 
     /// The corners that `scale` moves, before the `Transform` of the entity: of

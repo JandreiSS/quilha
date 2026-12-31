@@ -14,7 +14,9 @@ use quilha_editor::{Axes, Edit, EditorError, Harness, Language, Request};
 use quilha_engine::render::{
     Gpu, Lighting, OffscreenTarget, RenderError, Renderer, Upscaler, View,
 };
-use quilha_engine::scene::{ComponentKind, DiskState, Document, FieldValue, schemas};
+use quilha_engine::scene::{
+    Command, ComponentData, ComponentKind, DiskState, Document, FieldValue, Model, schemas,
+};
 
 const SIZE: (u32, u32) = (1600, 900);
 const NONE: Modifiers = Modifiers::NONE;
@@ -214,6 +216,9 @@ fn each_field_of_each_component_has_a_control() {
         }
         editor.click("hierarchy/create").unwrap();
         editor.type_into("create/name", "Thing").unwrap();
+        if kind == ComponentKind::Attach {
+            hold(&mut editor);
+        }
         for needed in needs(kind) {
             add(&mut editor, *needed);
         }
@@ -280,6 +285,8 @@ fn each_field_of_each_component_has_a_control() {
                     let text = match kind {
                         ComponentKind::Sprite => "images/other.png",
                         ComponentKind::Animation if part.name == "file" => "moves/other.clip",
+                        ComponentKind::Locomotion => "moves/other.clip",
+                        ComponentKind::Attach => "Head",
                         _ => "models/other.glb",
                     };
                     editor.type_into(&mark, text).unwrap();
@@ -296,10 +303,34 @@ fn each_field_of_each_component_has_a_control() {
     }
 }
 
+/// Puts the thing below another, which has the model it is held to.
+fn hold(editor: &mut Harness) {
+    let model = Model {
+        path: "models/boat.glb".to_owned(),
+    };
+    let editor = editor.editor_mut();
+    editor.perform(Edit::Command(Command::Create {
+        id: Some("holder".to_owned()),
+        name: "Holder".to_owned(),
+        parent: None,
+        components: vec![
+            ComponentKind::Transform.default_data(),
+            ComponentData::Model(model),
+        ],
+    }));
+    editor.perform(Edit::Command(Command::Reparent {
+        entity: "thing".to_owned(),
+        parent: Some("holder".to_owned()),
+        keep_place: false,
+    }));
+    editor.perform(Edit::Select(Some("thing".to_owned())));
+}
+
 /// What has to be there before a component can be added.
 fn needs(kind: ComponentKind) -> &'static [ComponentKind] {
     match kind {
-        ComponentKind::Animation => &[ComponentKind::Model],
+        // A character comes along with the clips of its movement.
+        ComponentKind::Animation | ComponentKind::Locomotion => &[ComponentKind::Model],
         ComponentKind::Body => &[ComponentKind::BoxCollider],
         // Only one that moves needs it, as the variants make it.
         ComponentKind::Body2d => &[ComponentKind::BoxCollider2d],
