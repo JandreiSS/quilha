@@ -6,12 +6,14 @@ use egui::{
 };
 use quilha_engine::AssetKind;
 use quilha_engine::glam::Vec3;
-use quilha_engine::scene::{Command, ComponentData};
+use quilha_engine::scene::{Command, ComponentData, MaterialFile, Recipe, RecipeKind, Texture};
 
 use super::assets::Assets;
 use super::icons::{self, Icon};
-use super::{Act, Pass, SHORTCUTS, hierarchy, inspector, salted, theme, widgets};
-use crate::state::{Answer, Edit, Editor, Question, Template, Updating, with_extension};
+use super::{Act, Pass, SHORTCUTS, hierarchy, inspector, material, salted, theme, widgets};
+use crate::state::{
+    Answer, Edit, Editor, Question, Template, Updating, with_extension, with_material_extension,
+};
 use crate::texts::{self, Language, Text, fold, label, note};
 
 pub enum Dialog {
@@ -19,6 +21,7 @@ pub enum Dialog {
     NewFlat(PathField),
     Open(PathField),
     SaveAs(PathField),
+    NewMaterial(NewMaterial),
     Create(Create),
     Shortcuts,
 }
@@ -38,7 +41,24 @@ pub struct Create {
     started: bool,
 }
 
+pub struct NewMaterial {
+    texture: Texture,
+    path: String,
+    /// The path is not the one of the kind of texture anymore.
+    named: bool,
+    started: bool,
+}
+
 impl Dialog {
+    pub fn new_material() -> Self {
+        Self::NewMaterial(NewMaterial {
+            texture: Texture::Recipe(Recipe::new(RecipeKind::ALL[0])),
+            path: String::new(),
+            named: false,
+            started: false,
+        })
+    }
+
     /// Suggests the folder of the scene that is open.
     pub fn new_scene(editor: &Editor) -> Self {
         Self::New(beside(editor))
@@ -148,6 +168,7 @@ pub fn show(
             }
             Dialog::Open(field) => open_dialog(ui, pass, field, assets, list),
             Dialog::Create(create) => create.show(ui, pass),
+            Dialog::NewMaterial(new) => new.show(ui, pass),
             Dialog::Shortcuts => shortcuts(ui, pass),
         }
     });
@@ -407,6 +428,71 @@ fn template_tile(ui: &mut Ui, template: Template, label: &str, width: f32, on: b
     let font = theme::font(theme::BODY);
     painter.text(at, egui::Align2::CENTER_CENTER, label, font, color);
     response
+}
+
+impl NewMaterial {
+    fn show(&mut self, ui: &mut Ui, pass: &mut Pass<'_>) -> Closing {
+        let language = pass.language;
+        ui.label(theme::heading(label::NEW_MATERIAL.get(language)));
+        ui.label(theme::small(note::NEW_MATERIAL_HELP.get(language)));
+        ui.add_space(4.0);
+        ui.label(theme::small(label::START_FROM.get(language)));
+        let all = material::textures();
+        let options: Vec<(String, &str, usize)> = all
+            .iter()
+            .enumerate()
+            .map(|(at, (name, texture))| {
+                let label = texts::texture(texture).get(language);
+                (format!("new-material/{name}"), label, at)
+            })
+            .collect();
+        let mut now = all.iter().position(|(_, texture)| *texture == self.texture);
+        for line in options.chunks(4) {
+            let line: Vec<_> = line
+                .iter()
+                .map(|(mark, label, at)| (mark.as_str(), *label, Some(*at)))
+                .collect();
+            if let Some(at) = widgets::choices(ui, pass, &line, now) {
+                now = at;
+                // Back to the path, to go on typing.
+                self.started = false;
+            }
+        }
+        if let Some((_, texture)) = now.and_then(|at| all.into_iter().nth(at)) {
+            self.texture = texture;
+        }
+        ui.add_space(4.0);
+        if !self.named {
+            // It follows the kind and the language.
+            let folder = label::MATERIALS.get(language).to_lowercase();
+            let name = texts::texture(&self.texture).get(language).to_lowercase();
+            self.path = pass.editor.free_material(&format!("{folder}/{name}"));
+        }
+        let Self { path, started, .. } = self;
+        let caption = label::PATH.get(language);
+        if caption_field(ui, pass, "dialog/path", caption, path, started, false) {
+            self.named = true;
+        }
+        ui.label(theme::small(note::MATERIAL_PATH_HELP.get(language)));
+        let name = self.path.trim();
+        let whole = !name.is_empty() && !name.ends_with('/');
+        let path = with_material_extension(name);
+        let refused = match pass.editor.project().writable_material(&path) {
+            _ if !whole => None,
+            Err(error) => Some(texts::project_error(language, &error)),
+            Ok(file) => file
+                .exists()
+                .then(|| texts::material_already_there(language, &path)),
+        };
+        if let Some(text) = &refused {
+            let label = ui.label(RichText::new(text).size(theme::SMALL).color(theme::ERROR));
+            pass.mark(ui, "dialog/error", &label);
+        }
+        let ready = whole && refused.is_none();
+        let answer = buttons(ui, pass, label::CREATE.get(language), ready)?;
+        let material = material::with_texture(&MaterialFile::default(), self.texture.clone());
+        Some(answer.then_some(Edit::NewMaterial { path, material }))
+    }
 }
 
 impl Create {

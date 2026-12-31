@@ -16,6 +16,9 @@ pub struct MaterialData {
     pub roughness: f32,
     /// Roughness in green, metallic in blue.
     pub metallic_roughness_texture: Option<TextureHandle>,
+    /// How much the red of `metallic_roughness_texture` holds back the light from
+    /// around, from 0 to 1. In glTF that channel may have anything.
+    pub occlusion: f32,
     /// Tangent space, with green pointing up in the image, as in glTF.
     pub normal_texture: Option<TextureHandle>,
     pub normal_scale: f32,
@@ -39,6 +42,7 @@ impl Default for MaterialData {
             metallic: 0.0,
             roughness: 1.0,
             metallic_roughness_texture: None,
+            occlusion: 0.0,
             normal_texture: None,
             normal_scale: 1.0,
             emissive: Vec3::ZERO,
@@ -56,6 +60,7 @@ impl MaterialData {
             ("base_color", self.base_color.is_finite()),
             ("metallic", self.metallic.is_finite()),
             ("roughness", self.roughness.is_finite()),
+            ("occlusion", self.occlusion.is_finite()),
             ("normal_scale", self.normal_scale.is_finite()),
             ("emissive", self.emissive.is_finite()),
             ("alpha_cutoff", self.alpha_cutoff.is_none_or(f32::is_finite)),
@@ -98,7 +103,7 @@ pub(crate) struct MaterialUniform {
     roughness: f32,
     normal_scale: f32,
     alpha_cutoff: f32,
-    padding: f32,
+    occlusion: f32,
 }
 
 #[derive(Clone)]
@@ -133,7 +138,7 @@ impl Material {
             normal_scale: data.normal_scale,
             // Nothing is below the lowest number, so nothing is cut.
             alpha_cutoff: data.alpha_cutoff.unwrap_or(f32::MIN),
-            padding: 0.0,
+            occlusion: data.occlusion.clamp(0.0, 1.0),
         };
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("material"),

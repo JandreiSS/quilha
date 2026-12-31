@@ -12,7 +12,7 @@ use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2, vec2};
 use quilha_editor::{Edit, Harness, Language, Message, Number, Release, SMALLEST};
 use quilha_engine::glam::Vec3;
 use quilha_engine::render::RgbaImage;
-use quilha_engine::scene::{Command, ComponentKind};
+use quilha_engine::scene::{Command, ComponentKind, MaterialFile, RecipeKind};
 
 const WORKSHOP: &str = "demos/workshop/scenes/workshop.ron";
 const ROOM: &str = "demos/model/scenes/proof-room.ron";
@@ -35,6 +35,80 @@ fn save(editor: &mut Harness, name: &str) {
     let language = editor.editor().language.code();
     let name = format!("editor-{language}-{name}.png");
     image.save(out.join(name)).unwrap();
+}
+
+#[test]
+#[ignore = "only a person can judge the pictures"]
+fn the_materials() {
+    for language in Language::ALL {
+        materials(language);
+    }
+}
+
+/// The boat and a ball, with a file of each recipe.
+fn materials(language: Language) {
+    let folder = common::Folder::new("pictures-materials", "models");
+    fs::create_dir_all(folder.0.join("materials")).unwrap();
+    for kind in RecipeKind::ALL {
+        let name = format!("materials/{}.material.ron", kind.name().to_lowercase());
+        let material = MaterialFile::from_recipe(kind);
+        material.save(&folder.0.join(name), None).unwrap();
+    }
+    let scene = r#"(version: 1, entities: [
+        (id: "camera", name: "Camera", components: [
+            Transform(position: (3, 2.2, 5), rotation: (-12, 28, 0)), Camera()]),
+        (id: "sun", name: "Sun", components: [Transform(rotation: (-40, 30, 0)), Sun()]),
+        (id: "floor", name: "Floor", components: [
+            Transform(scale: (12, 1, 12)), Shape(Plane),
+            Surface(path: "materials/soil.material.ron")]),
+        (id: "ball", name: "Ball", components: [
+            Transform(position: (2.2, 0.5, 1)), Shape(Sphere),
+            Surface(path: "materials/bark.material.ron")]),
+        (id: "boat", name: "Boat", components: [
+            Transform(position: (-0.5, 0, 0)), Model(path: "models/boat.glb"),
+            Surface(parts: {"hull": "materials/wood.material.ron"})]),
+    ])"#;
+    fs::write(folder.0.join("a.ron"), scene).unwrap();
+    let open = |size| {
+        let mut editor = common::harness(&folder.0, Some("a.ron"), size).unwrap();
+        editor.editor_mut().language = language;
+        editor.dress().unwrap();
+        editor.settle().unwrap();
+        editor
+    };
+    let mut editor = open((1920, 1080));
+    save(&mut editor, "materials-summary");
+    editor.click("summary/material/1/swap").unwrap();
+    editor.leave().unwrap();
+    save(&mut editor, "materials-swap");
+    editor.press(Key::Escape, Modifiers::NONE).unwrap();
+    editor.click("hierarchy/boat").unwrap();
+    editor.click("assets/materials").unwrap();
+    editor.leave().unwrap();
+    save(&mut editor, "materials-parts");
+    editor.click("inspector/Surface/parts/hull/edit").unwrap();
+    editor.leave().unwrap();
+    save(&mut editor, "materials-open");
+    editor.click("material/texture").unwrap();
+    editor.leave().unwrap();
+    save(&mut editor, "materials-kinds");
+    editor.click("material/texture/Images").unwrap();
+    editor.click("material/on/cube").unwrap();
+    editor.leave().unwrap();
+    save(&mut editor, "materials-images");
+    editor.click("assets/new-material").unwrap();
+    editor.leave().unwrap();
+    save(&mut editor, "materials-new");
+    for (size, name) in [
+        ((1280, 720), "materials-small"),
+        (SMALLEST, "materials-smallest"),
+    ] {
+        let mut editor = open(size);
+        editor.click("hierarchy/ball").unwrap();
+        editor.click("inspector/Surface/path/edit").unwrap();
+        editor.leave().unwrap();
+        save(&mut editor, name);
+    }
 }
 
 #[test]

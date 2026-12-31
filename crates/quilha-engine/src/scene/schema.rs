@@ -1,5 +1,6 @@
 //! What components exist, read from their reflection data.
 
+use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
 use bevy_reflect::enums::{DynamicEnum, DynamicVariant};
@@ -23,7 +24,8 @@ pub struct ComponentSchema {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct FieldSchema {
     pub name: &'static str,
-    /// `number`, `boolean`, `vec3` or `string`.
+    /// `number`, `boolean`, `vec3`, `string` or `map`, which is from one text to
+    /// another.
     #[serde(rename = "type")]
     pub kind: &'static str,
     pub description: String,
@@ -52,6 +54,7 @@ pub enum FieldValue {
     Bool(bool),
     Vec3([f32; 3]),
     Text(String),
+    Map(BTreeMap<String, String>),
 }
 
 impl FieldValue {
@@ -62,6 +65,8 @@ impl FieldValue {
             Some(Self::Bool(flag))
         } else if let Some(text) = value.try_downcast_ref::<String>() {
             Some(Self::Text(text.clone()))
+        } else if let Some(map) = value.try_downcast_ref::<BTreeMap<String, String>>() {
+            Some(Self::Map(map.clone()))
         } else {
             value
                 .try_downcast_ref::<[f32; 3]>()
@@ -76,6 +81,7 @@ impl FieldValue {
             Self::Bool(_) => "boolean",
             Self::Vec3(_) => "vec3",
             Self::Text(_) => "string",
+            Self::Map(_) => "map",
         }
     }
 }
@@ -83,10 +89,7 @@ impl FieldValue {
 impl ComponentData {
     /// The value of a field. `None` if there is no such field.
     pub fn field(&self, name: &str) -> Option<FieldValue> {
-        match self.as_reflect().reflect_ref() {
-            ReflectRef::Struct(values) => values.field(name).and_then(FieldValue::read),
-            _ => None,
-        }
+        read_field(self.as_reflect(), name)
     }
 
     /// Does not check limits: `Document` does.
@@ -101,17 +104,7 @@ impl ComponentData {
             known: info.field_names(),
         };
         let expected = self.field(name).ok_or_else(unknown)?.type_name();
-        let ReflectMut::Struct(fields) = self.as_reflect_mut().reflect_mut() else {
-            return Err(Problem::NoFields { kind });
-        };
-        let field = fields.field_mut(name).ok_or_else(unknown)?;
-        let written = match value {
-            FieldValue::Number(value) => write(field, value),
-            FieldValue::Bool(value) => write(field, value),
-            FieldValue::Vec3(value) => write(field, value),
-            FieldValue::Text(value) => write(field, value),
-        };
-        if written {
+        if write_field(self.as_reflect_mut(), name, value) {
             Ok(())
         } else {
             Err(Problem::WrongType {
@@ -154,6 +147,32 @@ impl ComponentData {
     }
 }
 
+/// The value of a field of a struct. `None` if there is no such field, or if it is
+/// not one of the types of [`FieldValue`].
+pub(crate) fn read_field(value: &dyn PartialReflect, name: &str) -> Option<FieldValue> {
+    match value.reflect_ref() {
+        ReflectRef::Struct(values) => values.field(name).and_then(FieldValue::read),
+        _ => None,
+    }
+}
+
+/// Whether there is such a field of the type of `value`, and so it was written.
+pub(crate) fn write_field(owner: &mut dyn PartialReflect, name: &str, value: FieldValue) -> bool {
+    let ReflectMut::Struct(fields) = owner.reflect_mut() else {
+        return false;
+    };
+    let Some(field) = fields.field_mut(name) else {
+        return false;
+    };
+    match value {
+        FieldValue::Number(value) => write(field, value),
+        FieldValue::Bool(value) => write(field, value),
+        FieldValue::Vec3(value) => write(field, value),
+        FieldValue::Text(value) => write(field, value),
+        FieldValue::Map(value) => write(field, value),
+    }
+}
+
 /// Whether `field` holds a `T`, and so was written.
 fn write<T: 'static>(field: &mut dyn PartialReflect, value: T) -> bool {
     match field.try_downcast_mut::<T>() {
@@ -189,9 +208,14 @@ pub(crate) fn component_limits(
 /// Every field of a component with its current value, in declaration order.
 /// Empty for enum components.
 pub(crate) fn field_values(data: &ComponentData) -> Vec<(&'static NamedField, FieldValue)> {
-    let (TypeInfo::Struct(info), ReflectRef::Struct(values)) =
-        (data.kind().type_info(), data.as_reflect().reflect_ref())
-    else {
+    values_of(data.as_reflect(), data.kind().type_info())
+}
+
+fn values_of(
+    value: &dyn PartialReflect,
+    info: &'static TypeInfo,
+) -> Vec<(&'static NamedField, FieldValue)> {
+    let (TypeInfo::Struct(info), ReflectRef::Struct(values)) = (info, value.reflect_ref()) else {
         return Vec::new();
     };
     info.iter()
@@ -202,7 +226,7 @@ pub(crate) fn field_values(data: &ComponentData) -> Vec<(&'static NamedField, Fi
         .collect()
 }
 
-/// The text fields of a component.
+/// The text fields of a component, and the texts of its maps.
 pub(crate) fn texts(data: &ComponentData) -> Vec<(&'static str, &str)> {
     let (TypeInfo::Struct(info), ReflectRef::Struct(values)) =
         (data.kind().type_info(), data.as_reflect().reflect_ref())
@@ -210,9 +234,16 @@ pub(crate) fn texts(data: &ComponentData) -> Vec<(&'static str, &str)> {
         return Vec::new();
     };
     info.iter()
-        .filter_map(|field| {
-            let text = values.field(field.name())?.try_downcast_ref::<String>()?;
-            Some((field.name(), text.as_str()))
+        .flat_map(|field| {
+            let value = values.field(field.name());
+            let text = value.and_then(|value| value.try_downcast_ref::<String>());
+            let map = value.and_then(|v| v.try_downcast_ref::<BTreeMap<String, String>>());
+            let pairs = map
+                .into_iter()
+                .flatten()
+                .flat_map(|(key, text)| [key, text]);
+            let texts = text.into_iter().chain(pairs);
+            texts.map(|text| (field.name(), text.as_str()))
         })
         .collect()
 }
@@ -225,10 +256,9 @@ pub fn schemas() -> Vec<ComponentSchema> {
         .collect()
 }
 
-/// The schema of one component.
-pub fn schema(kind: ComponentKind) -> ComponentSchema {
-    let data = kind.default_data();
-    let fields = field_values(&data)
+/// The fields of a struct of the type `info`, with the values of `default`.
+pub(crate) fn fields_of(default: &dyn PartialReflect, info: &'static TypeInfo) -> Vec<FieldSchema> {
+    values_of(default, info)
         .into_iter()
         .map(|(field, default)| {
             let limits = field_limits(field);
@@ -243,7 +273,13 @@ pub fn schema(kind: ComponentKind) -> ComponentSchema {
                 default,
             }
         })
-        .collect();
+        .collect()
+}
+
+/// The schema of one component.
+pub fn schema(kind: ComponentKind) -> ComponentSchema {
+    let data = kind.default_data();
+    let fields = fields_of(data.as_reflect(), kind.type_info());
 
     let mut component = ComponentSchema {
         name: kind.name(),
@@ -348,6 +384,9 @@ mod tests {
                     FieldValue::Bool(value) => FieldValue::Bool(!value),
                     FieldValue::Vec3(value) => FieldValue::Vec3(value.map(|v| v + 1.0)),
                     FieldValue::Text(value) => FieldValue::Text(format!("{value}x")),
+                    FieldValue::Map(_) => {
+                        FieldValue::Map([("a".to_owned(), "b".to_owned())].into())
+                    }
                 };
                 data.set_field(field.name, other.clone()).unwrap();
                 assert_eq!(data.field(field.name), Some(other), "{kind}.{}", field.name);

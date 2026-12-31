@@ -234,6 +234,7 @@ fn paint_at(hit: Hit, place: Place) -> Paint {
         (*instance).emissive.rgb + emissive,
         (*instance).options.y * (*material).metallic * surface.b,
         place.normal,
+        1.0,
     );
 }
 

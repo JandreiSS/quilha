@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use bevy_reflect::{PartialReflect, Reflect, ReflectRef, TypeInfo, Typed};
-use quilha_assets::recipe;
+use quilha_assets::{AssetError, recipe};
 use ron::ser::PrettyConfig;
 use ron::value::RawValue;
 use serde::{Deserialize, Serialize};
@@ -14,8 +14,8 @@ use thiserror::Error;
 
 use super::component::{Rgb, Whole};
 use super::format::{Source, write_atomic};
-use super::schema::{field_limits, is_whole};
-use super::{SceneErrors, ron_options};
+use super::schema::{field_limits, fields_of, is_whole, read_field, write_field};
+use super::{FieldSchema, FieldValue, SceneErrors, ron_options};
 
 /// The material file format this Quilha reads and writes.
 pub const MATERIAL_VERSION: u32 = 1;
@@ -28,9 +28,10 @@ const MAX_PATH: usize = 1024;
 
 /// How a surface looks.
 ///
-/// The color multiplies the one of the texture. Where the texture has roughness,
-/// metal or light, it takes the place of the number here.
-#[derive(Reflect, Clone, Debug, PartialEq)]
+/// The color multiplies the one of the texture. Where the texture has roughness or
+/// metal, it takes the place of the number here.
+#[derive(Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(try_from = "Written", into = "Written")]
 pub struct MaterialFile {
     /// Linear RGB. White leaves the texture as it is.
     #[reflect(@0.0..=1.0_f32, @Rgb)]
@@ -80,11 +81,17 @@ pub struct Images {
     pub color: String,
     /// Bumps, as a normal map with green pointing up (OpenGL).
     pub normal: String,
+    /// The normal map has green pointing down (DirectX).
+    pub flip_normal: bool,
     /// White is matte.
     pub roughness: String,
     /// White is metal.
     pub metallic: String,
-    /// What gives off light. It multiplies `emissive`.
+    /// White is high. Without a normal map, the bumps are made from it.
+    pub height: String,
+    /// Black is a crevice, which less of the light from around reaches.
+    pub occlusion: String,
+    /// What gives off light. It multiplies `emissive`, unless that is 0.
     pub emissive: String,
 }
 
@@ -243,12 +250,14 @@ impl Recipe {
 
 impl Images {
     /// Each field with its path, also the empty ones.
-    pub fn paths(&self) -> [(&'static str, &str); 5] {
+    pub fn paths(&self) -> [(&'static str, &str); 7] {
         [
             ("color", &self.color),
             ("normal", &self.normal),
             ("roughness", &self.roughness),
             ("metallic", &self.metallic),
+            ("height", &self.height),
+            ("occlusion", &self.occlusion),
             ("emissive", &self.emissive),
         ]
     }
@@ -304,10 +313,12 @@ impl From<MaterialFile> for Written {
     }
 }
 
-impl From<Written> for MaterialFile {
-    fn from(written: Written) -> Self {
+impl TryFrom<Written> for MaterialFile {
+    type Error = String;
+
+    fn try_from(written: Written) -> Result<Self, String> {
         let Written {
-            version: _,
+            version,
             color,
             roughness,
             metallic,
@@ -318,7 +329,12 @@ impl From<Written> for MaterialFile {
             double_sided,
             texture,
         } = written;
-        Self {
+        if version != MATERIAL_VERSION {
+            return Err(format!(
+                "version {version} is not known. Use {MATERIAL_VERSION}"
+            ));
+        }
+        Ok(Self {
             color,
             roughness,
             metallic,
@@ -328,7 +344,7 @@ impl From<Written> for MaterialFile {
             cutoff,
             double_sided,
             texture,
-        }
+        })
     }
 }
 
@@ -360,6 +376,9 @@ pub enum MaterialError {
     Changed(PathBuf),
     #[error("{} already exists. Use another name", .0.display())]
     Exists(PathBuf),
+    /// One of its images.
+    #[error(transparent)]
+    Image(#[from] AssetError),
     #[error("cannot write the material as text: {0}")]
     Write(#[from] ron::Error),
 }
@@ -415,8 +434,7 @@ impl MaterialFile {
             };
             return Err(SceneErrors(vec![source.error(version, None, problem)]).into());
         }
-        let written: Written = source.decode(source.text, "material", None)?;
-        let material = Self::from(written);
+        let material: Self = source.decode(source.text, "material", None)?;
         material.validate_at(origin)?;
         Ok(material)
     }
@@ -507,6 +525,58 @@ impl MaterialFile {
                     let refused = recipe.to_paint().validate().err()?;
                     Some(format!("texture.{refused}"))
                 }),
+        }
+    }
+}
+
+/// The fields of a kind of value, one by one: what panels and the schema are made of.
+macro_rules! by_field {
+    ($($kind:ident: $default:expr;)*) => { $(
+        impl $kind {
+            /// What it has besides other structs, with the limits and the defaults.
+            pub fn fields() -> Vec<FieldSchema> {
+                fields_of(&$default, Self::type_info())
+            }
+
+            /// `None` if there is no such field.
+            pub fn field(&self, name: &str) -> Option<FieldValue> {
+                read_field(self, name)
+            }
+
+            /// Whether there is such a field, of this type. The limits are for
+            /// [`MaterialFile::validate`].
+            pub fn set_field(&mut self, name: &str, value: FieldValue) -> bool {
+                write_field(self, name, value)
+            }
+        }
+    )* };
+}
+
+by_field! {
+    MaterialFile: MaterialFile::default();
+    Images: Images::default();
+    Recipe: Recipe::new(RecipeKind::Bark);
+}
+
+impl RecipeKind {
+    pub const ALL: [Self; 6] = [
+        Self::Bark,
+        Self::Leaf,
+        Self::Soil,
+        Self::Stone,
+        Self::Wood,
+        Self::Metal,
+    ];
+
+    /// As in the file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Bark => "Bark",
+            Self::Leaf => "Leaf",
+            Self::Soil => "Soil",
+            Self::Stone => "Stone",
+            Self::Wood => "Wood",
+            Self::Metal => "Metal",
         }
     }
 }
@@ -732,5 +802,22 @@ mod tests {
             MaterialFile::open(&path),
             Err(MaterialError::File { .. })
         ));
+    }
+
+    #[test]
+    fn every_field_is_told_and_can_be_set() {
+        let mut material = MaterialFile::default();
+        let names: Vec<_> = MaterialFile::fields().iter().map(|f| f.name).collect();
+        // The texture has fields of its own.
+        assert_eq!(names.len(), 8);
+        assert!(Recipe::fields().iter().any(|f| f.name == "seed" && f.whole));
+        assert_eq!(Images::fields().len(), 5);
+        assert!(material.set_field("roughness", FieldValue::Number(0.25)));
+        assert_eq!(material.field("roughness"), Some(FieldValue::Number(0.25)));
+        assert!(!material.set_field("roughness", FieldValue::Bool(true)));
+        assert!(!material.set_field("texture", FieldValue::Bool(true)));
+        for field in MaterialFile::fields().iter().chain(&Recipe::fields()) {
+            assert!(!field.description.is_empty(), "{}", field.name);
+        }
     }
 }

@@ -1,5 +1,6 @@
 //! What each tool does. Knows nothing about the protocol.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{Cursor, Read};
 use std::iter;
@@ -11,8 +12,9 @@ use quilha_engine::glam::Vec3;
 use quilha_engine::render::RgbaImage;
 use quilha_engine::scene::{
     Camera, Camera2d, Command, ComponentData, ComponentKind, DiskState, Document, EntityRecord,
-    LightFileError, LightStatus, Preview, Problem, SceneApp, SceneError, SceneErrors, Transform,
-    check_boxes, check_light, check_models, check_sprites,
+    LightFileError, LightStatus, MaterialError, MaterialFile, Preview, Problem, SceneApp,
+    SceneError, SceneErrors, Transform, check_boxes, check_light, check_material, check_materials,
+    check_models, check_sprites,
 };
 use quilha_engine::{
     AssetKind, CaptureOptions, EngineError, Input, InputScript, ProfileOptions, Project,
@@ -114,6 +116,8 @@ pub struct Desk {
     project: Project,
     open: Option<Open>,
     notes: Vec<String>,
+    /// What the materials had when a tool showed or wrote them, by file.
+    materials: HashMap<PathBuf, String>,
     writing: Arc<Mutex<()>>,
 }
 
@@ -123,6 +127,7 @@ impl Desk {
             project,
             open: None,
             notes: Vec::new(),
+            materials: HashMap::new(),
             writing: Arc::default(),
         }
     }
@@ -189,6 +194,9 @@ impl Desk {
             /// As `model_path`, of clips.
             #[serde(skip_serializing_if = "Option::is_none")]
             clips_path: Option<String>,
+            /// What to write in `Surface` of the open scene.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            material_path: Option<String>,
         }
         #[derive(Serialize)]
         struct Files {
@@ -204,11 +212,15 @@ impl Desk {
                 AssetKind::Script => "script",
                 AssetKind::Image => "image",
                 AssetKind::Clips => "clips",
+                AssetKind::Material => "material",
             },
             bytes: asset.bytes,
             model_path: scene
                 .filter(|_| asset.kind == AssetKind::Model)
                 .and_then(|scene| self.project.model_path(scene, &asset.path).ok()),
+            material_path: scene
+                .filter(|_| asset.kind == AssetKind::Material)
+                .and_then(|scene| self.project.material_path(scene, &asset.path).ok()),
             clips_path: scene
                 .filter(|_| asset.kind == AssetKind::Clips)
                 .and_then(|scene| self.project.clips_path(scene, &asset.path).ok()),
@@ -381,6 +393,86 @@ impl Desk {
         })
     }
 
+    /// A material file, in the form that [`Self::write_material`] takes.
+    pub fn read_material(&mut self, path: &str) -> Result<Reply, String> {
+        let path = with_slashes(path);
+        let file = self.project.writable_material(&path);
+        let file = file.map_err(|error| error.to_string())?;
+        self.project
+            .existing(&path)
+            .map_err(|error| error.to_string())?;
+        let (material, text) = MaterialFile::open(&file).map_err(|error| error.to_string())?;
+        self.materials.insert(file, text);
+        #[derive(Serialize)]
+        struct Found<'a> {
+            path: &'a str,
+            material: MaterialFile,
+        }
+        Reply::of(&Found {
+            path: &path,
+            material,
+        })
+    }
+
+    /// Makes a material file, or replaces one that is as it was last shown.
+    pub fn write_material(&mut self, path: &str, material: Value) -> Result<Reply, String> {
+        let path = with_slashes(path);
+        let file = self.project.writable_material(&path);
+        let file = file.map_err(|error| error.to_string())?;
+        let material: MaterialFile = serde_json::from_value(material).map_err(|error| {
+            format!("{error}. `schema` has the form of a material in `material_file`")
+        })?;
+        material.validate().map_err(|error| error.to_string())?;
+        self.project
+            .check_material(&file, &material)
+            .map_err(|problem| problem.to_string())?;
+        let before = self.materials.get(&file);
+        if before.is_none() && file.exists() {
+            return Err(format!(
+                "{path:?} already exists. Call read_material to see what it has, and then \
+                 write_material replaces it; or use another path"
+            ));
+        }
+        let writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(folder) = file.parent() {
+            fs::create_dir_all(folder).map_err(|error| {
+                format!(
+                    "could not create the folder of {path:?}: {error}. Check its permissions, or \
+                     use another path"
+                )
+            })?;
+        }
+        // One that was deleted is made again.
+        let before = before.filter(|_| file.exists());
+        let text =
+            material
+                .save(&file, before.map(String::as_str))
+                .map_err(|error| match error {
+                    MaterialError::Changed(_) => format!(
+                        "{path:?} changed since you saw it: someone else is working on it. Call \
+                     read_material and make your change again. Nothing was written"
+                    ),
+                    other => other.to_string(),
+                })?;
+        drop(writing);
+        if let Err(problem) = check_material(&file) {
+            self.notes.push(format!("It cannot be used yet: {problem}"));
+        }
+        self.materials.insert(file, text);
+
+        #[derive(Serialize)]
+        struct Written<'a> {
+            path: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            material_path: Option<String>,
+        }
+        let scene = self.open.as_ref().and_then(|open| open.document.path());
+        Reply::of(&Written {
+            path: &path,
+            material_path: scene.and_then(|scene| self.project.material_path(scene, &path).ok()),
+        })
+    }
+
     pub fn save_scene(&mut self, path: Option<&str>, overwrite: bool) -> Result<Reply, String> {
         #[derive(Serialize)]
         struct Saved<'a> {
@@ -424,11 +516,12 @@ impl Desk {
         drop(writing);
 
         let moved = folder_of(name) != folder_of(&target);
-        let has_models = components(document).any(|data| data.kind() == ComponentKind::Model);
+        let has_files = |kind| matches!(kind, ComponentKind::Model | ComponentKind::Surface);
+        let has_models = components(document).any(|data| has_files(data.kind()));
         if moved && has_models {
             self.notes.push(
-                "The scene is now in another folder, and each Model.path starts at the folder of \
-                 the scene. Call check to find the ones that lead nowhere, and list_files for the \
+                "The scene is now in another folder, and each Model.path and Surface.path starts \
+                 at the folder of the scene. Call check to find the ones that lead nowhere, and list_files for the \
                  right ones."
                     .to_owned(),
             );
@@ -466,9 +559,18 @@ impl Desk {
             let readable = models.is_ok();
             add(models);
             problems.extend(check_sprites(document).iter().map(explain_one));
+            let materials = check_materials(document);
+            let readable = readable && materials.is_empty();
+            problems.extend(materials.iter().map(explain_one));
             match check_light(document) {
                 Ok(status) => self.notes.extend(light_note(status)),
-                Err(error) if readable || !matches!(error, LightFileError::Model(_)) => {
+                Err(error)
+                    if readable
+                        || !matches!(
+                            error,
+                            LightFileError::Model(_) | LightFileError::Material(_)
+                        ) =>
+                {
                     problems.push(for_tools(&error.to_string()));
                 }
                 // Already reported with its entity.
@@ -662,7 +764,8 @@ impl Desk {
     /// without failing it, so the caller is told.
     fn note_missing_images(&mut self) {
         if let Some(open) = &self.open {
-            let problems = check_sprites(&open.document);
+            let mut problems = check_sprites(&open.document);
+            problems.extend(check_materials(&open.document));
             self.notes.extend(problems.iter().map(explain_one));
         }
     }

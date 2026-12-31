@@ -233,7 +233,6 @@ impl Recipe {
         let mut heights = vec![0.0_f32; side * side];
         let mut color = vec![0_u8; side * side * 4];
         let mut surface = color.clone();
-        let mut normal = color.clone();
 
         thread::scope(|scope| {
             let parts = heights
@@ -264,23 +263,7 @@ impl Recipe {
             }
         });
 
-        let heights = &heights;
-        // From the difference between two texels to a slope.
-        let slope = self.relief * side as f32 * 0.5;
-        thread::scope(|scope| {
-            for (part, normal) in normal.chunks_mut(rows * side * 4).enumerate() {
-                scope.spawn(move || {
-                    for (at, texel) in normal.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                        let (x, y) = (at % side, part * rows + at / side);
-                        let height = |x: usize, y: usize| heights[y % side * side + x % side];
-                        let right = height(x + 1, y) - height(x + side - 1, y);
-                        let up = height(x, y + side - 1) - height(x, y + 1);
-                        *texel = normal_texel(right * slope, up * slope);
-                    }
-                });
-            }
-        });
-
+        let normal = bumps_of(&heights, side, self.relief, threads);
         let image =
             |bytes| RgbaImage::from_raw(self.pixels, self.pixels, bytes).unwrap_or_default();
         Ok(Painted {
@@ -289,6 +272,41 @@ impl Recipe {
             normal: image(normal),
         })
     }
+}
+
+/// A normal map from the red of `height`, which goes around at the edges. `relief` is
+/// how high white is, as a part of the width.
+pub fn bumps(height: &RgbaImage, relief: f32) -> RgbaImage {
+    let (width, tall) = height.dimensions();
+    let heights: Vec<f32> = height.pixels().map(|p| f32::from(p.0[0]) / 255.0).collect();
+    let threads = thread::available_parallelism().map_or(1, usize::from);
+    let bytes = bumps_of(&heights, width as usize, relief, threads);
+    RgbaImage::from_raw(width, tall, bytes).unwrap_or_default()
+}
+
+fn bumps_of(heights: &[f32], side: usize, relief: f32, threads: usize) -> Vec<u8> {
+    let tall = heights.len() / side.max(1);
+    let mut normal = vec![0_u8; heights.len() * 4];
+    if tall == 0 {
+        return normal;
+    }
+    let rows = tall.div_ceil(threads.clamp(1, tall));
+    // From the difference between two texels to a slope.
+    let slope = relief * side as f32 * 0.5;
+    thread::scope(|scope| {
+        for (part, normal) in normal.chunks_mut(rows * side * 4).enumerate() {
+            scope.spawn(move || {
+                for (at, texel) in normal.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let (x, y) = (at % side, part * rows + at / side);
+                    let height = |x: usize, y: usize| heights[y % tall * side + x % side];
+                    let right = height(x + 1, y) - height(x + side - 1, y);
+                    let up = height(x, y + tall - 1) - height(x, y + 1);
+                    *texel = normal_texel(right * slope, up * slope);
+                }
+            });
+        }
+    });
+    normal
 }
 
 fn byte(value: f32) -> u8 {
@@ -370,15 +388,14 @@ mod tests {
             let painted = small(kind).paint().unwrap();
             for image in [&painted.color, &painted.surface, &painted.normal] {
                 let seam = steps(image, 127, 0);
-                for axis in 0..2 {
+                for (axis, seam) in seam.into_iter().enumerate() {
                     let worst = (0..127)
                         .map(|at| steps(image, at, at + 1)[axis])
                         .fold(0.0, f32::max);
                     // The seam is like any other line of the texture.
                     assert!(
-                        seam[axis] <= worst * 1.2 + 1.0,
-                        "{kind:?}, axis {axis}: {} against {worst}",
-                        seam[axis]
+                        seam <= worst * 1.2 + 1.0,
+                        "{kind:?}, axis {axis}: {seam} against {worst}"
                     );
                 }
             }

@@ -141,6 +141,37 @@ struct ProfileParams {
     frames: Option<u32>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ReadMaterialParams {
+    /// Material file, from the project folder, with / and ending in
+    /// .material.ron, such as "materials/bark.material.ron".
+    path: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WriteMaterialParams {
+    /// Material file, from the project folder, with / and ending in
+    /// .material.ron, such as "materials/bark.material.ron". Folders are created
+    /// as needed.
+    path: String,
+    /// The whole material: a field you omit takes its default, it does not keep
+    /// its value. `schema` has its fields in `material_file`.
+    #[schemars(schema_with = "material")]
+    material: Value,
+}
+
+fn material(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "object",
+        "examples": [
+            {"texture": {"Recipe": {"kind": "Stone", "seed": 7}}, "size": 2},
+            {"color": [0.8, 0.1, 0.1], "roughness": 0.3},
+        ],
+    })
+}
+
 impl Server {
     /// Starts the thread, which ends along with the last clone.
     pub fn new(project: Project) -> io::Result<Self> {
@@ -234,10 +265,12 @@ impl Server {
     }
 
     #[tool(
-        description = "Lists the scenes (.ron), 3D models (.gltf and .glb), images (.png), animations (.clip) and input \
-                       scripts of the project. With a scene open, each model also has its model_path \
-                       each image its image_path and each animation its clips_path: what to write in Model.path, Sprite.image or Animation.file of \
-                       that scene.",
+        description = "Lists the scenes (.ron), 3D models (.gltf and .glb), images (.png), animations \
+                       (.clip), materials (.material.ron) and input scripts of the project. With a \
+                       scene open, each model also has its model_path, each image its image_path, \
+                       each animation its clips_path and each material its material_path: what to \
+                       write in Model.path, Sprite.image, Animation.file or Surface.path of that \
+                       scene.",
         annotations(title = "List files", read_only_hint = true, open_world_hint = false)
     )]
     async fn list_files(&self, context: RequestContext<RoleServer>) -> CallToolResult {
@@ -334,6 +367,49 @@ impl Server {
     ) -> CallToolResult {
         self.run(context, move |desk| desk.apply(params.commands))
             .await
+    }
+
+    #[tool(
+        description = "Shows a material file with every value, in the form write_material takes.",
+        annotations(
+            title = "Read material",
+            read_only_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn read_material(
+        &self,
+        Parameters(params): Parameters<ReadMaterialParams>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        self.run(context, move |desk| desk.read_material(&params.path))
+            .await
+    }
+
+    #[tool(
+        description = "Writes a material file, which any object of any scene can use through \
+                       Surface: a plain color, a texture made from one of six recipes (Bark, Leaf, \
+                       Soil, Stone, Wood, Metal), or PNG images of the project. It goes to the disk \
+                       right away, and every scene that uses the file changes with it. To replace \
+                       one, call read_material first. Returns the material_path to write in \
+                       Surface of the open scene.",
+        annotations(
+            title = "Write material",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn write_material(
+        &self,
+        Parameters(params): Parameters<WriteMaterialParams>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        self.run(context, move |desk| {
+            desk.write_material(&params.path, params.material)
+        })
+        .await
     }
 
     #[tool(

@@ -34,6 +34,8 @@ struct Paint {
     emissive: vec3f,
     metallic: f32,
     normal: vec3f,
+    // Part of the light from around that its own crevices let in.
+    open: f32,
 }
 
 // What a surface does with light, seen at an angle.

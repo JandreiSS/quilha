@@ -147,6 +147,29 @@ pub enum Problem {
         path: String,
         known: Vec<String>,
     },
+    #[error(
+        "Surface.{field} has {path:?}. Use a .material.ron file relative to the scene file and written with /, such as \"materials/bark.material.ron\""
+    )]
+    BadMaterialPath { field: &'static str, path: String },
+    /// The file of a `Surface` is missing or broken. The text names it.
+    #[error("{0}")]
+    BadMaterial(String),
+    #[error("Surface covers the Shape or the Model of the same entity, and there is none. Add one")]
+    SurfaceOfNothing,
+    #[error(
+        "Surface.parts names parts of the Model of the same entity, and there is none. Add a Model, or use Surface.path"
+    )]
+    PartsWithoutModel,
+    #[error(
+        "Surface.parts has {part:?}, which {path:?} does not have.{}",
+        or_parts(part, known)
+    )]
+    MissingPart {
+        part: String,
+        /// Of the model.
+        path: String,
+        known: Vec<String>,
+    },
     /// A file of the scene is, or may be, outside the folder of its project.
     /// The text names it.
     #[error("{0}")]
@@ -427,6 +450,11 @@ fn or_clips(name: &str, known: &[String]) -> String {
     }
     let known: Vec<&str> = known.iter().map(String::as_str).collect();
     or_list(name, &known, "Use one of its clips")
+}
+
+fn or_parts(name: &str, known: &[String]) -> String {
+    let known: Vec<&str> = known.iter().map(String::as_str).collect();
+    or_list(name, &known, "Use one of its materials")
 }
 
 fn or_else(suggestion: &Option<String>, otherwise: &str) -> String {

@@ -20,9 +20,12 @@ use super::sprites::{
     IMAGE_BUDGET, ImageKey, Mask, Masks, SpriteImages, budget_problem, extract_sprites, gpu_bytes,
     pick_sprite, wanted_images,
 };
+use super::surfaces::{
+    MATERIAL_BUDGET, ReadMaterial, SendError, make_material, read_material, wanted_materials,
+};
 use super::{
-    Animation, ComponentData, Document, EntityRecord, LightStatus, Model, Models, SceneId, Shape,
-    Sprite, Transform, extract, light_path, spawn,
+    Animation, ComponentData, Document, EntityRecord, LightStatus, MaterialFile, Materials, Model,
+    Models, SceneId, Shape, Sprite, Transform, extract, light_path, spawn,
 };
 use crate::EngineError;
 use crate::physics::{matrix_above, outline};
@@ -66,6 +69,18 @@ pub struct Preview {
     image_errors: BTreeMap<ImageKey, String>,
     reading_image: Option<ReadingImage>,
 
+    materials: Materials,
+    /// Materials that [`Self::show_material`] made different from their files.
+    edited: BTreeMap<String, Edited>,
+    /// Those to read or make again.
+    stale: BTreeSet<String>,
+    /// Those that did not fit: tried again when others are freed.
+    heavy_materials: BTreeSet<String>,
+    /// Of another folder, to be freed by the next [`Self::load`].
+    left_materials: Vec<Materials>,
+    material_errors: BTreeMap<String, String>,
+    reading_material: Option<ReadingMaterial>,
+
     /// The key of the light file, and what is in it.
     light: Option<(u64, render::LightHandle)>,
     /// Without a box, a scene does not use the light file it may have.
@@ -94,6 +109,19 @@ struct ReadingImage {
     key: ImageKey,
     file: PathBuf,
     result: Receiver<Result<RgbaImage, String>>,
+}
+
+/// A material on its way, as a [`Reading`].
+struct ReadingMaterial {
+    path: String,
+    file: PathBuf,
+    result: Receiver<Result<ReadMaterial, String>>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Edited {
+    material: MaterialFile,
+    draft: bool,
 }
 
 struct Read {
@@ -129,6 +157,13 @@ impl Preview {
             masks: Masks::new(),
             image_errors: BTreeMap::new(),
             reading_image: None,
+            materials: Materials::default(),
+            edited: BTreeMap::new(),
+            stale: BTreeSet::new(),
+            heavy_materials: BTreeSet::new(),
+            left_materials: Vec::new(),
+            material_errors: BTreeMap::new(),
+            reading_material: None,
             light: None,
             uses_light: uses_light(&static_entities(document)),
         }
@@ -195,6 +230,13 @@ impl Preview {
             self.leave_images();
             self.image_errors.clear();
             self.reading_image = None;
+            self.left_materials
+                .push(std::mem::take(&mut self.materials));
+            self.edited.clear();
+            self.stale.clear();
+            self.heavy_materials.clear();
+            self.material_errors.clear();
+            self.reading_material = None;
         }
         self.path = path.map(Path::to_owned);
         self.light = None;
@@ -214,6 +256,8 @@ impl Preview {
     pub fn replace(&mut self, mut old: Preview) {
         old.leave_images();
         self.left.append(&mut old.left);
+        self.left_materials.append(&mut old.left_materials);
+        self.left_materials.push(old.materials);
     }
 
     /// Frees the images that no sprite shows, so that trying columns, rows or
@@ -282,18 +326,199 @@ impl Preview {
         }
     }
 
-    /// Brings the models, clips and images that are missing: reads one of each at
+    /// Brings the models, clips, images and materials that are missing: reads one of each at
     /// a time in another thread and sends at most one of each to the GPU per call.
     /// Returns whether there is still something on its way.
     ///
-    /// What fails is not drawn, and [`Self::model_errors`],
-    /// [`Self::clip_errors`] and [`Self::image_errors`] tell why. Only a lost GPU
+    /// What fails is not drawn, or is drawn without its material, and
+    /// [`Self::model_errors`], [`Self::clip_errors`], [`Self::image_errors`] and
+    /// [`Self::material_errors`] tell why. Only a lost GPU
     /// is an error.
     pub fn load(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<bool, EngineError> {
         let models = self.load_models(gpu, renderer)?;
         let images = self.load_images(gpu, renderer)?;
         let clips = self.load_clips();
-        Ok(models || images || clips)
+        let materials = self.load_materials(gpu, renderer)?;
+        Ok(models || images || clips || materials)
+    }
+
+    fn load_materials(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<bool, EngineError> {
+        let wanted = wanted_materials(&mut self.world);
+        self.free_materials(&wanted, renderer);
+
+        if let Some(reading) = &self.reading_material {
+            let result = match reading.result.try_recv() {
+                Err(TryRecvError::Empty) => return Ok(true),
+                Ok(result) => result,
+                Err(TryRecvError::Disconnected) => Err(format!(
+                    "{}: reading it stopped halfway. Try again, and if it repeats, make the \
+                     material again",
+                    reading.file.display()
+                )),
+            };
+            if let Some(ReadingMaterial { path, file, .. }) = self.reading_material.take()
+                // Nothing may have been waiting for it anymore.
+                && wanted.contains(&path)
+            {
+                self.receive_material(path, &file, result, gpu, renderer)?;
+            }
+        }
+
+        self.material_errors.retain(|path, _| wanted.contains(path));
+        self.heavy_materials.retain(|path| wanted.contains(path));
+        self.stale.retain(|path| wanted.contains(path));
+        let (stale, ready, failed) = (&self.stale, &self.materials, &self.material_errors);
+        let missing = wanted.into_iter().find(|path| {
+            stale.contains(path) || (ready.get(path).is_none() && !failed.contains_key(path))
+        });
+        let Some(path) = missing else {
+            return Ok(false);
+        };
+        self.stale.remove(&path);
+        let folder = self.path.as_deref().and_then(Path::parent);
+        let file = folder.unwrap_or(Path::new("")).join(&path);
+        match read_shown(file.clone(), self.edited.get(&path).cloned()) {
+            Ok(result) => self.reading_material = Some(ReadingMaterial { path, file, result }),
+            Err(error) => {
+                let error = format!(
+                    "{}: could not start a thread to read it ({error}). Close other programs and \
+                     try again",
+                    file.display()
+                );
+                self.material_errors.insert(path, error);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Frees the materials that nothing uses, so that trying many does not fill the
+    /// GPU.
+    fn free_materials(&mut self, wanted: &BTreeSet<String>, renderer: &mut Renderer) {
+        for mut left in self.left_materials.drain(..) {
+            let paths: Vec<String> = left.paths().map(str::to_owned).collect();
+            for path in paths {
+                left.remove(&path, renderer);
+            }
+        }
+        let unused = self
+            .materials
+            .paths()
+            .filter(|path| !wanted.contains(*path));
+        let unused: Vec<String> = unused.map(str::to_owned).collect();
+        for path in &unused {
+            self.materials.remove(path, renderer);
+            self.fingerprints.remove(path);
+        }
+        if !unused.is_empty() {
+            for path in std::mem::take(&mut self.heavy_materials) {
+                self.material_errors.remove(&path);
+            }
+        }
+    }
+
+    fn receive_material(
+        &mut self,
+        path: String,
+        file: &Path,
+        read: Result<ReadMaterial, String>,
+        gpu: &Gpu,
+        renderer: &mut Renderer,
+    ) -> Result<(), EngineError> {
+        let read = match read {
+            Ok(read) => read,
+            Err(error) => {
+                self.material_errors.insert(path, error);
+                return Ok(());
+            }
+        };
+        match self
+            .materials
+            .send(&path, &read, MATERIAL_BUDGET, gpu, renderer)
+        {
+            Ok(()) => {
+                self.material_errors.remove(&path);
+                self.heavy_materials.remove(&path);
+                self.fingerprints.insert(path, read.fingerprint());
+                self.finish_material(read.draft);
+            }
+            Err(SendError::Render(error @ RenderError::DeviceLost(_))) => return Err(error.into()),
+            Err(error) => {
+                if matches!(error, SendError::Budget(_)) {
+                    self.heavy_materials.insert(path.clone());
+                }
+                let error = format!("{}: {error}", file.display());
+                self.material_errors.insert(path, error);
+            }
+        }
+        Ok(())
+    }
+
+    /// The picture so far has the material from before. While one is being changed,
+    /// it is better to see it fade.
+    fn finish_material(&mut self, draft: bool) {
+        if !draft {
+            self.rebuilds += 1;
+        }
+    }
+
+    /// Shows a material that may not be in its file yet, by the path that the
+    /// `Surface` components have. A `draft` has less detail and comes sooner. Its
+    /// textures come with [`Self::load`]; the values that are not of textures are
+    /// changed right away. What is shown stays until [`Self::reload_material`].
+    pub fn show_material(
+        &mut self,
+        path: &str,
+        material: &MaterialFile,
+        draft: bool,
+        gpu: &Gpu,
+        renderer: &mut Renderer,
+    ) -> Result<(), EngineError> {
+        let edited = Edited {
+            material: material.clone(),
+            draft,
+        };
+        if self.edited.get(path) == Some(&edited) {
+            return Ok(());
+        }
+        self.edited.insert(path.to_owned(), edited);
+        // What is on its way is of before.
+        let is_reading = |reading: &ReadingMaterial| reading.path == path;
+        let waiting = self.reading_material.as_ref().is_some_and(is_reading);
+        let same_textures = if waiting {
+            None
+        } else {
+            self.materials
+                .retouch(path, material, draft, gpu, renderer)?
+        };
+        if let Some(fingerprint) = same_textures {
+            self.stale.remove(path);
+            self.material_errors.remove(path);
+            self.fingerprints.insert(path.to_owned(), fingerprint);
+            self.finish_material(draft);
+        } else {
+            self.stale.insert(path.to_owned());
+        }
+        Ok(())
+    }
+
+    /// Takes a material from its file again with the next [`Self::load`], without what
+    /// [`Self::show_material`] showed.
+    pub fn reload_material(&mut self, path: &str) {
+        self.edited.remove(path);
+        self.stale.insert(path.to_owned());
+    }
+
+    /// Why each material that failed is not used, by the path in [`Surface`].
+    pub fn material_errors(&self) -> &BTreeMap<String, String> {
+        &self.material_errors
+    }
+
+    /// The names of the materials of the model of an entity, in the order of the
+    /// file: what [`Surface::parts`] can name. Empty until the model is loaded.
+    pub fn part_names(&self, entity: &str) -> Vec<String> {
+        let model = self.get::<Model>(entity);
+        let model = model.and_then(|model| self.files.get(&model.path));
+        model.map_or_else(Vec::new, |model| model.material_names())
     }
 
     /// Gives the models on the GPU the clips of other files.
@@ -532,12 +757,15 @@ impl Preview {
         &self.clip_errors
     }
 
-    /// Lets [`Self::load`] try again the models, clips and images that failed.
+    /// Lets [`Self::load`] try again the models, clips, images and materials that
+    /// failed.
     pub fn retry_models(&mut self) {
         self.errors.clear();
         self.clip_errors.clear();
         self.image_errors.clear();
         self.over_budget.clear();
+        self.material_errors.clear();
+        self.heavy_materials.clear();
     }
 
     /// Why each image that failed is not drawn, by [`Sprite::image`].
@@ -561,8 +789,8 @@ impl Preview {
         Ok(())
     }
 
-    /// How the light file read by [`Self::reload_light`] stands. While a model it
-    /// depends on is missing, it is [`LightStatus::Unknown`]. Reads no file.
+    /// How the light file read by [`Self::reload_light`] stands. While a model or a
+    /// material it depends on is missing, it is [`LightStatus::Unknown`]. Reads no file.
     pub fn light_status(&self, document: &Document) -> LightStatus {
         let baked = self.light.map(|(key, _)| key);
         compare_light(document, baked, &self.fingerprints)
@@ -582,7 +810,7 @@ impl Preview {
     /// What to draw now, through the camera of the scene or through `camera`,
     /// which takes the exposure and the bloom of the one of the scene.
     pub fn scene(&mut self, camera: Option<render::Camera>) -> render::Scene {
-        let mut scene = extract(&mut self.world, &self.models, 1.0);
+        let mut scene = extract(&mut self.world, &self.models, &self.materials, 1.0);
         scene.sprites = extract_sprites(&mut self.world, &self.images, 1.0);
         if let Some(camera) = camera {
             scene.camera = render::Camera {
@@ -716,6 +944,26 @@ fn read_image(file: PathBuf) -> std::io::Result<Receiver<Result<RgbaImage, Strin
     Ok(receiver)
 }
 
+/// Reads a material in another thread, or makes the one that is shown instead.
+fn read_shown(
+    file: PathBuf,
+    shown: Option<Edited>,
+) -> std::io::Result<Receiver<Result<ReadMaterial, String>>> {
+    let (sender, receiver) = channel();
+    let work = move || {
+        let read = match shown {
+            Some(Edited { material, draft }) => make_material(material, &file, draft),
+            None => read_material(&file),
+        };
+        // Nobody waits for it once the preview is gone.
+        let _ = sender.send(read.map_err(|error| error.to_string()));
+    };
+    thread::Builder::new()
+        .name("material reader".to_owned())
+        .spawn(work)?;
+    Ok(receiver)
+}
+
 /// Reads the clips of `file` in another thread, for the model in `path`.
 fn read_moves(
     file: PathBuf,
@@ -764,9 +1012,11 @@ mod tests {
 
     use super::*;
     use crate::animation::tests::{Folder, figure, gpu};
+    use crate::scene::surfaces::tests::write;
     use crate::scene::{
         Camera, Command, ComponentKind, LightFile, Material, SceneApp, SceneId, light_key,
     };
+    use crate::scene::{Images, RecipeKind, Texture};
     use crate::{CaptureOptions, capture};
 
     fn document(entities: &str) -> Document {
@@ -1281,5 +1531,79 @@ mod tests {
         assert_eq!(hit(0.7, high.y - 0.05), "wall");
         assert!(!preview.collider_lines("statue").is_empty());
         assert!(preview.collider_lines("wall").is_empty());
+    }
+
+    #[test]
+    fn a_material_is_seen_while_it_changes_and_freed_when_nothing_has_it() {
+        let Some(gpu) = gpu() else { return };
+        let folder = Folder::new("preview-material");
+        let bark = MaterialFile::from_recipe(RecipeKind::Bark);
+        for name in ["a", "b"] {
+            write(&folder, &format!("{name}.material.ron"), &bark);
+        }
+        let has = |name: &str| {
+            let surface = format!("Surface(path: \"{name}.material.ron\")");
+            folder.scene(&format!(
+                "(id: \"box\", components: [Shape(Cube), {surface}]),"
+            ))
+        };
+        let document = has("a");
+        let mut renderer = renderer(&gpu);
+        let mut preview = Preview::new(&document);
+        // Without its material until it comes.
+        assert_eq!(preview.scene(None).objects.len(), 1);
+        finish(&mut preview, &gpu, &mut renderer);
+        let first = preview.scene(None).meshes[0].material;
+        let shot = preview.scene(None).camera.shot;
+        let print = preview.fingerprints.clone();
+
+        let mut show = |preview: &mut Preview, material: &MaterialFile, draft: bool| {
+            let path = "a.material.ron";
+            let shown = preview.show_material(path, material, draft, &gpu, &mut renderer);
+            shown.unwrap();
+            // Whether something has to be made for it.
+            let waits = preview.stale.contains(path);
+            finish(preview, &gpu, &mut renderer);
+            waits
+        };
+        // As it is in the file already.
+        assert!(!show(&mut preview, &bark, false));
+        let tinted = MaterialFile {
+            color: [0.5, 0.1, 0.1],
+            ..bark.clone()
+        };
+        assert!(!show(&mut preview, &tinted, true));
+        assert_ne!(preview.fingerprints, print);
+        let mut other = tinted.clone();
+        if let Texture::Recipe(recipe) = &mut other.texture {
+            recipe.seed += 1.0;
+        }
+        assert!(show(&mut preview, &other, true));
+        // The draft does not stay.
+        assert!(show(&mut preview, &other, false));
+        assert!(!show(&mut preview, &other, true));
+        let scene = preview.scene(None);
+        assert_eq!(scene.meshes[0].material, first);
+        assert_ne!(scene.camera.shot, shot);
+        let mut broken = other.clone();
+        broken.texture = Texture::Images(Images {
+            color: "none.png".to_owned(),
+            ..Images::default()
+        });
+        assert!(show(&mut preview, &broken, false));
+        assert!(preview.material_errors()["a.material.ron"].contains("none.png"));
+        assert_eq!(preview.scene(None).meshes[0].material, first);
+        assert!(!show(&mut preview, &other, false));
+        assert!(preview.material_errors().is_empty());
+
+        preview.reload_material("a.material.ron");
+        finish(&mut preview, &gpu, &mut renderer);
+        assert_eq!(preview.fingerprints, print);
+
+        preview.sync(&has("b"));
+        finish(&mut preview, &gpu, &mut renderer);
+        let paths: Vec<_> = preview.materials.paths().collect();
+        assert_eq!(paths, ["b.material.ron"]);
+        assert_ne!(preview.scene(None).meshes[0].material, first);
     }
 }

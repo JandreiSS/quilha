@@ -10,6 +10,7 @@ use quilha_assets::{
 };
 use quilha_render::{Gpu, MeshInstance, Renderer};
 
+use super::surfaces::missing_part;
 use super::{
     Animation, ComponentData, ComponentKind, Document, Model, Problem, SceneError, SceneErrors,
 };
@@ -25,10 +26,12 @@ pub struct GpuModel {
     /// Placed relative to the entity. `pose` is an index to the skins of `rig`.
     pub(super) parts: Vec<MeshInstance>,
     pub(super) rig: Option<Rig>,
+    /// The name of the material of each part.
+    pub(super) materials: Vec<String>,
 }
 
-/// The [`fingerprint`](quilha_assets::Model::fingerprint) of models by
-/// [`Model::path`].
+/// A number for the content of each model and material file, by the path in the
+/// scene. See [`fingerprint`](quilha_assets::Model::fingerprint).
 pub(crate) type Fingerprints = HashMap<String, u64>;
 
 /// Models on the CPU by [`Model::path`]: what physics needs of them.
@@ -145,7 +148,14 @@ pub(super) fn send(
     })?;
     model.images = Vec::new();
     let rig = Rig::of(model);
-    Ok(GpuModel { parts, rig })
+    let names = model.material_names();
+    let instances = model.instances.iter();
+    let materials = instances.map(|instance| names[instance.material].clone());
+    Ok(GpuModel {
+        parts,
+        rig,
+        materials: materials.collect(),
+    })
 }
 
 /// What is wrong with [`Animation::clip`], if anything. `path` is the one of the
@@ -182,11 +192,14 @@ pub(super) fn wrong_case(file: &Path) -> Option<String> {
 }
 
 /// Reads every model and clip file of the scene and reports all that do not load
-/// or do not go together, and the clips that they do not have. Needs no GPU.
+/// or do not go together, and the clips and parts that they do not have. Needs no
+/// GPU.
 pub fn check_models(document: &Document) -> Result<(), SceneErrors> {
     let folder = document.path().and_then(Path::parent);
     let folder = folder.unwrap_or(Path::new(""));
-    let mut results: HashMap<&str, Result<Option<Rig>, String>> = HashMap::new();
+    // Its skeleton and the names of its parts.
+    type Read = Result<(Option<Rig>, Vec<String>), String>;
+    let mut results: HashMap<&str, Read> = HashMap::new();
     let mut moves: HashMap<(&str, &str), Result<(), String>> = HashMap::new();
     let mut errors = Vec::new();
     for entity in document.entities() {
@@ -197,13 +210,25 @@ pub fn check_models(document: &Document) -> Result<(), SceneErrors> {
             let result = results.entry(&model.path).or_insert_with(|| {
                 let file = folder.join(&model.path);
                 match load_gltf(&file) {
-                    Ok(model) => wrong_case(&file).map_or_else(|| Ok(Rig::of(&model)), Err),
+                    Ok(model) => wrong_case(&file)
+                        .map_or_else(|| Ok((Rig::of(&model), model.material_names())), Err),
                     Err(error) => Err(error.to_string()),
                 }
             });
+            if let (Ok((_, names)), Some(ComponentData::Surface(surface))) =
+                (&*result, entity.component(ComponentKind::Surface))
+            {
+                let parts = surface.parts.keys();
+                let missing = parts.filter_map(|part| missing_part(part, &model.path, names));
+                errors.extend(missing.map(|problem| SceneError {
+                    file: document.path().map(Path::to_owned),
+                    entity: Some(entity.id.clone()),
+                    ..problem.into()
+                }));
+            }
             let problem = match (result, entity.component(ComponentKind::Animation)) {
                 (Err(message), _) => Problem::BadModel(message.clone()),
-                (Ok(Some(rig)), Some(ComponentData::Animation(animation))) => {
+                (Ok((Some(rig), _)), Some(ComponentData::Animation(animation))) => {
                     let key = (model.path.as_str(), animation.file.as_str());
                     let read = moves.entry(key).or_insert_with(|| {
                         if animation.file.is_empty() {
@@ -224,7 +249,7 @@ pub fn check_models(document: &Document) -> Result<(), SceneErrors> {
                         },
                     }
                 }
-                (Ok(None), Some(_)) => {
+                (Ok((None, _)), Some(_)) => {
                     tracing::warn!(
                         "entity \"{}\": its Animation does nothing, as {:?} has no skin. Export \
                          the model with its skeleton, or remove the Animation",

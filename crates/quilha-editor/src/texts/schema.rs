@@ -211,6 +211,12 @@ fn known_component(name: &str) -> Option<Words> {
             "Material",
             "A aparência da superfície de uma forma.",
         ),
+        "Surface" => words(
+            "Surface",
+            "Superfície",
+            "Materiais de arquivos, para a forma ou o modelo da entidade. Tomam o lugar do \
+             componente Material e dos materiais do modelo.",
+        ),
         "Model" => words(
             "Model",
             "Modelo",
@@ -463,6 +469,129 @@ fn known_field(component: &str, field: &str) -> Option<Words> {
             "Grid",
             "Grade",
             "Desenha uma grade de um metro, alinhada ao mundo. Serve de régua em pisos.",
+        ),
+
+        ("Surface", "path") => words(
+            "Material",
+            "Material",
+            "Um arquivo .material.ron para o objeto todo, a partir da pasta do arquivo da cena e \
+             escrito com /. Vazio mantém os materiais do modelo.",
+        ),
+        ("Surface", "parts") => words(
+            "Parts",
+            "Partes",
+            "Outros arquivos para algumas partes do modelo, pelo nome do material que cada uma \
+             tem nele. Um vazio mantém esse material.",
+        ),
+
+        // Of a material file, which is not a component.
+        ("MaterialFile", "color") => words(
+            "Color",
+            "Cor",
+            "RGB linear. Multiplica a textura: o branco a deixa como é.",
+        ),
+        ("MaterialFile", same @ ("roughness" | "metallic")) => {
+            return known_field("Material", same);
+        }
+        ("MaterialFile", "emissive") => words(
+            "Emission",
+            "Emissão",
+            "Luz que a superfície emite por si mesma, em RGB linear.",
+        ),
+        ("MaterialFile", "size") => measure(
+            "Texture size",
+            "Tamanho",
+            " m",
+            "Metros que a textura cobre antes de se repetir, a partir de 0,01. Com 0, ela segue a \
+             malha, como precisam as folhas e os modelos pintados para as próprias imagens.",
+        ),
+        ("MaterialFile", "bumps") => measure(
+            "Bumps",
+            "Relevo",
+            " ×",
+            "Quão fundo o relevo parece: 0 é liso e 1 é como a textura o tem.",
+        ),
+        ("MaterialFile", "cutoff") => words(
+            "Holes",
+            "Recorte",
+            "Partes da textura menos opacas que isto viram buracos. Com 0, não há buracos.",
+        ),
+        ("MaterialFile", "double_sided") => words(
+            "Both sides",
+            "Dois lados",
+            "Mostra também o verso, como em folhas e tecidos.",
+        ),
+        ("Recipe", "seed") => words(
+            "Seed",
+            "Semente",
+            "Outra semente dá outra textura do mesmo tipo.",
+        ),
+        ("Recipe", "pixels") => words(
+            "Detail",
+            "Detalhe",
+            "Pixels de cada lado: 128, 256, 512, 1024 ou 2048. Com mais, demora mais e ocupa \
+             mais memória.",
+        ),
+        ("Recipe", "scale") => words(
+            "Pieces",
+            "Elementos",
+            "Quantas placas, blocos, anéis ou nervuras há de lado a lado.",
+        ),
+        ("Recipe", "stretch") => measure(
+            "Stretch",
+            "Alongamento",
+            " ×",
+            "Quanto o desenho é mais comprido que largo.",
+        ),
+        ("Recipe", "relief") => words(
+            "Depth",
+            "Profundidade",
+            "Do ponto mais baixo ao mais alto, em partes do lado da textura.",
+        ),
+        ("Recipe", "dark") => words(
+            "Low color",
+            "Cor do fundo",
+            "Cor do que é fundo, em RGB linear.",
+        ),
+        ("Recipe", "light") => words(
+            "High color",
+            "Cor do alto",
+            "Cor do que é alto, em RGB linear.",
+        ),
+        ("Recipe", "roughness") => return known_field("Material", "roughness"),
+        ("Recipe", "accent") => words("Accent", "Destaque", "Cor do destaque, em RGB linear."),
+        ("Recipe", "accent_amount") => words(
+            "Accent amount",
+            "Quantidade",
+            "Mais ou menos quanto do destaque existe.",
+        ),
+        ("Images", "color") => words("Color", "Cor", "A cor, com os buracos na transparência."),
+        ("Images", "normal") => words(
+            "Bumps (normal)",
+            "Relevo (normal)",
+            "O relevo, como mapa de normais com o verde para cima (OpenGL).",
+        ),
+        ("Images", "flip_normal") => words(
+            "Flip bumps",
+            "Inverter relevo",
+            "O mapa de normais tem o verde para baixo (DirectX).",
+        ),
+        ("Images", "height") => words(
+            "Height",
+            "Altura",
+            "O branco é alto. Sem mapa de normais, o relevo sai daqui.",
+        ),
+        ("Images", "occlusion") => words(
+            "Occlusion",
+            "Oclusão",
+            "O preto é fresta, aonde chega menos da luz em volta.",
+        ),
+        ("Images", "roughness") => words("Roughness", "Rugosidade", "O branco é fosco."),
+        ("Images", "metallic") => words("Metallic", "Metálico", "O branco é metal."),
+        ("Images", "emissive") => words(
+            "Emission",
+            "Emissão",
+            "O que emite luz. Multiplica a Emissão do material, a não ser que ela seja 0.",
         ),
 
         ("Model", "path") => words(
@@ -816,6 +945,21 @@ mod tests {
                 check(
                     format!("{name}({})", v.name),
                     known_variant(name, v.name),
+                    about,
+                );
+            }
+        }
+        use quilha_engine::scene::{Images, MaterialFile, Recipe};
+        for (name, fields) in [
+            ("MaterialFile", MaterialFile::fields()),
+            ("Images", Images::fields()),
+            ("Recipe", Recipe::fields()),
+        ] {
+            for f in &fields {
+                let about = about_field(english, name, f);
+                check(
+                    format!("{name}.{}", f.name),
+                    known_field(name, f.name),
                     about,
                 );
             }

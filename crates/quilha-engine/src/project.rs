@@ -13,7 +13,10 @@ use std::path::{Component, Path, PathBuf};
 use quilha_assets::{AssetError, referenced_files};
 use thiserror::Error;
 
-use crate::scene::{ComponentData, Document, Problem, SceneError, SceneErrors, light_path};
+use crate::scene::{
+    ComponentData, Document, MATERIAL_EXTENSION, MaterialFile, Problem, SceneError, SceneErrors,
+    Texture, light_path,
+};
 
 /// The most files and folders [`Project::assets`] looks at.
 const MAX_ENTRIES: usize = 10_000;
@@ -50,6 +53,8 @@ pub enum AssetKind {
     Image,
     /// A `.clip` file, for `Animation`.
     Clips,
+    /// A `.material.ron` file, for `Surface`.
+    Material,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,8 +116,18 @@ impl Project {
         Ok(path)
     }
 
-    /// The scenes, models, clips, input scripts and images, sorted by path. Links are not
-    /// followed, and `target` and what starts with a dot are left out.
+    /// As [`Self::writable`], for a material.
+    pub fn writable_material(&self, text: &str) -> Result<PathBuf, ProjectError> {
+        let file = self.writable(text, "ron")?;
+        if text.ends_with(MATERIAL_EXTENSION) {
+            return Ok(file);
+        }
+        let reason = format!("does not end in {MATERIAL_EXTENSION}. Use a file name that does");
+        Err(refused(text, &reason))
+    }
+
+    /// The scenes, models, clips, input scripts, images and materials, sorted by path.
+    /// Links are not followed, and `target` and what starts with a dot are left out.
     pub fn assets(&self) -> Vec<Asset> {
         let mut assets = Vec::new();
         let mut folders = vec![String::new()];
@@ -193,6 +208,50 @@ impl Project {
         self.path_from(scene, clips, &["clip"], refusal)
     }
 
+    /// A path of `Surface` for a material of the project used in `scene`.
+    pub fn material_path(&self, scene: &Path, material: &str) -> Result<String, ProjectError> {
+        let refusal = "is not a material. Use a .material.ron file";
+        if !material.ends_with(MATERIAL_EXTENSION) {
+            return Err(refused(material, refusal));
+        }
+        self.path_from(scene, material, &["ron"], refusal)
+    }
+
+    /// A path of the images of the material at `material` for an image of the project.
+    pub fn texture_path(&self, material: &Path, image: &str) -> Result<String, ProjectError> {
+        self.path_from(
+            material,
+            image,
+            &["png"],
+            "is not an image. Use a .png file",
+        )
+    }
+
+    /// Where a path of `Surface`, of the scene at `scene`, is from the project folder.
+    /// `None` if it leaves the project.
+    pub fn from_scene(&self, scene: &Path, path: &str) -> Option<String> {
+        let parts = join_inside(&self.folder_of(scene)?, Path::new(path))?;
+        let parts: Option<Vec<&str>> = parts.iter().map(|part| part.to_str()).collect();
+        Some(parts?.join("/"))
+    }
+
+    /// The images of a material that will be at `file`, a path of the project, do not
+    /// leave it.
+    pub fn check_material(&self, file: &Path, material: &MaterialFile) -> Result<(), Problem> {
+        let Texture::Images(images) = &material.texture else {
+            return Ok(());
+        };
+        let folder = self
+            .folder_of(file)
+            .ok_or_else(|| Problem::OutsideProject(format!("the material {OUTSIDE}")))?;
+        for (field, path) in images.paths() {
+            if !path.is_empty() {
+                self.check_file(&folder, &format!("texture.{field}"), path)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The way from the folder of `scene` to a file of the project.
     fn path_from(
         &self,
@@ -225,7 +284,7 @@ impl Project {
     }
 
     /// Every file the scene would read is inside: models, what a .gltf refers
-    /// to, images, light. A file that does not exist is left for whoever loads it.
+    /// to, images, materials, light. A file that does not exist is left for whoever loads it.
     pub fn check_references(&self, document: &Document) -> Result<(), SceneErrors> {
         let scene = document.path();
         let error = |entity: Option<&str>, problem| SceneError {
@@ -273,6 +332,14 @@ impl Project {
                 {
                     errors.push(error(Some(&entity.id), problem.clone()));
                 }
+                if let ComponentData::Surface(surface) = data {
+                    for path in surface.paths() {
+                        let check = || self.check_material_file(&folder, path);
+                        if let Err(problem) = checked.entry(path).or_insert_with(check) {
+                            errors.push(error(Some(&entity.id), problem.clone()));
+                        }
+                    }
+                }
                 if let ComponentData::Sprite(sprite) = data
                     && let Err(problem) = self.check_file(&folder, "Sprite.image", &sprite.image)
                 {
@@ -285,6 +352,22 @@ impl Project {
         } else {
             Err(SceneErrors(errors))
         }
+    }
+
+    /// A material of a scene in `folder`, and its images.
+    fn check_material_file(&self, folder: &[OsString], text: &str) -> Result<(), Problem> {
+        let (_, file) = self.check_file(folder, "Surface", text)?;
+        if !file.is_file() {
+            return Ok(());
+        }
+        let (material, _) = MaterialFile::open(&file)
+            .map_err(|error| Problem::BadMaterial(self.hide_root(&error.to_string())))?;
+        // From the folder that the path resolves to, without its `..`.
+        let parts = join_inside(folder, Path::new(text));
+        let file = self
+            .root
+            .join(parts.into_iter().flatten().collect::<PathBuf>());
+        self.check_material(&file, &material)
     }
 
     /// A path of a scene in `folder`, written in `field`, does not leave the
@@ -441,7 +524,7 @@ impl Project {
     }
 
     /// Takes the folder of the project out of a message of another module.
-    fn hide_root(&self, message: &str) -> String {
+    pub fn hide_root(&self, message: &str) -> String {
         let root = self.root.display().to_string();
         // A relative one shows nothing, and could be part of any word.
         if !self.root.is_absolute() {
@@ -574,6 +657,10 @@ fn kind_of(path: &Path) -> Option<AssetKind> {
     }
     if !has_extension(path, &["ron"]) {
         return None;
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if name.ends_with(MATERIAL_EXTENSION) {
+        return Some(AssetKind::Material);
     }
     let mut head = Vec::new();
     fs::File::open(path)
@@ -1078,5 +1165,63 @@ mod tests {
         assert!(of("a.ron", "a.txt").is_err());
         assert!(of("a.ron", "../outside/boat.glb").is_err());
         assert!(of("../a.ron", "assets/boat.glb").is_err());
+    }
+
+    #[test]
+    fn materials_and_their_images_stay_inside() {
+        let temp = Temp::new("materials");
+        let material = |image: &str| format!("(version: 1, texture: Images(color: \"{image}\"))");
+        temp.write("outside/a.png", "x");
+        temp.write("outside/a.material.ron", "(version: 1)");
+        temp.write(
+            "project/materials/good.material.ron",
+            material("../art/a.png"),
+        );
+        temp.write(
+            "project/materials/bad.material.ron",
+            material("../../outside/a.png"),
+        );
+        temp.write("project/materials/broken.material.ron", "x");
+        let check = |path: &str| {
+            let text = format!(
+                "(version: 1, entities: [(id: \"box\", components: [Shape(Cube), \
+                 Surface(path: \"{path}\")])])"
+            );
+            let scene = temp.base.join("project/scenes/a.ron");
+            let document = Document::from_text(&text, &scene).unwrap();
+            let checked = temp.project.check_references(&document);
+            checked.map_err(|errors| errors.to_string())
+        };
+        check("../materials/good.material.ron").unwrap();
+        // For whoever loads it.
+        check("../materials/none.material.ron").unwrap();
+        for (path, expected) in [
+            ("../materials/bad.material.ron", "outside/a.png"),
+            ("../../outside/a.material.ron", "leads out"),
+            ("../materials/broken.material.ron", "broken.material.ron"),
+        ] {
+            let error = check(path).unwrap_err();
+            assert!(error.contains(expected), "{path}: {error}");
+            let root = temp.base.display().to_string();
+            assert!(!error.contains(&root), "shows the folder: {error}");
+        }
+        let found = temp.project.assets();
+        let materials = found
+            .iter()
+            .filter(|asset| asset.kind == AssetKind::Material);
+        assert_eq!(materials.count(), 3);
+        let scene = temp.base.join("project/scenes/a.ron");
+        let project = &temp.project;
+        let path = project
+            .material_path(&scene, "materials/good.material.ron")
+            .unwrap();
+        assert_eq!(path, "../materials/good.material.ron");
+        assert_eq!(
+            project.from_scene(&scene, &path).unwrap(),
+            "materials/good.material.ron"
+        );
+        assert_eq!(project.from_scene(&scene, "../../a.material.ron"), None);
+        temp.write("project/scenes/b.ron", "(version: 1, entities: [])");
+        assert!(project.material_path(&scene, "scenes/b.ron").is_err());
     }
 }

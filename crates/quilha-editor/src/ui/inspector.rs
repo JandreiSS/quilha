@@ -1,30 +1,31 @@
 //! The components of the selection, at the right.
 //!
 //! Every control comes from [`schema`], so a component made later can be edited
-//! without a change here. Only three fields get a list of what fits in them:
-//! `Model.path`, `Sprite.image` and `Animation.clip`.
+//! without a change here. Only some fields get a list of what fits in them:
+//! `Model.path`, `Sprite.image`, `Animation.clip` and those of `Surface`.
 
 use egui::{
     Align, Color32, ComboBox, Layout, Popup, PopupCloseBehavior, Rect, Response, RichText,
     ScrollArea, Sense, Ui, pos2, vec2,
 };
-use quilha_engine::AssetKind;
 use quilha_engine::scene::{
     Command, ComponentData, ComponentKind, ComponentSchema, EntityRecord, FieldSchema, FieldValue,
-    LightStatus, Model, Problem, SceneErrors, Sprite, Transform, schema,
+    LightStatus, Model, Problem, SceneErrors, Sprite, Surface, Transform, schema,
 };
+use quilha_engine::{Asset, AssetKind, ProjectError};
 
 use super::assets::Assets;
 use super::icons::{self, Icon};
+use super::material::MaterialPanel;
 use super::widgets::{self, Change, Item, Number};
 use super::{Pass, Tab, hierarchy, name_of, salted, theme, toolbar};
-use crate::state::{Edit, Editor, Level, TextPlace, adding};
-use crate::texts::{self, Language, label, note};
+use crate::state::{Edit, Editor, Level, TextPlace, UsedMaterial, adding, material_name};
+use crate::texts::{self, Language, Text, label, note};
 
 /// Of the names of fields. The values take the rest.
 const LABELS: f32 = 122.0;
 /// Of the number next to a slider.
-const NUMBER: f32 = 66.0;
+pub const NUMBER: f32 = 66.0;
 
 #[derive(Default)]
 pub struct Inspector {
@@ -37,6 +38,8 @@ pub struct Inspector {
     search_new: String,
     /// The field of `search_new` had the focus once.
     searching: bool,
+    /// Takes the place of all of it while a material is open.
+    material: MaterialPanel,
 }
 
 /// A component of the selection.
@@ -51,6 +54,9 @@ struct Section<'a> {
 
 impl Inspector {
     pub fn show(&mut self, ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets) {
+        if pass.editor.material().is_some() {
+            return self.material.show(ui, pass, assets);
+        }
         let language = pass.language;
         ui.horizontal(|ui| {
             ui.set_min_height(theme::ROW);
@@ -60,7 +66,7 @@ impl Inspector {
         let selected = pass.editor.selection();
         let record = selected.and_then(|id| pass.editor.document().entity(id));
         let Some(record) = record.cloned() else {
-            return summary(ui, pass);
+            return summary(ui, pass, assets);
         };
         let id = salted(&["inspector", "search"]);
         let hint = label::SEARCH_FIELD.get(language);
@@ -130,6 +136,17 @@ impl Inspector {
                         if let Some(path) = model {
                             let component = ComponentData::Model(Model { path });
                             set(pass, &record.id, component);
+                            ui.close();
+                        }
+                    } else if kind == ComponentKind::Surface {
+                        ui.label(theme::title(label::CHOOSE_MATERIAL.get(language)));
+                        let mark = "inspector/add/material";
+                        if let Some(path) = choose_material(ui, pass, assets, mark, None) {
+                            let surface = Surface {
+                                path,
+                                ..Surface::default()
+                            };
+                            set(pass, &record.id, ComponentData::Surface(surface));
                             ui.close();
                         }
                     } else {
@@ -267,7 +284,7 @@ fn attempt(
 /// Whether the list of files has to be asked for one before the component.
 fn needs_file(record: &EntityRecord, kind: ComponentKind) -> bool {
     match kind {
-        ComponentKind::Model | ComponentKind::Sprite => true,
+        ComponentKind::Model | ComponentKind::Sprite | ComponentKind::Surface => true,
         ComponentKind::SpriteAnimation => record.component(ComponentKind::Sprite).is_none(),
         _ => false,
     }
@@ -385,7 +402,7 @@ fn offer_line(ui: &mut Ui, (icon, color): (Icon, Color32), name: &str, about: &s
 }
 
 /// How the scene is, while nothing is selected.
-fn summary(ui: &mut Ui, pass: &mut Pass<'_>) {
+fn summary(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets) {
     let language = pass.language;
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
@@ -481,6 +498,9 @@ fn summary(ui: &mut Ui, pass: &mut Pass<'_>) {
                 }
             }
         });
+        if !flat {
+            materials(ui, pass, assets);
+        }
         theme::card().show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let title = if flat {
@@ -526,6 +546,72 @@ fn summary(ui: &mut Ui, pass: &mut Pass<'_>) {
         ui.vertical_centered(|ui| {
             ui.label(theme::small(note::PICK_SOMETHING.get(language)));
         });
+    });
+}
+
+/// The materials of the scene, each with a way to put another in all of its places.
+fn materials(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets) {
+    let language = pass.language;
+    let uses = pass.editor.materials_in_use();
+    if uses.is_empty() {
+        return;
+    }
+    theme::card().show(ui, |ui| {
+        ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
+        ui.label(theme::title(label::MATERIALS.get(language)));
+        for (at, used) in uses.iter().enumerate() {
+            let mark = format!("summary/material/{at}");
+            let (name, about, color) = match &used.material {
+                UsedMaterial::File(path) => (
+                    material_name(path).to_owned(),
+                    path.clone(),
+                    icons::MATERIAL.1,
+                ),
+                UsedMaterial::OfModel { model, part } => (part.clone(), model.clone(), theme::WEAK),
+                UsedMaterial::Own(material) => {
+                    let name = texts::component(language, ComponentKind::Material.name());
+                    (
+                        name.to_owned(),
+                        String::new(),
+                        widgets::preview(material.color),
+                    )
+                }
+            };
+            let users = texts::material_users(language, used.entities.len());
+            let tip = [about, users].join("\n");
+            ui.horizontal(|ui| {
+                let size = vec2(ui.available_width() - 30.0, theme::ROW);
+                let line = ui.allocate_ui(size, |ui| {
+                    let count = used.entities.len().to_string();
+                    let item = Item {
+                        icon: Some((icons::MATERIAL.0, color)),
+                        keys: &count,
+                        ..Item::new(icons::MATERIAL.0, &name)
+                    };
+                    item.show(ui, pass, &mark).on_hover_text(tip.trim())
+                });
+                if line.inner.clicked() {
+                    pass.edits.push(match &used.material {
+                        UsedMaterial::File(path) => Edit::OpenMaterial(path.clone()),
+                        _ => Edit::Select(used.entities.first().cloned()),
+                    });
+                }
+                let tip = note::SWAP_HELP.get(language);
+                let swap = widgets::icon_button(ui, Icon::Down, tip, true, false);
+                let mark = format!("{mark}/swap");
+                pass.mark(ui, &mark, &swap);
+                Popup::menu(&swap).show(|ui| {
+                    ui.set_width(340.0);
+                    ui.label(theme::title(label::CHOOSE_MATERIAL.get(language)));
+                    if let Some(to) = list_materials(ui, pass, assets, &mark) {
+                        pass.edits.push(Edit::SwapMaterial {
+                            from: used.material.clone(),
+                            to,
+                        });
+                    }
+                });
+            });
+        }
     });
 }
 
@@ -643,14 +729,14 @@ pub fn choose_parent(
 }
 
 /// Of a list to choose from.
-fn chevron(ui: &Ui, rect: Rect, visuals: &egui::style::WidgetVisuals, _open: bool) {
+pub fn chevron(ui: &Ui, rect: Rect, visuals: &egui::style::WidgetVisuals, _open: bool) {
     let color = visuals.fg_stroke.color;
     icons::paint(ui.painter(), Icon::Down, rect.center(), 14.0, color);
 }
 
 /// A name at the left and its control at the right, in the same columns
 /// everywhere.
-fn row(ui: &mut Ui, label: &str, unit: &str, tip: &str, control: impl FnOnce(&mut Ui)) {
+pub fn row(ui: &mut Ui, label: &str, unit: &str, tip: &str, control: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let size = vec2(LABELS, theme::ROW);
@@ -866,15 +952,18 @@ impl Section<'_> {
         let name = texts::field(language, kind.name(), field.name);
         // Three numbers have no room for it.
         let unit = match value {
-            FieldValue::Vec3(_) => lone_unit(kind, field),
+            FieldValue::Vec3(_) => lone_unit(kind.name(), field),
             _ => "",
         };
-        let tip = tip(language, kind, field);
+        if let FieldValue::Map(parts) = &value {
+            return self.parts(ui, pass, assets, &mark, parts);
+        }
+        let tip = tip(language, kind.name(), field);
         row(ui, name, unit, &tip, |ui| match value {
             FieldValue::Number(value) => {
                 let mut width = ui.available_width();
                 let mut changes = Vec::new();
-                if let Some(range) = slides(kind, field) {
+                if let Some(range) = slides(kind.name(), field) {
                     let line = width - NUMBER - ui.spacing().item_spacing.x;
                     let id = salted(&[self.entity, &mark, "slider"]);
                     changes = widgets::slider(ui, pass, &mark, id, value, range, line);
@@ -895,6 +984,7 @@ impl Section<'_> {
             }
             FieldValue::Vec3(value) => self.vec3(ui, pass, &mark, field, value, bad),
             FieldValue::Text(value) => self.text(ui, pass, assets, &mark, field, &value),
+            FieldValue::Map(_) => {}
         });
         let place = TextPlace::Field(kind, field.name);
         if widgets::typed(pass, self.entity, place, "").1 {
@@ -923,7 +1013,7 @@ impl Section<'_> {
             limits: [field.min, field.max],
             letter,
             unit: match letter {
-                Some(_) if !lone_unit(self.data.kind(), field).is_empty() => "",
+                Some(_) if !lone_unit(self.data.kind().name(), field).is_empty() => "",
                 _ => texts::unit(self.data.kind().name(), field.name),
             },
             wrong,
@@ -995,12 +1085,19 @@ impl Section<'_> {
         let is_clip = kind == ComponentKind::Animation && field.name == "clip";
         let is_image = kind == ComponentKind::Sprite && field.name == "image";
         let is_moves = kind == ComponentKind::Animation && field.name == "file";
-        let listed = is_model || is_clip || is_image || is_moves;
-        let list = if listed { 34.0 } else { 0.0 };
+        let is_material = kind == ComponentKind::Surface && field.name == "path";
+        let listed = is_model || is_clip || is_image || is_moves || is_material;
+        let list = match (listed, is_material) {
+            (true, true) => 68.0,
+            (true, false) => 34.0,
+            _ => 0.0,
+        };
         let hint = if is_clip {
             label::FIRST_CLIP.get(language)
         } else if is_moves {
             label::CLIPS_OF_MODEL.get(language)
+        } else if is_material {
+            label::OF_THE_MODEL.get(language)
         } else {
             ""
         };
@@ -1031,11 +1128,18 @@ impl Section<'_> {
                 } else if is_moves {
                     ui.set_width(380.0);
                     choose_moves(ui, pass, assets, &list, value)
+                } else if is_material {
+                    ui.set_width(380.0);
+                    let none = label::NO_MATERIAL.get(language);
+                    choose_material(ui, pass, assets, &list, Some((value, none)))
                 } else {
                     self.choose_clip(ui, pass, &list, value)
                 };
                 chosen = found;
             });
+        }
+        if is_material {
+            edit_material(ui, pass, mark, value);
         }
         if chosen.is_some() && pass.editor.typed().is_some() {
             // It takes the place of what was typed.
@@ -1053,6 +1157,83 @@ impl Section<'_> {
                 }
                 _ => self.put(pass, field.name, FieldValue::Text(text)),
             }
+        }
+    }
+
+    /// A material for each part of the model.
+    fn parts(
+        &self,
+        ui: &mut Ui,
+        pass: &mut Pass<'_>,
+        assets: &Assets,
+        mark: &str,
+        parts: &std::collections::BTreeMap<String, String>,
+    ) {
+        let language = pass.language;
+        let mut names = pass.editor.preview().part_names(self.entity);
+        // Also the ones that the model does not have, to take them out.
+        for name in parts.keys() {
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        let caption = texts::field(language, "Surface", "parts");
+        let caption = ui.label(theme::small(caption).font(theme::strong(11.0)));
+        pass.mark(ui, mark, &caption);
+        if names.is_empty() {
+            ui.label(theme::small(note::PARTS_OF_MODELS.get(language)));
+        }
+        let whole = match self.data {
+            ComponentData::Surface(surface) => surface.path.as_str(),
+            _ => "",
+        };
+        for name in names {
+            let mark = format!("{mark}/{name}");
+            let own = parts.get(&name).map_or("", String::as_str);
+            let none = if own.is_empty() && !whole.is_empty() && !parts.contains_key(&name) {
+                material_name(whole)
+            } else {
+                label::OF_THE_MODEL.get(language)
+            };
+            row(ui, &name, "", &name, |ui| {
+                let width = ui.available_width() - 34.0;
+                let chosen = ui
+                    .allocate_ui(theme::field(width), |ui| {
+                        choose_file(
+                            ui,
+                            pass,
+                            &assets.of(AssetKind::Material),
+                            &mark,
+                            (own, none),
+                            note::NO_MATERIALS,
+                            scene_material,
+                        )
+                    })
+                    .inner;
+                edit_material(ui, pass, &mark, own);
+                if let Some(path) = chosen {
+                    let mut parts = parts.clone();
+                    if path.is_empty() {
+                        parts.remove(&name);
+                    } else {
+                        parts.insert(name.clone(), path);
+                    }
+                    self.put(pass, "parts", FieldValue::Map(parts));
+                }
+            });
+        }
+        for text in problems(
+            language,
+            pass.editor,
+            self.entity,
+            ComponentKind::Surface,
+            Some("parts"),
+        ) {
+            wrong(ui, pass, mark, &text);
+        }
+        let record = pass.editor.document().entity(self.entity);
+        if record.is_some_and(|it| it.component(ComponentKind::Material).is_some()) {
+            ui.label(theme::small(note::MATERIAL_UNUSED.get(language)));
         }
     }
 
@@ -1112,6 +1293,139 @@ impl Section<'_> {
             set(pass, self.entity, component);
         }
     }
+}
+
+/// Opens the material that a scene has at `path`.
+fn edit_material(ui: &mut Ui, pass: &mut Pass<'_>, mark: &str, path: &str) {
+    let file = Some(path).filter(|path| !path.is_empty());
+    let file = file.and_then(|path| pass.editor.material_from_scene(path));
+    let tip = label::OPEN_MATERIAL.get(pass.language);
+    let edit = widgets::icon_button(ui, Icon::Rename, tip, file.is_some(), false);
+    pass.mark(ui, &format!("{mark}/edit"), &edit);
+    if let Some(file) = file.filter(|_| edit.clicked()) {
+        pass.edits.push(Edit::OpenMaterial(file));
+    }
+}
+
+/// The path that a material of the project has in the scene.
+fn scene_material(pass: &Pass<'_>, material: &str) -> Result<String, ProjectError> {
+    // Without a file there is no list to choose from.
+    let scene = pass.editor.document().path().unwrap_or("x.ron".as_ref());
+    pass.editor.project().material_path(scene, material)
+}
+
+/// The materials of the project. Returns the path that one has in the scene. With
+/// the one that is there now and the name of having none, that is a choice too.
+fn choose_material(
+    ui: &mut Ui,
+    pass: &mut Pass<'_>,
+    assets: &Assets,
+    mark: &str,
+    now: Option<(&str, &str)>,
+) -> Option<String> {
+    if pass.editor.document().path().is_none() {
+        ui.label(note::MATERIAL_NEEDS_FILE.get(pass.language));
+        return None;
+    }
+    let files = assets.of(AssetKind::Material);
+    list_files(
+        ui,
+        pass,
+        &files,
+        mark,
+        now,
+        note::NO_MATERIALS,
+        scene_material,
+    )
+}
+
+/// The materials of the project, by their own paths.
+fn list_materials(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets, mark: &str) -> Option<String> {
+    if pass.editor.document().path().is_none() {
+        ui.label(note::MATERIAL_NEEDS_FILE.get(pass.language));
+        return None;
+    }
+    let files = assets.of(AssetKind::Material);
+    let itself = |_: &Pass<'_>, path: &str| Ok(path.to_owned());
+    list_files(ui, pass, &files, mark, None, note::NO_MATERIALS, itself)
+}
+
+/// Some files of the project, as a list that opens. `now` is the path that is there
+/// and what to say when it is empty. Returns another one, which may be empty.
+pub fn choose_file(
+    ui: &mut Ui,
+    pass: &mut Pass<'_>,
+    files: &[&Asset],
+    mark: &str,
+    (now, none): (&str, &str),
+    empty: Text,
+    path_of: impl Fn(&Pass<'_>, &str) -> Result<String, ProjectError>,
+) -> Option<String> {
+    let mut chosen = None;
+    let shown = now.rsplit('/').next().unwrap_or(now);
+    let shown = match shown {
+        "" => RichText::new(none).color(theme::WEAK),
+        name => RichText::new(material_name(name)),
+    };
+    let combo = ComboBox::from_id_salt(mark)
+        .selected_text(shown)
+        .width(ui.available_width())
+        .height(420.0)
+        .truncate()
+        .icon(chevron)
+        .show_ui(ui, |ui| {
+            ui.set_min_width(300.0);
+            chosen = list_files(ui, pass, files, mark, Some((now, none)), empty, path_of);
+        });
+    let response = combo.response;
+    let response = if now.is_empty() {
+        response
+    } else {
+        response.on_hover_text(now)
+    };
+    pass.mark(ui, mark, &response);
+    chosen.filter(|chosen| chosen != now)
+}
+
+fn list_files(
+    ui: &mut Ui,
+    pass: &mut Pass<'_>,
+    files: &[&Asset],
+    mark: &str,
+    now: Option<(&str, &str)>,
+    empty: Text,
+    path_of: impl Fn(&Pass<'_>, &str) -> Result<String, ProjectError>,
+) -> Option<String> {
+    let language = pass.language;
+    let mut chosen = None;
+    if let Some((now, none)) = now {
+        let item = Item::choice(none, now.is_empty());
+        if item.show(ui, pass, &format!("{mark}/")).clicked() {
+            chosen = Some(String::new());
+        }
+    }
+    if files.is_empty() {
+        ui.label(empty.get(language));
+    }
+    ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        for file in files {
+            let path = path_of(pass, &file.path);
+            let is_now = |(now, _): (&str, &str)| path.as_ref().is_ok_and(|path| path == now);
+            let item = Item {
+                enabled: path.is_ok(),
+                ..Item::choice(&file.path, now.is_some_and(is_now))
+            };
+            let mut response = item.show(ui, pass, &format!("{mark}/{}", file.path));
+            if let Err(error) = &path {
+                response = response.on_disabled_hover_text(texts::project_error(language, error));
+            }
+            if response.clicked() {
+                chosen = path.ok();
+            }
+        }
+    });
+    chosen
 }
 
 /// The images of the project. Returns the path that one has in the scene.
@@ -1275,27 +1589,31 @@ fn about(language: Language, schema: &ComponentSchema) -> String {
 /// The limits of a number that is easier to find by sliding than by typing: the
 /// ones that are close, and not by how many times.
 /// The unit that is told once, next to the name. Degrees fit after each number.
-fn lone_unit(kind: ComponentKind, field: &FieldSchema) -> &'static str {
-    match texts::unit(kind.name(), field.name) {
+fn lone_unit(owner: &str, field: &FieldSchema) -> &'static str {
+    match texts::unit(owner, field.name) {
         "°" => "",
         unit => unit,
     }
 }
 
-fn slides(kind: ComponentKind, field: &FieldSchema) -> Option<[f32; 2]> {
+pub fn slides(owner: &str, field: &FieldSchema) -> Option<[f32; 2]> {
     let (low, high) = (field.min?, field.max?);
-    let angle = texts::unit(kind.name(), field.name) == "°";
+    let angle = texts::unit(owner, field.name) == "°";
     let near = high - low <= 32.0 && (low <= 0.0 || high / low <= 100.0);
     (near || angle).then_some([low, high])
 }
 
-fn tip(language: Language, kind: ComponentKind, field: &FieldSchema) -> String {
-    let mut lines = vec![texts::about_field(language, kind.name(), field)];
+pub fn tip(language: Language, owner: &str, field: &FieldSchema) -> String {
+    let mut lines = vec![texts::about_field(language, owner, field)];
     if let (Some(min), Some(max)) = (field.min, field.max) {
-        let max = widgets::shown(max) + texts::unit(kind.name(), field.name);
+        let max = widgets::shown(max) + texts::unit(owner, field.name);
         lines.push(texts::limits(language, &widgets::shown(min), &max));
     }
-    let technical = format!("{}.{}", kind.name(), field.name);
+    let technical = match owner {
+        // They have no name in the file.
+        "MaterialFile" | "Recipe" | "Images" => field.name.to_owned(),
+        _ => format!("{owner}.{}", field.name),
+    };
     lines.push(texts::technical(language, &technical));
     lines.join("\n")
 }
@@ -1303,6 +1621,7 @@ fn tip(language: Language, kind: ComponentKind, field: &FieldSchema) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use quilha_engine::scene::{Images, MaterialFile, Recipe};
 
     /// A name that is cut would have to be guessed.
     #[test]
@@ -1321,11 +1640,20 @@ mod tests {
                             Some(FieldValue::Vec3(_))
                         );
                         // As `row` writes it.
-                        names.push(match lone_unit(kind, field) {
+                        names.push(match lone_unit(kind.name(), field) {
                             unit if vector && !unit.is_empty() => format!("{name}  {unit}"),
                             _ => name.to_owned(),
                         });
                     }
+                }
+                for (owner, fields) in [
+                    ("MaterialFile", MaterialFile::fields()),
+                    ("Recipe", Recipe::fields()),
+                    ("Images", Images::fields()),
+                ] {
+                    let fields = fields.iter();
+                    names
+                        .extend(fields.map(|it| texts::field(language, owner, it.name).to_owned()));
                 }
                 let labels = [label::NAME, label::ID, label::PARENT, label::KIND];
                 names.extend(labels.map(|label| label.get(language).to_owned()));

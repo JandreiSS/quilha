@@ -25,6 +25,12 @@ fn fraction(value: f32) -> f32 {
     value - value.floor()
 }
 
+/// How much of one thing shows over another, by which of the two is higher there: it
+/// comes out of the other instead of fading into it.
+fn above(height: f32, other: f32) -> f32 {
+    smooth(-0.06, 0.06, height - other)
+}
+
 struct Pattern<'a> {
     recipe: &'a Recipe,
     u: f32,
@@ -94,12 +100,13 @@ impl Pattern<'_> {
         } else {
             0.0
         };
-        let inside = smooth(0.0, 0.3, dome);
+        // Half buried: loose earth covers its edge here and there.
+        let inside = above(dome, 0.15 + earth * 0.5) * f32::from(u8::from(is_there));
         let shade = 0.7 + 0.5 * unit(hash(pebble.id, 4, 0));
         let stone = recipe.accent.map(|channel| (channel * shade).min(1.0));
         let color = mix(recipe.dark, recipe.light, earth);
         Point {
-            height: earth * 0.6 + dome * 0.4,
+            height: lerp(earth * 0.6, 0.3 + dome * 0.5, inside),
             color: mix(color, stone, inside),
             roughness: recipe.roughness - 0.2 * inside,
             metallic: 0.0,
@@ -122,8 +129,8 @@ impl Pattern<'_> {
         let step = unit(hash(block.id, 2, 0)) * 0.2 * whole;
         let height = ((rock - 0.5) * 1.2 + 0.45 + step) * (0.35 + 0.65 * whole);
         let shade = self.layers((scale * 4, scale * 4), 5, 5);
-        // Moss holds on to what is low.
-        let moss = self.accent(self.layers((scale, scale), 5, 6) + (0.5 - height) * 0.2);
+        // Moss holds on to what is low, the cracks first.
+        let moss = self.accent(self.layers((scale, scale), 5, 6) + (0.4 - height) * 0.6);
         let color = mix(recipe.dark, recipe.light, height * 0.6 + shade * 0.5);
         Point {
             height: height + moss * 0.1 * shade,

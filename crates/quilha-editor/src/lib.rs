@@ -34,8 +34,8 @@ pub use play::{Playing, last_words, play};
 pub use prefs::{PanelSizes, Preferences, Store};
 pub use recover::recover;
 pub use state::{
-    Answer, Colliders, Draft, Edit, Editor, Level, Notice, Options, Outline, Question, Request,
-    Template, TextPlace, Typed, Updating, Version,
+    Answer, Colliders, Draft, Edit, Editor, Level, Notice, OpenMaterial, Options, Outline,
+    Question, Request, Template, TextPlace, Typed, Updating, Use, UsedMaterial, Version,
 };
 pub use texts::{Language, Message, Text};
 pub use thumbnails::user_cache;
