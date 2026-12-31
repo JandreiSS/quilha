@@ -18,6 +18,7 @@ mod image;
 mod material;
 mod mesh;
 mod motion;
+pub mod recipe;
 mod reduce;
 mod scene;
 mod skin;
