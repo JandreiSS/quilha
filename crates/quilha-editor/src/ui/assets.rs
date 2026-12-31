@@ -134,6 +134,8 @@ impl Assets {
         let shown: Vec<Asset> = self
             .found
             .iter()
+            // Clips only make sense in an `Animation`, where they are chosen.
+            .filter(|asset| asset.kind != AssetKind::Clips)
             .filter(|asset| self.only.is_none_or(|only| asset.kind == only))
             .filter(|asset| fold(&asset.path).contains(&search))
             .cloned()

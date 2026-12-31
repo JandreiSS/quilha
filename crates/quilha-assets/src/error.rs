@@ -14,13 +14,16 @@ pub enum AssetError {
         #[source]
         cause: std::io::Error,
     },
-    #[error("{file}: not a valid glTF: {reason}. Export the model again as glTF 2.0")]
+    #[error("{file}: not a valid model: {reason}. Export it again as glTF 2.0 or FBX")]
     Malformed { file: String, reason: String },
     /// Valid glTF that uses something not implemented here.
     #[error("{file}: not supported: {reason}")]
     Unsupported { file: String, reason: String },
     #[error("{file}: bad texture: {reason}. Save the texture as PNG or JPEG and export again")]
     Image { file: String, reason: String },
+    /// The map of bones beside a model or a clip.
+    #[error("{file}: bad map of bones: {reason}")]
+    BadBones { file: String, reason: String },
     /// The image of a sprite is missing or unreadable.
     #[error("{file}: cannot read the image: {cause}. Check that the file exists and is readable")]
     ImageRead {

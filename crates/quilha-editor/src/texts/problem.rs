@@ -180,6 +180,7 @@ pub fn field_of(problem: &Problem) -> Option<(ComponentKind, Option<&'static str
         | Problem::WrongType { kind, .. } => (*kind, None),
         Problem::BadDirection => (Kind::Sun, Some("direction")),
         Problem::BadModelPath { .. } => (Kind::Model, Some("path")),
+        Problem::BadClipPath { .. } | Problem::BadClips(_) => (Kind::Animation, Some("file")),
         Problem::SpotAngles { .. } => (Kind::SpotLight, Some("inner_angle")),
         Problem::MissingClip { .. } => (Kind::Animation, Some("clip")),
         Problem::MeshColliderWithoutModel | Problem::MovingMeshCollider { .. } => {
@@ -423,6 +424,21 @@ pub fn problem(language: Language, problem: &Problem) -> String {
              scene and written with /, such as \"models/boat.glb\"",
             "o Arquivo do Modelo é {path:?}. Use um arquivo .gltf ou .glb, a partir da pasta da \
              cena e escrito com /, como \"models/boat.glb\"",
+        ),
+        Problem::BadClipPath { path } => say!(
+            language,
+            "the File of the Animation is {path:?}. Use a .clip file, from the folder of the scene \
+             and written with /, such as \"moves/walk.clip\". The import command of Quilha makes \
+             them from FBX and GLB",
+            "o Arquivo da Animação é {path:?}. Use um arquivo .clip, a partir da pasta da cena e \
+             escrito com /, como \"moves/walk.clip\". O comando de importar da Quilha os faz a \
+             partir de FBX e GLB",
+        ),
+        Problem::BadClips(detail) => say!(
+            language,
+            "could not use the animation. Correct the file or choose another. Detail: {detail}",
+            "não foi possível usar a animação. Corrija o arquivo ou escolha outro. Detalhe: \
+             {detail}",
         ),
         Problem::SpotAngles { inner, outer } => say!(
             language,
@@ -1105,6 +1121,8 @@ mod tests {
             },
             Problem::BadDirection,
             Problem::BadModelPath { path: text() },
+            Problem::BadClipPath { path: text() },
+            Problem::BadClips("walk.clip: something".to_owned()),
             Problem::SpotAngles {
                 inner: 30.0,
                 outer: 20.0,

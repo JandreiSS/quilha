@@ -32,7 +32,10 @@ and offset [0, -0.05, 0].
 ones light it.
 - Paths of tools start at the project folder and use /, such as \"scenes/room.ron\". Model.path is \
 different: it starts at the folder of the scene file, such as \"../assets/boat.glb\". So does \
-Sprite.image. `list_files` gives them.
+Sprite.image and Animation.file. `list_files` gives them.
+- Animation plays a clip on the Model of its entity, which needs a skeleton. An empty `file` uses the \
+clips of the model. A .clip file plays on any human skeleton: the person makes it from FBX or GLB \
+with `quilha import`, which also turns an FBX character into the .glb that Model takes.
 
 2D scenes (`schema` has a whole example in `flat_scene`):
 - One Camera2d makes the scene 2D. It looks at the XY plane from the front, +X right and +Y up, and \

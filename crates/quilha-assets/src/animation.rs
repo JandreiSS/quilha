@@ -14,8 +14,8 @@ use crate::error::{Fail, malformed, short, unsupported};
 use crate::mesh::F32_ONLY;
 use crate::scene::rotation;
 
-const MAX_CLIPS: usize = 256;
-const MAX_KEYS: usize = 1 << 22;
+pub(crate) const MAX_CLIPS: usize = 256;
+pub(crate) const MAX_KEYS: usize = 1 << 22;
 /// Rotations may be stored as normalized integers.
 const ROTATION: [ComponentType; 5] = [
     ComponentType::F32,
@@ -32,6 +32,21 @@ pub struct Clip {
     pub duration: f32,
     /// Never empty.
     pub channels: Vec<Channel>,
+}
+
+impl Clip {
+    /// The duration is the time of the last key.
+    pub(crate) fn new(name: String, channels: Vec<Channel>) -> Self {
+        let duration = channels
+            .iter()
+            .filter_map(|channel| channel.times.last().copied())
+            .fold(0.0, f32::max);
+        Self {
+            name,
+            duration,
+            channels,
+        }
+    }
 }
 
 /// Moves one property of a node, which stays at rest where no channel moves it.
@@ -94,15 +109,7 @@ pub(crate) fn load(
                 "the model has more than {MAX_CLIPS} animations; split it"
             )));
         }
-        let duration = channels
-            .iter()
-            .filter_map(|channel| channel.times.last().copied())
-            .fold(0.0, f32::max);
-        clips.push(Clip {
-            name,
-            duration,
-            channels,
-        });
+        clips.push(Clip::new(name, channels));
     }
     Ok(clips)
 }

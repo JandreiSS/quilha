@@ -8,18 +8,22 @@ use glam::Mat4;
 use gltf::json::Root;
 use gltf::json::mesh::Semantic;
 use gltf::json::validation::Checked;
+use serde_json::Value;
 use serde_json::value::RawValue;
 
 use crate::accessor::Buffers;
+use crate::bones::Bones;
 use crate::error::{Fail, malformed, unsupported};
+use crate::glb_write::FILE_VERSION;
 use crate::material::{Materials, default_material};
 use crate::mesh::Loader;
+use crate::motion::{Motion, binds};
 use crate::skin::{Skeleton, has_joints, joint_count, worlds};
 use crate::source::{Resolver, external_file};
 use crate::{Bounds, Instance, Model, animation, bounds, corners, scene};
 
-const MAX_INSTANCES: usize = 1 << 20;
-const MAX_NAME: usize = 256;
+pub(crate) const MAX_INSTANCES: usize = 1 << 20;
+pub(crate) const MAX_NAME: usize = 256;
 /// Largest JSON, not counting the files embedded in it. Parsed, it takes many
 /// times more memory.
 const MAX_JSON: usize = 128 << 20;
@@ -41,6 +45,7 @@ pub(crate) fn import(bytes: &[u8], base: Option<&Path>) -> Result<Model, Fail> {
     check_header(&root)?;
 
     let mut model = Model::default();
+    let written = Written::of(&root)?;
     let mut buffers = Buffers::new(&root, bin, Resolver::new(base));
     let mut materials = Materials::default();
     // Loaded when first used, so that a leftover one cannot spoil the file.
@@ -52,7 +57,7 @@ pub(crate) fn import(bytes: &[u8], base: Option<&Path>) -> Result<Model, Fail> {
     let mut default = None;
     let (mut morphs, mut colors, mut more_joints) = (false, false, false);
     let placed = scene::flatten(&root)?;
-    let skeleton = Skeleton::load(&root, &mut buffers, &placed)?;
+    let skeleton = Skeleton::load(&root, &mut buffers, &placed, written.skeleton)?;
     let worlds = worlds(&skeleton.nodes);
     for placed in placed {
         let Some(mesh_index) = placed.node.mesh else {
@@ -178,6 +183,74 @@ pub(crate) fn import(bytes: &[u8], base: Option<&Path>) -> Result<Model, Fail> {
         tracing::warn!("alphaMode BLEND is not supported yet; those materials are drawn opaque");
     }
     Ok(model)
+}
+
+/// Only the skeleton and the clips. Without a skin, every node of the scene is
+/// taken for a bone.
+pub(crate) fn motion(bytes: &[u8], base: Option<&Path>) -> Result<Motion, Fail> {
+    let (json, bin) = container(bytes)?;
+    let (json, animations) = prepare(json)?;
+    let root = Root::from_slice(&json).map_err(bad_json)?;
+    check_header(&root)?;
+    let written = Written::of(&root)?;
+    let mut buffers = Buffers::new(&root, bin, Resolver::new(base));
+    let placed = scene::flatten(&root)?;
+    let mut skeleton = Skeleton::load(&root, &mut buffers, &placed, written.skeleton)?;
+    if skeleton.nodes.is_empty() {
+        skeleton.take_all(&placed)?;
+    }
+    let clips = match animations {
+        Some(list) => animation::load(&mut buffers, list, &skeleton.node_of, MAX_NAME)?,
+        None => Vec::new(),
+    };
+    let bones = match written.bones {
+        Some(bones) => {
+            // From the nodes of the file to the ones above.
+            let bones = bones.into_iter().map(|(bone, node)| {
+                let node = skeleton.node_of.get(&node).copied();
+                let node = node.ok_or_else(|| malformed("a bone is not in the scene"))?;
+                Ok((bone, node))
+            });
+            Some(Bones::written(&bones.collect::<Result<_, Fail>>()?))
+        }
+        None => None,
+    };
+    Ok(Motion {
+        binds: binds(skeleton.nodes.len(), &skeleton.skins),
+        nodes: skeleton.nodes,
+        clips,
+        bones,
+    })
+}
+
+/// What Quilha writes in `asset.extras` of the files that it makes.
+#[derive(Default, serde::Deserialize)]
+struct Written {
+    /// Of a `.clip`.
+    bones: Option<BTreeMap<String, usize>>,
+    /// Of a model: how many of the first nodes are its skeleton, even if they are
+    /// in no skin.
+    #[serde(default)]
+    skeleton: usize,
+}
+
+impl Written {
+    fn of(root: &Root) -> Result<Self, Fail> {
+        // Other programs may write anything there.
+        let extras = root.asset.extras.as_ref();
+        let extras = extras.and_then(|extras| serde_json::from_str::<Value>(extras.get()).ok());
+        let Some(ours) = extras.and_then(|mut extras| Some(extras.get_mut("quilha")?.take()))
+        else {
+            return Ok(Self::default());
+        };
+        // Before the rest, which a newer version may write in another way.
+        if ours["version"].as_u64() > Some(FILE_VERSION.into()) {
+            return Err(unsupported(
+                "it was made by a newer version of Quilha; update this one",
+            ));
+        }
+        serde_json::from_value(ours).map_err(bad_json)
+    }
 }
 
 /// The files of the buffers and images, used or not, read as [`import`] does.

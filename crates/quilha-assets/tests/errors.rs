@@ -33,6 +33,7 @@ fn check(error: AssetError, variant: &str, text: &str) {
         AssetError::Malformed { .. } => "malformed",
         AssetError::Unsupported { .. } => "unsupported",
         AssetError::Image { .. } => "image",
+        AssetError::BadBones { .. } => "bones",
         // Only of `load_image`, tested with it.
         AssetError::ImageRead { .. } | AssetError::BadImage { .. } => "sprite",
     };

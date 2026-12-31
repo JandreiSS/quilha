@@ -5,13 +5,20 @@
 //! never a panic or an unbounded allocation.
 
 mod accessor;
+mod adapt;
 mod animation;
+mod bones;
 mod error;
+#[cfg(feature = "fbx")]
+mod fbx_import;
 mod fingerprint;
+mod glb_write;
 mod gltf_import;
 mod image;
 mod material;
 mod mesh;
+mod motion;
+mod reduce;
 mod scene;
 mod skin;
 mod source;
@@ -20,9 +27,16 @@ use std::path::{Path, PathBuf};
 
 pub use crate::image::load_image;
 pub use ::image::RgbaImage;
+pub use adapt::{AdaptError, Adapted, Whose, adapt};
 pub use animation::{Channel, Clip, Values};
+pub use bones::{Bones, HumanBone, bones_path, load_bones};
 pub use error::AssetError;
 pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
+pub use glb_write::{write_clips, write_model};
+#[cfg(feature = "fbx")]
+pub use motion::load_motion;
+pub use motion::{ClipSet, load_clips, parse_clips};
+pub use reduce::{Reduction, reduce};
 pub use skin::{Influence, Node, Placement, Skin};
 
 /// Loads a `.gltf` or `.glb` file and the files it refers to.
@@ -39,6 +53,37 @@ pub fn load_gltf(path: &Path) -> Result<Model, AssetError> {
     gltf_import::import(&bytes, Some(base)).map_err(|fail| fail.in_file(name))
 }
 
+/// Loads a `.gltf`, `.glb` or `.fbx` file, told apart by the extension, and the
+/// files it refers to. It is for tools that turn an FBX into a GLB: scenes only
+/// have the latter.
+#[cfg(feature = "fbx")]
+pub fn load_model(path: &Path) -> Result<Model, AssetError> {
+    if !is_fbx(path) {
+        return load_gltf(path);
+    }
+    let name = path.display().to_string();
+    let _span = tracing::warn_span!("model", file = %name).entered();
+    let bytes = source::read_file(path, source::MAX_BYTES).map_err(|cause| AssetError::Read {
+        file: name.clone(),
+        path: name.clone(),
+        cause,
+    })?;
+    let base = path.parent().unwrap_or(Path::new(""));
+    fbx_import::import(&bytes, Some(base)).map_err(|fail| fail.in_file(name))
+}
+
+/// Parses an FBX already in memory. `base` is the folder of its external images.
+#[cfg(feature = "fbx")]
+pub fn parse_fbx(bytes: &[u8], base: Option<&Path>) -> Result<Model, AssetError> {
+    fbx_import::import(bytes, base).map_err(|fail| fail.in_file("<FBX in memory>".into()))
+}
+
+#[cfg(feature = "fbx")]
+pub(crate) fn is_fbx(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("fbx"))
+}
+
 /// The files that loading `model` can open besides itself, without opening any:
 /// each is the folder of `model` joined with a relative path, which may still
 /// climb out of it with `..`. A file that does not exist is listed too.
@@ -50,7 +95,13 @@ pub fn referenced_files(model: &Path) -> Result<Vec<PathBuf>, AssetError> {
         cause,
     })?;
     let base = model.parent().unwrap_or(Path::new(""));
-    gltf_import::external_files(&bytes, base).map_err(|fail| fail.in_file(name))
+    let mut files = gltf_import::external_files(&bytes, base).map_err(|fail| fail.in_file(name))?;
+    // It is not required, so it is only there if it exists.
+    let bones = bones_path(model);
+    if bones.symlink_metadata().is_ok() {
+        files.push(bones);
+    }
+    Ok(files)
 }
 
 /// Parses a glTF already in memory. `base` is the folder of its external files.

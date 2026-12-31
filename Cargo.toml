@@ -38,6 +38,8 @@ clap = { version = "4", features = ["derive"] }
 glam = { version = "0.34", features = ["bytemuck"] }
 # Only for its embedded copy of Ubuntu Light, see crates/quilha-render/licenses.
 epaint_default_fonts = "=0.36.2"
+# Reads FBX. It is C, built along, behind a safe interface.
+ufbx = "=0.11.8"
 gltf = { version = "1.4", default-features = false, features = ["extras", "names", "utils"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 kira = { version = "0.12.6", default-features = false, features = ["cpal"] }

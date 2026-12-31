@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
 
@@ -9,19 +10,19 @@ use bevy_ecs::entity::Entity;
 use bevy_ecs::name::Name;
 use bevy_ecs::world::World;
 use glam::{Mat4, Vec3};
-use quilha_assets::{RgbaImage, load_gltf, load_image};
+use quilha_assets::{Clip, Node, RgbaImage, Skin, load_clips, load_gltf, load_image};
 use quilha_render::{self as render, Gpu, RenderError, Renderer, SpriteImageId};
 
 use super::light_file::{compare_light, read_light, static_entities, uses_light};
-use super::models::{Fingerprints, ModelFiles, send};
+use super::models::{Fingerprints, ModelFiles, fit, send};
 use super::pick::{Hull, Ray, hit_model, hit_shape, shape_bounds};
 use super::sprites::{
     IMAGE_BUDGET, ImageKey, Mask, Masks, SpriteImages, budget_problem, extract_sprites, gpu_bytes,
     pick_sprite, wanted_images,
 };
 use super::{
-    ComponentData, Document, EntityRecord, LightStatus, Model, Models, SceneId, Shape, Sprite,
-    Transform, extract, light_path, spawn,
+    Animation, ComponentData, Document, EntityRecord, LightStatus, Model, Models, SceneId, Shape,
+    Sprite, Transform, extract, light_path, spawn,
 };
 use crate::EngineError;
 use crate::physics::{matrix_above, outline};
@@ -50,6 +51,8 @@ pub struct Preview {
     fingerprints: Fingerprints,
     errors: BTreeMap<String, String>,
     reading: Option<Reading>,
+    clip_errors: BTreeMap<ClipKey, String>,
+    reading_clips: Option<ReadingClips>,
 
     images: SpriteImages,
     /// What each of them takes on the GPU.
@@ -74,6 +77,16 @@ struct Reading {
     path: String,
     file: PathBuf,
     result: Receiver<Result<Read, String>>,
+}
+
+/// [`Model::path`] and [`Animation::file`].
+type ClipKey = (String, String);
+
+/// Clips on their way, as a [`Reading`].
+struct ReadingClips {
+    key: ClipKey,
+    file: PathBuf,
+    result: Receiver<Result<Arc<[Clip]>, String>>,
 }
 
 /// An image on its way, as a [`Reading`].
@@ -107,6 +120,8 @@ impl Preview {
             fingerprints: Fingerprints::new(),
             errors: BTreeMap::new(),
             reading: None,
+            clip_errors: BTreeMap::new(),
+            reading_clips: None,
             images: SpriteImages::new(),
             image_bytes: HashMap::new(),
             over_budget: BTreeSet::new(),
@@ -175,6 +190,8 @@ impl Preview {
             self.fingerprints.clear();
             self.errors.clear();
             self.reading = None;
+            self.clip_errors.clear();
+            self.reading_clips = None;
             self.leave_images();
             self.image_errors.clear();
             self.reading_image = None;
@@ -265,16 +282,78 @@ impl Preview {
         }
     }
 
-    /// Brings the models and images that are missing: reads one of each at a
-    /// time in another thread and sends at most one of each to the GPU per call.
+    /// Brings the models, clips and images that are missing: reads one of each at
+    /// a time in another thread and sends at most one of each to the GPU per call.
     /// Returns whether there is still something on its way.
     ///
-    /// What fails is not drawn, and [`Self::model_errors`] and
-    /// [`Self::image_errors`] tell why. Only a lost GPU is an error.
+    /// What fails is not drawn, and [`Self::model_errors`],
+    /// [`Self::clip_errors`] and [`Self::image_errors`] tell why. Only a lost GPU
+    /// is an error.
     pub fn load(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<bool, EngineError> {
         let models = self.load_models(gpu, renderer)?;
         let images = self.load_images(gpu, renderer)?;
-        Ok(models || images)
+        let clips = self.load_clips();
+        Ok(models || images || clips)
+    }
+
+    /// Gives the models on the GPU the clips of other files.
+    fn load_clips(&mut self) -> bool {
+        if let Some(reading) = &self.reading_clips {
+            let result = match reading.result.try_recv() {
+                Err(TryRecvError::Empty) => return true,
+                Ok(result) => result,
+                Err(TryRecvError::Disconnected) => Err(format!(
+                    "{}: reading it stopped halfway. Try again, and if it repeats, import the \
+                     animation again",
+                    reading.file.display()
+                )),
+            };
+            if let Some(ReadingClips { key, .. }) = self.reading_clips.take() {
+                let rig = self.models.get_mut(&key.0).and_then(|m| m.rig.as_mut());
+                match (result, rig) {
+                    (Ok(clips), Some(rig)) => rig.add(&key.1, clips),
+                    (Err(error), _) => {
+                        self.clip_errors.insert(key, error);
+                    }
+                    (Ok(_), None) => {}
+                }
+            }
+        }
+
+        let mut query = self.world.query::<(&Model, &Animation)>();
+        let wanted: BTreeSet<(&str, &str)> = query
+            .iter(&self.world)
+            .filter(|(_, animation)| !animation.file.is_empty())
+            .map(|(model, animation)| (model.path.as_str(), animation.file.as_str()))
+            .collect();
+        // What nothing uses anymore is not wrong.
+        self.clip_errors
+            .retain(|(path, file), _| wanted.contains(&(path, file)));
+        let missing = wanted.into_iter().find_map(|(path, file)| {
+            // One that bends nothing has no use for them.
+            let rig = self.models.get(path)?.rig.as_ref()?;
+            let key = (path.to_owned(), file.to_owned());
+            let missing = !rig.has(file) && !self.clip_errors.contains_key(&key);
+            missing.then(|| (key, rig.nodes.clone(), rig.skins.clone()))
+        });
+        let Some((key, nodes, skins)) = missing else {
+            return false;
+        };
+        let folder = self.path.as_deref().and_then(Path::parent);
+        let folder = folder.unwrap_or(Path::new(""));
+        let (path, file) = (folder.join(&key.0), folder.join(&key.1));
+        match read_moves(file.clone(), path, nodes, skins) {
+            Ok(result) => self.reading_clips = Some(ReadingClips { key, file, result }),
+            Err(error) => {
+                let error = format!(
+                    "{}: could not start a thread to read it ({error}). Close other programs and \
+                     try again",
+                    file.display()
+                );
+                self.clip_errors.insert(key, error);
+            }
+        }
+        true
     }
 
     fn load_images(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Result<bool, EngineError> {
@@ -447,9 +526,16 @@ impl Preview {
         &self.errors
     }
 
-    /// Lets [`Self::load`] try again the models and images that failed.
+    /// Why the clips that failed do not play, by [`Model::path`] and
+    /// [`Animation::file`].
+    pub fn clip_errors(&self) -> &BTreeMap<(String, String), String> {
+        &self.clip_errors
+    }
+
+    /// Lets [`Self::load`] try again the models, clips and images that failed.
     pub fn retry_models(&mut self) {
         self.errors.clear();
+        self.clip_errors.clear();
         self.image_errors.clear();
         self.over_budget.clear();
     }
@@ -482,13 +568,15 @@ impl Preview {
         compare_light(document, baked, &self.fingerprints)
     }
 
-    /// The clips of the model of an entity. Empty until it is loaded.
+    /// The clips that the `Animation` of an entity can name: those of its file or,
+    /// without a file, of its model. Empty until they are loaded.
     pub fn clip_names(&self, entity: &str) -> Vec<String> {
         let model = self.get::<Model>(entity);
-        let file = model.and_then(|model| self.files.get(&model.path));
-        file.map_or_else(Vec::new, |file| {
-            file.clips.iter().map(|clip| clip.name.clone()).collect()
-        })
+        let model = model.and_then(|model| self.models.get(&model.path));
+        let rig = model.and_then(|model| model.rig.as_ref());
+        let animation = self.get::<Animation>(entity);
+        let file = animation.map_or("", |animation| animation.file.as_str());
+        rig.map_or_else(Vec::new, |rig| rig.names(file))
     }
 
     /// What to draw now, through the camera of the scene or through `camera`,
@@ -624,6 +712,27 @@ fn read_image(file: PathBuf) -> std::io::Result<Receiver<Result<RgbaImage, Strin
     };
     thread::Builder::new()
         .name("image reader".to_owned())
+        .spawn(work)?;
+    Ok(receiver)
+}
+
+/// Reads the clips of `file` in another thread, for the model in `path`.
+fn read_moves(
+    file: PathBuf,
+    path: PathBuf,
+    nodes: Vec<Node>,
+    skins: Vec<Skin>,
+) -> std::io::Result<Receiver<Result<Arc<[Clip]>, String>>> {
+    let (sender, receiver) = channel();
+    let work = move || {
+        let clips = load_clips(&file)
+            .map_err(EngineError::from)
+            .and_then(|set| fit(&set, &file, &nodes, &skins, &path));
+        // Nobody waits for it once the preview is gone.
+        let _ = sender.send(clips.map_err(|error| error.to_string()));
+    };
+    thread::Builder::new()
+        .name("clip reader".to_owned())
         .spawn(work)?;
     Ok(receiver)
 }
@@ -928,6 +1037,40 @@ mod tests {
         preview.sync(&document);
         assert!(!preview.load(&gpu, &mut renderer).unwrap());
         assert_eq!(meshes(&mut preview), first);
+    }
+
+    #[test]
+    fn clips_of_another_file_come_and_say_what_is_wrong() {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let mut renderer = renderer(&gpu);
+        let folder = Folder::new("preview-moves");
+        folder.write_moves("nod");
+        let mut document = folder.scene(
+            r#"(id: "a", components: [Model(path: "figure.glb"), Animation(file: "moves.clip")]),"#,
+        );
+        let mut preview = Preview::new(&document);
+        finish(&mut preview, &gpu, &mut renderer);
+        assert_eq!(preview.clip_names("a"), ["nod"]);
+        assert!(preview.clip_errors().is_empty());
+        let file = |file: &str| {
+            ComponentData::Animation(Animation {
+                file: file.to_owned(),
+                ..Default::default()
+            })
+        };
+        set(&mut document, "a", file("none.clip"));
+        preview.sync(&document);
+        finish(&mut preview, &gpu, &mut renderer);
+        assert!(preview.clip_names("a").is_empty());
+        let errors: Vec<_> = preview.clip_errors().values().collect();
+        assert!(errors.len() == 1 && errors[0].contains("none.clip"));
+        set(&mut document, "a", file(""));
+        preview.sync(&document);
+        finish(&mut preview, &gpu, &mut renderer);
+        assert_eq!(preview.clip_names("a"), ["stand", "bend"]);
+        assert!(preview.clip_errors().is_empty());
     }
 
     #[test]

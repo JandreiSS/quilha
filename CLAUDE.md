@@ -1,6 +1,6 @@
 # Quilha
 
-Engine de jogos em Rust, 2D e 3D, com foco inicial em 3D realista e feita para ser operada por pessoas e por IA. Plano e marcos: `docs/PLANO.md`. Marco atual (instaladores e atualizações): `docs/M11.md`. O jogo de RPG do dono é um projeto separado: nada dele entra aqui.
+Engine de jogos em Rust, 2D e 3D, com foco inicial em 3D realista e feita para ser operada por pessoas e por IA. Plano e marcos: `docs/PLANO.md`. Marco atual (personagens e animações): `docs/M12.md`. O jogo de RPG do dono é um projeto separado: nada dele entra aqui.
 
 ## Comandos
 
@@ -41,6 +41,9 @@ cargo run --release -- run grove           abre o bosque, demo 2D (A e D andam, 
 cargo run --release -p demo-grove --example film -- roteiro.ron 200 20 1280x720 out/film   salva quadros do bosque (roteiro da fase: `demos/grove/scripts/walk.ron`)
 cargo run -p demo-grove --release --example make_grove   regera a arte do bosque (nomes das imagens depois de `--`)
 cargo run --release -- package demos/workshop/scenes/workshop.ron --name "Oficina" --out out/oficina   monta a pasta do jogo (`--skip-run`, `--overwrite`)
+cargo run --release -- import danca.fbx     lista clipes e ossos de um FBX, glTF ou GLB; com `--out pasta`, grava `.glb` e `.clip` (`--only A,B`, `--together nome`, `--overwrite`)
+cargo run --release -p demo-model --example film_strip -- cena.ron 12 5 320x360 6 out/tira.png   quadros de uma cena lado a lado, para olhar uma animação
+cargo run --release -p quilha-engine --example many_poses -- heroi.glb andar.clip 100   mede a CPU de personagens animados
 cargo run -- installable --out out/quilha   monta a pasta que os instaladores entregam (ver `docs/M11.md`)
 cargo run --release -p quilha-engine --example sprite_scene   mede a CPU de 5.000 sprites animados
 cargo run --release -p quilha-render --example many_sprites   mede o passe de sprites
@@ -88,7 +91,7 @@ QUILHA_REQUIRE_GPU=1 cargo test --workspace
 ```text
 quilha-core    log e tempo
 quilha-render  GPU, malhas, texturas, materiais, sprites, shaders e cena a desenhar; não conhece janela, entrada nem jogo
-quilha-assets  importa glTF, GLB e PNG para dados de CPU; não conhece a GPU
+quilha-assets  importa glTF, GLB, PNG e, só com a *feature* `fbx` (que só o `quilha-cli` liga), FBX; reduz e adapta clipes; não conhece a GPU
 quilha-experimental  o único crate com `unsafe`: liga os recursos experimentais do wgpu (raios) e chama o DLSS (`dlss.rs`, só com a *feature* `dlss`). Ver `docs/M8.md` e `docs/M10.md`
 quilha-engine  trait App, janela, entrada, câmera livre, captura sem janela, cenas, envio de modelos e imagens à GPU; módulos de física (`physics.rs`, `physics2d.rs`), personagem (`character.rs`, `character2d.rs`), animação, áudio e o trait `Game`
 quilha-cli     comando `quilha`, com `package` (`src/package/`)
@@ -217,6 +220,8 @@ Componente novo: uma struct em `component.rs`, com `///` em cada campo (vira a d
 - 2D: `Stage::glide(entity)` marca que as regras moveram a entidade, e ela é desenhada entre os dois passos. `Stage::cut(entity)` é para quem foi colocado em outro lugar. `Stage::physics2d` e `Stage::walk2d` são os pares 2D de `physics` e `walk`; o `rapier2d` fica em `physics2d.rs` e `physics2d/slide.rs`. O deslizamento do personagem é nosso, porque o controlador do `rapier2d` erra rampas para a esquerda: teste toda regra dele nos dois sentidos. Ver `docs/M9.md`.
 - Física atrás de `Physics`; o rapier fica em `physics.rs` e `character.rs`. `Body` (`Fixed`, `Dynamic`, `Kinematic`), `BoxCollider`, `BallCollider`, `CylinderCollider`, `MeshCollider`, `Walker` e `Animation` são componentes. `validate.rs` recusa combinações inválidas e diz como corrigir. Um `Walker` por cena. Use `MeshCollider` só em malha simples: milhares de triângulos em volta do personagem custam milissegundos por passo. Peça detalhada recebe caixas, como a plataforma da oficina. `bounce` é o quique (vale o maior dos dois que se tocam) e `rolling` freia a bola e o cilindro. O colisor é a forma na física: use o que mais se parece com o modelo (uma lata é um cilindro, não uma caixa).
 - Esqueleto: `Scene::poses` leva as juntas de cada malha. O shader de vértice (`common.wgsl`, `bend`) lê influências e juntas de buffers de armazenamento (bindings 14 e 15). A pose anterior dá o vetor de movimento. Limites: 1024 ossos por pele, 256 clipes.
+- Animação de outro arquivo: `Animation.file` aponta para um `.clip`, feito por `quilha import`. `adapt` (`quilha-assets/src/adapt.rs`) o ajusta ao esqueleto do modelo uma vez, ao carregar, e os personagens iguais dividem o resultado. Cena, jogo e pacote nunca abrem FBX. Osso com nome estranho: `modelo.glb.bones`, ao lado do modelo. Arquivo que só as regras usam não é carregado: junte os clipes com `--together`. Ver `docs/M12.md`.
+- Pacotes de animação de terceiros não entram no repositório.
 - Áudio fica mudo até `window_opened`. Teste e captura nunca tocam som.
 - Luz da oficina: `workshop.light` vem do `bake` acima. `static_entities` deixa de fora o que se move (`Walker`, `Animation`, corpo dinâmico ou cinemático, e o que está abaixo deles). Mover um caixote não invalida a luz. `demos/workshop/tests/golden.rs` exige a luz atual.
 

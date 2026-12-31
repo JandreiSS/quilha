@@ -138,7 +138,12 @@ struct Hash(u64);
 impl Hash {
     fn skeleton(&mut self, nodes: &[Node], skins: &[Skin]) {
         self.word(nodes.len() as u64);
-        for Node { parent, rest } in nodes {
+        for Node {
+            name: _,
+            parent,
+            rest,
+        } in nodes
+        {
             let Placement {
                 translation,
                 rotation,
