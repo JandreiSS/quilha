@@ -290,6 +290,16 @@ fn needs_file(record: &EntityRecord, kind: ComponentKind) -> bool {
     }
 }
 
+/// Whether the entity, or one above it, has a character.
+fn walks(editor: &Editor, record: &EntityRecord) -> bool {
+    let above = |record: &&EntityRecord| {
+        let parent = record.parent.as_deref()?;
+        editor.document().entity(parent)
+    };
+    std::iter::successors(Some(record), above)
+        .any(|record| record.component(ComponentKind::Walker).is_some())
+}
+
 /// What has to be added for the component to be there, in an order in which each
 /// step is a valid scene. The component alone, if that is enough or if nothing
 /// helps.
@@ -308,13 +318,21 @@ fn bundle(editor: &Editor, record: &EntityRecord, kind: ComponentKind) -> Vec<Co
             | Kind::Camera2d
     );
     let alone = vec![data.clone()];
-    if !of_2d && kind != Kind::Locomotion {
+    let of_player = matches!(kind, Kind::Locomotion | Kind::Gestures | Kind::PlayerView);
+    if !of_2d && !of_player {
         return alone;
     }
     let lacks = |kind| record.component(kind).is_none();
     let mut parts = Vec::new();
-    if kind == Kind::Locomotion && lacks(Kind::Walker) {
+    let moves = kind == Kind::Gestures && lacks(Kind::Locomotion);
+    if (kind == Kind::Locomotion || moves) && !walks(editor, record) {
         parts.push(Kind::Walker.default_data());
+    }
+    if moves {
+        parts.push(Kind::Locomotion.default_data());
+    }
+    if kind == Kind::PlayerView && lacks(Kind::Camera) {
+        parts.push(Kind::Camera.default_data());
     }
     if lacks(Kind::Transform) {
         parts.push(ComponentData::Transform(Transform::default()));
@@ -1089,7 +1107,7 @@ impl Section<'_> {
         let is_image = kind == ComponentKind::Sprite && field.name == "image";
         let is_moves = kind == ComponentKind::Animation && field.name == "file";
         // A clip of the model or a file, in the same field.
-        let is_move = kind == ComponentKind::Locomotion;
+        let is_move = matches!(kind, ComponentKind::Locomotion | ComponentKind::Gestures);
         let is_bone = kind == ComponentKind::Attach;
         let is_material = kind == ComponentKind::Surface && field.name == "path";
         let listed =

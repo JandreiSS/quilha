@@ -901,6 +901,7 @@ fn on_the_floor(low: Vec3, high: Vec3) -> Scene {
             ..Material::default()
         },
         key: 0,
+        sight: Default::default(),
     };
     Scene {
         camera: around(low, high),

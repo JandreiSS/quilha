@@ -25,12 +25,13 @@ use super::surfaces::{
 };
 use super::world::{FallbackCamera, active_camera, extract_placed, walk_held};
 use super::{
-    Animation, Attach, Camera, Camera2d, Document, EntityRecord, GpuModel, Locomotion, Materials,
-    Model, Models, Sprite, Surface, Transform, extract, spawn,
+    Animation, Attach, Camera, Camera2d, ComponentKind, Document, EntityRecord, Gestures, GpuModel,
+    Locomotion, Materials, Model, Models, Sprite, Surface, Transform, extract, spawn,
 };
 use crate::animation::{advance, find_clip};
-use crate::locomotion::{self, Moving};
-use crate::{App, EngineError, FlyCamera, Input};
+use crate::gestures;
+use crate::locomotion::{self, Library, Moving};
+use crate::{App, EngineError, FlyCamera, Input, Physics};
 use quilha_core::FIXED_DT;
 
 pub struct SceneApp {
@@ -172,10 +173,18 @@ impl SceneApp {
     }
 
     /// Advances every [`Locomotion`] by `dt` seconds, by how its walker goes.
-    pub(crate) fn advance_bodies(&mut self, dt: f32) {
+    ///
+    /// The strikes of their [`Gestures`] push the bodies of `physics`.
+    pub(crate) fn advance_bodies(&mut self, physics: Option<&mut Physics>, dt: f32) {
         // Before they are read, there is nothing to move.
         if let Some(files) = &self.files {
-            locomotion::advance(&mut self.world, &self.folder, files, &self.moves, dt);
+            let from = Library {
+                folder: &self.folder,
+                files,
+                moves: &self.moves,
+            };
+            gestures::advance(&mut self.world, &from, physics, dt);
+            locomotion::advance(&mut self.world, &from, dt);
         }
     }
 
@@ -265,19 +274,29 @@ impl SceneApp {
         }
     }
 
-    /// The same for the clips of a [`Locomotion`] and the bone of an [`Attach`].
+    /// The same for the clips of a [`Locomotion`] and [`Gestures`], and the bone of an [`Attach`].
     fn warn_about_missing_moves(&mut self) {
         let mut problems = Vec::new();
-        let mut query = self.world.query::<(&Model, &Locomotion)>();
-        for (Model { path }, locomotion) in query.iter(&self.world) {
+        let mut query = self
+            .world
+            .query::<(&Model, &Locomotion, Option<&Gestures>)>();
+        let players = query
+            .iter(&self.world)
+            .flat_map(|(Model { path }, moves, gestures)| {
+                let gestures = gestures.map(|gestures| gestures.clips().to_vec());
+                let gestures = gestures.map(|clips| (path, ComponentKind::Gestures, clips));
+                let moves = (path, ComponentKind::Locomotion, moves.clips().to_vec());
+                std::iter::once(moves).chain(gestures)
+            });
+        for (path, kind, clips) in players {
             let rig = self.models.get(path).and_then(|model| model.rig.as_ref());
             let Some(rig) = rig else { continue };
-            let missing = missing_moves(rig, locomotion, path);
+            let missing = missing_moves(rig, kind, &clips, path);
             problems.extend(missing.iter().map(ToString::to_string));
-            for (field, text) in locomotion.clips() {
+            for (field, text) in clips {
                 if !rig.has(Locomotion::named(text).0) {
                     problems.push(format!(
-                        "Locomotion.{field} of {path:?} does nothing: {text:?} was not loaded with \
+                        "{kind}.{field} of {path:?} does nothing: {text:?} was not loaded with \
                          it. An entity of the scene has to use both from the start"
                     ));
                 }
@@ -469,7 +488,7 @@ impl App for SceneApp {
         self.fly_camera(input, dt);
         self.warn_about_missing_models();
         advance(&mut self.world, dt);
-        self.advance_bodies(dt);
+        self.advance_bodies(None, dt);
         self.animate_sprites(dt);
         self.refresh(1.0);
         self.world.clear_trackers();

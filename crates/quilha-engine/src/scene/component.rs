@@ -646,6 +646,77 @@ impl Locomotion {
     }
 }
 
+/// Shows a game through the eyes of a character or from behind it, on a Camera directly below a Walker: V changes between the two. During the game it puts the Camera in place, so its Transform only gives how much it looks up or down at the start.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[require(Transform)]
+#[serde(default, deny_unknown_fields)]
+pub struct PlayerView {
+    /// Starts behind the character, and the mouse goes around it. Otherwise it starts in its eyes, where only the camera does not see its head.
+    pub behind: bool,
+    /// Meters from the feet to the eyes, which is also what the camera behind looks at.
+    #[reflect(@0.0..=10.0_f32)]
+    pub eyes: f32,
+    /// Meters from behind to the character. It comes closer where something fixed is in the way.
+    #[reflect(@0.5..=50.0_f32)]
+    pub distance: f32,
+    /// Meters from the character to the side it is seen from behind; to the left if negative.
+    #[reflect(@-5.0..=5.0_f32)]
+    pub shoulder: f32,
+}
+
+impl Default for PlayerView {
+    fn default() -> Self {
+        Self {
+            behind: false,
+            eyes: 1.65,
+            distance: 2.8,
+            shoulder: 0.4,
+        }
+    }
+}
+
+/// What the mouse buttons do with the body of a Locomotion. The strike of the left one pushes the dynamic bodies ahead of it; who is hurt by it is up to the rules of each game.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[require(Transform)]
+#[serde(default, deny_unknown_fields)]
+pub struct Gestures {
+    /// Left button: a strike, played once, written as Locomotion.idle; empty does nothing. While it walks, only the body above the waist strikes.
+    pub attack: String,
+    /// Right button: a pose, as to guard or to aim, kept while the button is held, written as Locomotion.idle; empty does nothing.
+    pub guard: String,
+    /// Part of the strike, from 0 to 1, in which it hits.
+    #[reflect(@0.0..=1.0_f32)]
+    pub moment: f32,
+    /// Meters ahead of the character that the strike reaches.
+    #[reflect(@0.0..=20.0_f32)]
+    pub reach: f32,
+    /// How hard it pushes, in kilograms times meters per second: 40 takes 10 kg to 4 m/s, and 80 kg to 0.5 m/s. 0 pushes nothing.
+    #[reflect(@0.0..=10000.0_f32)]
+    pub push: f32,
+}
+
+impl Default for Gestures {
+    fn default() -> Self {
+        Self {
+            attack: String::new(),
+            guard: String::new(),
+            moment: 0.3,
+            reach: 1.6,
+            push: 40.0,
+        }
+    }
+}
+
+impl Gestures {
+    /// The clips by the names of their fields, as [`Locomotion::clips`].
+    pub fn clips(&self) -> [(&'static str, &str); 2] {
+        [
+            ("attack", self.attack.as_str()),
+            ("guard", self.guard.as_str()),
+        ]
+    }
+}
+
 /// Holds the entity to a bone of the Model of its parent, as a helmet or a sword: its Transform starts at the bone, in meters, and follows it. It is only seen: physics does not know where the bone is.
 #[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[require(Transform)]
@@ -1007,18 +1078,27 @@ macro_rules! components {
                 }
             }
 
+            /// The clips written as in [`Locomotion::named`], with the names of the
+            /// fields.
+            pub fn moves(&self) -> Vec<(&'static str, &str)> {
+                match self {
+                    Self::Locomotion(locomotion) => locomotion.clips().to_vec(),
+                    Self::Gestures(gestures) => gestures.clips().to_vec(),
+                    _ => Vec::new(),
+                }
+            }
+
             /// The files of clips that it plays, with the names of the fields.
             pub fn clip_files(&self) -> Vec<(&'static str, &str)> {
                 match self {
                     Self::Animation(animation) if !animation.file.is_empty() => {
                         vec![("file", animation.file.as_str())]
                     }
-                    Self::Locomotion(locomotion) => {
-                        let clips = locomotion.clips().into_iter();
+                    _ => {
+                        let clips = self.moves().into_iter();
                         let files = clips.map(|(name, text)| (name, Locomotion::named(text).0));
                         files.filter(|(_, file)| !file.is_empty()).collect()
                     }
-                    _ => Vec::new(),
                 }
             }
 
@@ -1081,6 +1161,8 @@ components!(
     Surface,
     Locomotion,
     Attach,
+    PlayerView,
+    Gestures,
 );
 
 impl fmt::Display for ComponentKind {

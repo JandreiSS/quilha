@@ -283,7 +283,7 @@ fn edit(cli: &Cli, language: &mut Language) -> Result<(), CliError> {
     }
     if let Some(path) = &cli.scene {
         editor.perform(Edit::Open {
-            path: path.clone(),
+            path: without_dots(path),
             discard: false,
         });
     }
@@ -293,7 +293,8 @@ fn edit(cli: &Cli, language: &mut Language) -> Result<(), CliError> {
 }
 
 fn save_shot(cli: &Cli, shot: &Path, language: Language) -> Result<(), CliError> {
-    let mut editor = Harness::open(Path::new("."), cli.scene.as_deref(), cli.size)?;
+    let scene = cli.scene.as_deref().map(without_dots);
+    let mut editor = Harness::open(Path::new("."), scene.as_deref(), cli.size)?;
     editor.editor_mut().language = language;
     let options = &mut editor.editor_mut().options;
     options.lighting = cli.lighting.unwrap_or_default();
@@ -333,6 +334,17 @@ fn save_shot(cli: &Cli, shot: &Path, language: Language) -> Result<(), CliError>
         .map_err(|error| failed(error.to_string()))?;
     println!("{}", shot.display());
     Ok(())
+}
+
+/// The path without the `.` that a shell completes it with, as in `.\\room.ron`.
+/// The names of files of the project have none.
+fn without_dots(path: &str) -> String {
+    let parts: Vec<&str> = path.split(['/', '\\']).collect();
+    if !parts.contains(&".") {
+        return path.to_owned();
+    }
+    let parts: Vec<&str> = parts.into_iter().filter(|part| *part != ".").collect();
+    parts.join("/")
 }
 
 fn parse_lighting(text: &str, language: Language) -> Result<Lighting, String> {
@@ -385,6 +397,21 @@ mod tests {
             let shown = command.render_long_help().to_string();
             assert!(shown.contains(expected), "{shown}");
             assert!(shown.contains("--language"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_path_completed_by_the_shell_is_one_of_the_project() {
+        for (given, expected) in [
+            (".\\scenes\\room.ron", "scenes/room.ron"),
+            ("./room.ron", "room.ron"),
+            ("scenes\\room.ron", "scenes\\room.ron"),
+            // These are still refused.
+            (".hidden/room.ron", ".hidden/room.ron"),
+            ("./../room.ron", "../room.ron"),
+            ("/./room.ron", "/room.ron"),
+        ] {
+            assert_eq!(without_dots(given), expected, "{given}");
         }
     }
 

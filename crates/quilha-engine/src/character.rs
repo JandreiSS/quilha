@@ -1,15 +1,17 @@
-//! A character that walks, seen in first person.
+//! A character that walks, and the camera of its player.
 
 use bevy_ecs::change_detection::DetectChangesMut;
 use bevy_ecs::component::Component;
 use bevy_ecs::entity::Entity;
 use bevy_ecs::hierarchy::Children;
+use bevy_ecs::query::With;
 use bevy_ecs::world::World;
-use glam::{Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use quilha_core::FIXED_DT;
 
+use crate::locomotion::walker_of;
 use crate::physics::{GRAVITY, Walked, matrix_above};
-use crate::scene::{Camera, Transform, Walker};
+use crate::scene::{Camera, Motion, PlayerView, Transform, Walker};
 use crate::{Action, Input, Physics, Stage};
 
 /// Degrees per pixel of mouse movement.
@@ -27,6 +29,19 @@ const MAX_FALL: f32 = 50.0;
 /// What is left after each step of the way the eyes still have to go: a tenth of
 /// a second for most of it.
 const EASE: f32 = 0.7;
+/// Meters from the axis of the body to its eyes.
+const EYES_AHEAD: f32 = 0.12;
+/// Meters around the camera behind the character that touch nothing.
+const VIEW_GAP: f32 = 0.15;
+/// Part of the way back to its distance, per second, once there is room.
+const VIEW_BACK: f32 = 5.0;
+/// The same to the side, both ways.
+const SHOULDER: f32 = 8.0;
+/// Part of the free way to a wall at its side that the camera takes.
+const SHOULDER_PART: f32 = 0.5;
+/// Meters from the axis of the body to the camera below which it would be inside
+/// of the head.
+const HEAD: f32 = 0.35;
 
 /// Where a character's camera is and looks.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -58,6 +73,40 @@ pub struct WalkerState {
     follows: bool,
     /// In this step the rules let it walk, so `velocity` is of now.
     pub(crate) walked: bool,
+    /// The strike of its [`Gestures`](crate::scene::Gestures) hit in the last step:
+    /// these, in the order of the scene, or nobody. Of what does not move, nothing
+    /// is told. `None` in every other step.
+    pub strike: Option<Vec<Entity>>,
+    /// What the player asks of its body in this step.
+    pub(crate) attacks: bool,
+    pub(crate) guards: bool,
+}
+
+/// What a [`PlayerView`] is doing. In [`preview`], also what is only drawn.
+#[derive(Component, Debug, Clone, Default, PartialEq)]
+pub(crate) struct Viewing {
+    pub behind: bool,
+    /// How many times the picture did not continue the last one.
+    pub cuts: u64,
+    /// Meters from the eyes to the camera behind, in this step and in the last one.
+    distance: f32,
+    distance_before: f32,
+    /// Meters it is to the side, in the same way.
+    shoulder: f32,
+    shoulder_before: f32,
+    /// The camera is in the head, which it does not see.
+    pub in_head: bool,
+    eyes: Eyes,
+}
+
+/// Those of who plays in first person, in the world.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Eyes {
+    pub position: Vec3,
+    /// Of unit length.
+    pub right: Vec3,
+    /// Radians up.
+    pub pitch: f32,
 }
 
 impl Stage<'_> {
@@ -82,6 +131,8 @@ fn walk(world: &mut World, physics: &mut Physics, entity: Entity, input: &Input)
     let mut state = state.cloned().unwrap_or_default();
     turn(world, entity, input.look_delta(), false);
     state.follows |= input.is_of_the_step();
+    state.attacks |= input.pressed(Action::Attack);
+    state.guards |= input.is_down(Action::Guard);
 
     let above = matrix_above(world, entity);
     if let Some(place) = world.get::<Transform>(entity) {
@@ -100,6 +151,188 @@ fn walk(world: &mut World, physics: &mut Physics, entity: Entity, input: &Input)
         }
     }
     world.entity_mut(entity).insert(state);
+    if let Some(camera) = viewed(world, entity) {
+        view(world, physics, entity, camera, input.pressed(Action::View));
+    }
+}
+
+/// The camera below `walker`, if a [`PlayerView`] moves it.
+fn viewed(world: &World, walker: Entity) -> Option<Entity> {
+    camera_of(world, walker).filter(|&camera| world.get::<PlayerView>(camera).is_some())
+}
+
+/// Whether who plays sees through the eyes of `walker`.
+pub(crate) fn is_first_person(world: &World, walker: Entity) -> bool {
+    let camera = viewed(world, walker);
+    let viewing = camera.and_then(|camera| world.get::<Viewing>(camera));
+    viewing.is_some_and(|viewing| !viewing.behind)
+}
+
+/// The eyes that see the body of `entity` as their own.
+pub(crate) fn eyes_of(world: &World, entity: Entity) -> Option<Eyes> {
+    let camera = viewed(world, walker_of(world, entity)?)?;
+    let viewing = world.get::<Viewing>(camera)?;
+    (!viewing.behind).then_some(viewing.eyes)
+}
+
+/// Puts the camera of each [`PlayerView`] in its place before the first step.
+pub(crate) fn start_views(world: &mut World, physics: &Physics) {
+    let mut walkers = world.query_filtered::<Entity, With<Walker>>();
+    let walkers: Vec<Entity> = walkers.iter(world).collect();
+    for walker in walkers {
+        if let Some(camera) = viewed(world, walker) {
+            view(world, physics, walker, camera, false);
+        }
+    }
+}
+
+/// Moves the camera of a [`PlayerView`] for one step.
+fn view(world: &mut World, physics: &Physics, walker: Entity, camera: Entity, changes: bool) {
+    let Some(settings) = world.get::<PlayerView>(camera).cloned() else {
+        return;
+    };
+    let known = world.get::<Viewing>(camera).cloned();
+    let is_new = known.is_none();
+    let mut viewing = known.unwrap_or(Viewing {
+        behind: settings.behind,
+        ..Default::default()
+    });
+    if changes {
+        viewing.behind = !viewing.behind;
+        viewing.cuts += 1;
+    }
+    if let Some(free) = shoulder_room(world, physics, walker, &settings) {
+        let step = if is_new || changes {
+            1.0
+        } else {
+            SHOULDER * FIXED_DT
+        };
+        viewing.shoulder += (free - viewing.shoulder) * step;
+        if is_new || changes {
+            viewing.shoulder_before = viewing.shoulder;
+        }
+    }
+    let shoulder = viewing.shoulder;
+    let place = look_place(
+        world, physics, walker, camera, &settings, shoulder, 1.0, 0.0,
+    );
+    if let Some(place) = place {
+        let far = place.back.length();
+        // At once where there is no room, and with ease where there is again.
+        let back = viewing.distance + (far - viewing.distance) * (VIEW_BACK * FIXED_DT).min(1.0);
+        let wanted = if is_new || changes { far } else { back };
+        viewing.distance = wanted.min(place.room);
+        if is_new || changes {
+            viewing.distance_before = viewing.distance;
+        }
+        put(world, camera, &place, &mut viewing, 1.0);
+    }
+    world.entity_mut(camera).insert(viewing);
+}
+
+/// How far to the side the camera goes, which is less beside a wall: it would have
+/// to come close to the head not to be in it.
+fn shoulder_room(
+    world: &World,
+    physics: &Physics,
+    walker: Entity,
+    settings: &PlayerView,
+) -> Option<f32> {
+    let place = matrix_above(world, walker) * world.get::<Transform>(walker)?.matrix();
+    let ahead = place.transform_vector3(Vec3::NEG_Z).with_y(0.0);
+    let side = ahead.try_normalize()?.cross(Vec3::Y) * settings.shoulder.signum();
+    let eyes = place.w_axis.truncate() + Vec3::Y * settings.eyes;
+    let gap = world.get::<Walker>(walker)?.radius.clamp(0.01, VIEW_GAP);
+    let reach = settings.shoulder.abs() / SHOULDER_PART;
+    Some(physics.room(eyes, side, reach, gap) * SHOULDER_PART * settings.shoulder.signum())
+}
+
+/// Where a [`PlayerView`] can be.
+struct LookPlace {
+    /// On the axis of the body.
+    eyes: Vec3,
+    /// From there to the camera behind, and how many meters of it are free.
+    back: Vec3,
+    room: f32,
+    /// From the axis to the eyes of the face.
+    ahead: Vec3,
+    side: Vec3,
+    pitch: f32,
+    /// From the world to what the `Transform` of the camera starts from.
+    local: Mat4,
+}
+
+/// `shoulder` is how far to the side, `alpha` is as in [`preview`], and `shift` as in
+/// [`WalkerState`].
+#[allow(clippy::too_many_arguments)]
+fn look_place(
+    world: &World,
+    physics: &Physics,
+    walker: Entity,
+    camera: Entity,
+    settings: &PlayerView,
+    shoulder: f32,
+    alpha: f32,
+    shift: f32,
+) -> Option<LookPlace> {
+    let now = world.get::<Transform>(walker)?;
+    let above = matrix_above(world, walker);
+    let mut drawn = now.clone();
+    if let Some(Motion { before }) = world.get::<Motion>(walker).filter(|_| alpha < 1.0) {
+        let before = Vec3::from_array(before.position);
+        drawn.position = before.lerp(now.position.into(), alpha).to_array();
+    }
+    let drawn = above * drawn.matrix();
+    // What is between the two stays as it is.
+    let between = (above * now.matrix()).inverse() * matrix_above(world, camera);
+    let ahead = drawn.transform_vector3(Vec3::NEG_Z).with_y(0.0);
+    let ahead = ahead.try_normalize()?;
+    let pitch = world.get::<Transform>(camera)?.rotation[0];
+    let (sin, cos) = pitch.to_radians().sin_cos();
+    let look = ahead * cos + Vec3::Y * sin;
+    let eyes = drawn.w_axis.truncate() + Vec3::Y * (settings.eyes + shift);
+    let radius = world.get::<Walker>(walker)?.radius;
+    let gap = radius.clamp(0.01, VIEW_GAP);
+    let side = ahead.cross(Vec3::Y);
+    // In one go, or along a wall the shoulder would touch it, and leave no way back.
+    let back = side * shoulder - look * settings.distance;
+    let room = physics.room(eyes, back.normalize_or_zero(), back.length(), gap);
+    Some(LookPlace {
+        eyes,
+        back,
+        room,
+        // Still within the body, which does not go into walls.
+        ahead: ahead * EYES_AHEAD.min(radius * 0.4),
+        side,
+        pitch,
+        local: (drawn * between).inverse(),
+    })
+}
+
+/// Writes the `Transform` of the camera, `alpha` of the way between two steps.
+fn put(world: &mut World, camera: Entity, place: &LookPlace, viewing: &mut Viewing, alpha: f32) {
+    let position = if viewing.behind {
+        let (before, now) = (viewing.distance_before, viewing.distance);
+        let distance = before + (now - before) * alpha;
+        place.eyes + place.back.normalize_or_zero() * distance.min(place.room)
+    } else {
+        place.eyes + place.ahead
+    };
+    viewing.eyes = Eyes {
+        position,
+        right: place.side,
+        pitch: place.pitch.to_radians(),
+    };
+    viewing.in_head = !viewing.behind || position.distance(place.eyes) < HEAD;
+    let local = place.local.transform_point3(position);
+    if let Some(mut own) = world
+        .get_mut::<Transform>(camera)
+        .filter(|_| local.is_finite())
+    {
+        let own = own.bypass_change_detection();
+        own.position = local.to_array();
+        own.rotation = [place.pitch, 0.0, 0.0];
+    }
 }
 
 /// Moves for one step and returns the way, in world meters.
@@ -250,6 +483,11 @@ pub(crate) fn remember(world: &mut World) {
         state.shift_before = state.shift;
         state.follows = false;
         state.walked = false;
+        (state.attacks, state.guards) = (false, false);
+    }
+    for mut viewing in world.query::<&mut Viewing>().iter_mut(world) {
+        viewing.distance_before = viewing.distance;
+        viewing.shoulder_before = viewing.shoulder;
     }
 }
 
@@ -259,7 +497,12 @@ pub(crate) fn remember(world: &mut World) {
 /// none of this belongs to the state of the game.
 ///
 /// A walker that the rules did not let look around in the last step is not turned.
-pub(crate) fn preview(world: &mut World, pending: Vec2, alpha: f32) -> Vec<(Entity, Transform)> {
+pub(crate) fn preview(
+    world: &mut World,
+    physics: &Physics,
+    pending: Vec2,
+    alpha: f32,
+) -> Vec<(Entity, Transform)> {
     let mut walkers = world.query::<(Entity, &WalkerState)>();
     let walkers: Vec<(Entity, f32, bool)> = walkers
         .iter(world)
@@ -277,7 +520,20 @@ pub(crate) fn preview(world: &mut World, pending: Vec2, alpha: f32) -> Vec<(Enti
         if follows {
             turn(world, walker, pending, true);
         }
-        if shift != 0.0
+        if let Some(camera) = viewed(world, walker)
+            && let Some(settings) = world.get::<PlayerView>(camera).cloned()
+            && let Some(mut viewing) = world.get::<Viewing>(camera).cloned()
+        {
+            let (before, now) = (viewing.shoulder_before, viewing.shoulder);
+            let side = before + (now - before) * alpha;
+            let place = look_place(
+                world, physics, walker, camera, &settings, side, alpha, shift,
+            );
+            if let Some(place) = place {
+                put(world, camera, &place, &mut viewing, alpha);
+                world.entity_mut(camera).insert(viewing);
+            }
+        } else if shift != 0.0
             && let Some(camera) = camera
         {
             let up = matrix_above(world, camera).inverse();
@@ -363,6 +619,149 @@ mod tests {
 
     fn look_from(app: &GameApp<Walks>) -> Eye {
         eye(app.scene().world(), app.scene().entity("walker").unwrap()).unwrap()
+    }
+
+    /// A walker at the origin whose camera has a [`PlayerView`].
+    fn viewer(settings: &str, others: &str) -> GameApp<Walks> {
+        let walker = walker(0.0, 0.0);
+        let walker = walker.replace("Camera()", &format!("Camera(), PlayerView({settings})"));
+        assert!(walker.contains("PlayerView"));
+        app(&format!("{FLOOR}{others}{walker}"))
+    }
+
+    /// The camera that is drawn, and the feet.
+    fn drawn(app: &GameApp<Walks>) -> (quilha_render::Camera, Vec3) {
+        match app.view() {
+            quilha_render::View::Scene(scene) => (scene.camera, feet(app)),
+            quilha_render::View::Triangle => panic!("a game shows a scene"),
+        }
+    }
+
+    fn look(x: f32, y: f32) -> Input {
+        Input::default().with_look(Vec2::new(x, y))
+    }
+
+    #[test]
+    fn the_view_is_at_the_eyes_whatever_the_scene_had() {
+        let mut app = viewer("eyes: 1.5", "");
+        // Even before the first step.
+        for steps in [0, 1, 30] {
+            simulate(&mut app, vec![Input::default(); steps]);
+            let (camera, feet) = drawn(&app);
+            let expected = feet + Vec3::new(0.0, 1.5, -EYES_AHEAD);
+            assert!(
+                camera.position.abs_diff_eq(expected, 1e-3),
+                "{steps}: {}",
+                camera.position
+            );
+        }
+        // It turns with the body, and only looks down.
+        simulate(&mut app, [look(300.0, 200.0), Input::default()]);
+        let (camera, feet) = drawn(&app);
+        let from = camera.position - feet;
+        assert!((from.y - 1.5).abs() < 1e-3);
+        assert!((from.with_y(0.0).length() - EYES_AHEAD).abs() < 1e-3);
+        assert!(from.x > 0.01, "{from}");
+        assert!(is_first_person(
+            app.scene().world(),
+            app.game().walker.unwrap()
+        ));
+    }
+
+    #[test]
+    fn a_key_goes_behind_and_back_with_a_cut() {
+        let mut app = viewer("distance: 3.0, shoulder: 0.5", "");
+        simulate(&mut app, vec![Input::default(); 10]);
+        let (eyes, _) = drawn(&app);
+        let change = Input::default().with_pressed(Action::View);
+        simulate(&mut app, [change.clone()]);
+        let (behind, feet) = drawn(&app);
+        assert_ne!(behind.shot, eyes.shot);
+        let from = behind.position - feet;
+        assert!(from.abs_diff_eq(Vec3::new(0.5, 1.65, 3.0), 0.01), "{from}");
+        // It goes around, up and down.
+        for (x, y) in [(400.0, 100.0), (400.0, 200.0), (-900.0, -100.0)] {
+            simulate(&mut app, [look(x, y), Input::default()]);
+            let (camera, feet) = drawn(&app);
+            let far = (camera.position - feet - Vec3::Y * 1.65).length();
+            assert!((far - 3.0_f32.hypot(0.5)).abs() < 0.01, "{far}");
+            assert_eq!(camera.shot, behind.shot);
+        }
+        simulate(&mut app, [change]);
+        let (back, _) = drawn(&app);
+        assert_ne!(back.shot, behind.shot);
+        assert!(is_first_person(
+            app.scene().world(),
+            app.game().walker.unwrap()
+        ));
+    }
+
+    #[test]
+    fn the_view_from_behind_does_not_go_into_walls_nor_shakes() {
+        // Its near side is at z = 1.5.
+        let wall = solid("wall", [2.0, 1.5, 1.6], [4.0, 3.0, 0.2]);
+        let mut app = viewer("behind: true, distance: 3.0, shoulder: 0.0", &wall);
+        simulate(&mut app, vec![Input::default(); 30]);
+        let (camera, _) = drawn(&app);
+        let near = 1.5 - camera.position.z;
+        assert!((0.1..0.2).contains(&near), "{near}");
+        // Standing still, it is still.
+        for _ in 0..10 {
+            simulate(&mut app, [Input::default()]);
+            assert_eq!(drawn(&app).0.position, camera.position);
+        }
+        // Up close to the wall it is in the head, and looking up it stays above the
+        // floor.
+        for _ in 0..60 {
+            simulate(&mut app, [look(0.0, -10.0)]);
+            let position = drawn(&app).0.position;
+            assert!(position.y > 0.1 && position.z < 1.4, "{position}");
+        }
+        simulate(&mut app, [look(0.0, 600.0), look(0.0, -300.0)]);
+        // Away from the wall, it goes back little by little.
+        let mut last = drawn(&app).0.position - feet(&app);
+        for _ in 0..240 {
+            simulate(&mut app, hold(&[Action::Left], 1));
+            let now = drawn(&app).0.position - feet(&app);
+            assert!(now.distance(last) < 0.3, "{last} to {now}");
+            last = now;
+        }
+        assert!((last - Vec3::Y * 1.65).length() > 2.9, "{last}");
+    }
+
+    #[test]
+    fn a_wall_at_the_shoulder_does_not_bring_the_view_to_the_neck() {
+        for side in [1.0, -1.0] {
+            // As near as the walker gets.
+            let wall = solid("wall", [side * 0.42, 1.5, 0.0], [0.2, 3.0, 20.0]);
+            let settings = format!("behind: true, shoulder: {:?}", side * 0.4);
+            let mut app = viewer(&settings, &wall);
+            simulate(&mut app, vec![Input::default(); 30]);
+            let mut last = None;
+            for step in 0..120 {
+                // A little to each side, across the direction of the wall.
+                let turn = if step % 60 < 30 { 2.0 } else { -2.0 };
+                simulate(&mut app, [look(turn, 0.0)]);
+                let (camera, feet) = drawn(&app);
+                let from = camera.position - feet - Vec3::Y * 1.65;
+                assert!(from.length() > 1.2, "{side}, {step}: {from}");
+                assert!(from.x * side < 0.25, "{side}, {step}: {from}");
+                let jump = last.map_or(0.0, |last: Vec3| last.distance(from));
+                assert!(jump < 0.3, "{side}, {step}: {jump}");
+                last = Some(from);
+            }
+        }
+    }
+
+    #[test]
+    fn a_camera_without_a_view_is_left_alone() {
+        let mut app = app(&format!("{FLOOR}{}", walker(0.0, 0.0)));
+        simulate(&mut app, vec![Input::default(); 5]);
+        let before = drawn(&app).0;
+        simulate(&mut app, [Input::default().with_pressed(Action::View)]);
+        let after = drawn(&app).0;
+        assert_eq!((before.position, before.shot), (after.position, after.shot));
+        assert_eq!(after.shot, app.scene().entity("eyes").unwrap().to_bits());
     }
 
     #[test]

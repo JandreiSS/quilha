@@ -12,6 +12,7 @@ mod character;
 mod character2d;
 mod error;
 mod game;
+mod gestures;
 mod input;
 mod locomotion;
 mod model;

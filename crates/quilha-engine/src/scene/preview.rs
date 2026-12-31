@@ -26,7 +26,7 @@ use super::surfaces::{
 };
 use super::world::held;
 use super::{
-    Animation, Attach, ComponentData, Document, EntityRecord, LightStatus, Locomotion,
+    Animation, Attach, ComponentData, Document, EntityRecord, Gestures, LightStatus, Locomotion,
     MaterialFile, Materials, Model, Models, SceneId, Shape, Sprite, Transform, extract, light_path,
     spawn,
 };
@@ -552,13 +552,16 @@ impl Preview {
             }
         }
 
-        let mut query = self
-            .world
-            .query::<(&Model, Option<&Animation>, Option<&Locomotion>)>();
+        let mut query = self.world.query::<(
+            &Model,
+            Option<&Animation>,
+            Option<&Locomotion>,
+            Option<&Gestures>,
+        )>();
         let wanted: BTreeSet<(&str, &str)> = query
             .iter(&self.world)
-            .flat_map(|(model, animation, locomotion)| {
-                let files = played_files(animation, locomotion).into_iter();
+            .flat_map(|(model, animation, locomotion, gestures)| {
+                let files = played_files(animation, locomotion, gestures).into_iter();
                 files.map(move |file| (model.path.as_str(), file))
             })
             .collect();

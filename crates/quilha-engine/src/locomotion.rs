@@ -13,10 +13,11 @@ use bevy_ecs::hierarchy::ChildOf;
 use bevy_ecs::query::{With, Without};
 use bevy_ecs::world::World;
 use glam::Vec3;
-use quilha_assets::{Bones, Clip, Gait, Node, drift, gait, load_bones};
+use quilha_assets::{self as assets, Bones, Clip, Gait, Node, drift, gait, load_bones};
 
 use crate::animation::find_clip;
-use crate::character::WalkerState;
+use crate::character::{WalkerState, is_first_person};
+use crate::gestures::Acting;
 use crate::physics::matrix_above;
 use crate::scene::{ClipFiles, Locomotion, Model, ModelFiles, Transform, Walker};
 
@@ -44,31 +45,56 @@ const INSTEAD: [Option<usize>; 5] = [None, Some(RUN), Some(WALK), Some(FALL), So
 
 /// A clip, and what it takes to walk with it.
 #[derive(Debug, Clone)]
-struct Part {
+pub(crate) struct Part {
     /// As [`Locomotion::named`].
-    text: String,
-    duration: f32,
+    pub text: String,
+    pub duration: f32,
     /// Starts over at its end.
-    repeats: bool,
+    pub repeats: bool,
     /// How far it takes the hips by itself, which is undone.
     drift: Vec3,
     gait: Option<Gait>,
 }
 
 impl Part {
-    fn new(text: &str, clip: &Clip, nodes: &[Node], bones: &Bones, place: usize) -> Self {
-        let walks = place == WALK || place == RUN;
+    pub fn new(text: &str, clip: &Clip, nodes: &[Node], bones: &Bones) -> Self {
         Self {
             text: text.to_owned(),
             duration: clip.duration,
-            repeats: place != JUMP,
+            repeats: true,
             drift: drift(clip, nodes, bones),
+            gait: None,
+        }
+    }
+
+    /// As `place` plays it.
+    fn placed(place: usize, text: &str, clip: &Clip, nodes: &[Node], bones: &Bones) -> Self {
+        let walks = place == WALK || place == RUN;
+        Self {
+            repeats: place != JUMP,
             gait: gait(clip, nodes, bones).filter(|_| walks),
+            ..Self::new(text, clip, nodes, bones)
+        }
+    }
+
+    /// What is shown of it, `time` seconds from its start.
+    pub fn shown(&self, time: f32, weight: f32) -> Shown<'_> {
+        let (file, clip) = Locomotion::named(&self.text);
+        Shown {
+            file,
+            clip,
+            time,
+            weight,
+            gone: if self.duration > 0.0 {
+                self.drift * (time / self.duration)
+            } else {
+                Vec3::ZERO
+            },
         }
     }
 
     /// Seconds of the clip after `time` of them.
-    fn wrapped(&self, time: f64) -> f32 {
+    pub fn wrapped(&self, time: f64) -> f32 {
         let duration = f64::from(self.duration);
         if duration <= 0.0 {
             0.0
@@ -168,6 +194,8 @@ pub(crate) struct Moving {
     /// Off the ground, and for how long.
     flying: bool,
     off: f32,
+    /// Faces where the walker looks, whatever `of` says.
+    bound: bool,
 }
 
 /// A clip to mix, from the last step or between it and the one before.
@@ -195,6 +223,18 @@ struct Way {
     scale: f32,
     /// What the walker walks and runs at, for clips that do not tell.
     speeds: [f32; 2],
+    sight: Sight,
+}
+
+/// What makes a body that turns to where it goes look elsewhere.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Sight {
+    #[default]
+    Free,
+    /// It strikes or guards, which it does toward where the walker looks.
+    Aims,
+    /// The player looks through its eyes.
+    First,
 }
 
 impl Moving {
@@ -213,7 +253,7 @@ impl Moving {
             let used = own.or(other)?;
             let text = clips[used].1;
             // One that is not there is told where the files are read.
-            Some(Part::new(text, &clip(text)?, nodes, bones, used))
+            Some(Part::placed(used, text, &clip(text)?, nodes, bones))
         });
         Self {
             of: of.clone(),
@@ -223,6 +263,7 @@ impl Moving {
             now: Moment::default(),
             flying: false,
             off: 0.0,
+            bound: false,
         }
     }
 
@@ -238,16 +279,18 @@ impl Moving {
         let level = way.velocity.with_y(0.0);
         let meters = level.length();
         let (mut speed, mut sign) = (meters / way.scale, 1.0);
-        if self.of.turn {
-            if meters > TURNS_FROM {
-                now.yaw += turn_to(now.yaw, yaw_of(level)) * (TURNING * dt).min(1.0);
-            }
-        } else {
+        self.bound = !self.of.turn || way.sight == Sight::First;
+        if self.bound {
             now.yaw = yaw_of(way.ahead);
-            // Sideways, it goes ahead.
-            if level.dot(way.ahead) < -0.3 * meters {
-                sign = -1.0;
-            }
+        } else if way.sight == Sight::Aims {
+            now.yaw += turn_to(now.yaw, yaw_of(way.ahead)) * (TURNING * dt).min(1.0);
+        } else if meters > TURNS_FROM {
+            now.yaw += turn_to(now.yaw, yaw_of(level)) * (TURNING * dt).min(1.0);
+        }
+        // Sideways, it goes ahead.
+        let ahead = self.bound || way.sight == Sight::Aims;
+        if ahead && level.dot(way.ahead) < -0.3 * meters {
+            sign = -1.0;
         }
         if meters < STILL {
             speed = 0.0;
@@ -340,18 +383,7 @@ impl Moving {
                 WALK | RUN => part.stepped(moment.cycles),
                 _ => part.wrapped(moment.flight),
             };
-            let (file, clip) = Locomotion::named(&part.text);
-            Some(Shown {
-                file,
-                clip,
-                time,
-                weight,
-                gone: if part.duration > 0.0 {
-                    part.drift * (time / part.duration)
-                } else {
-                    Vec3::ZERO
-                },
-            })
+            Some(part.shown(time, weight))
         })
     }
 
@@ -360,7 +392,7 @@ impl Moving {
     pub fn facing(&self, alpha: f32) -> Option<Vec3> {
         let yaw = self.before.between(&self.now, alpha).yaw;
         let (sin, cos) = yaw.sin_cos();
-        self.of.turn.then(|| Vec3::new(-sin, 0.0, -cos))
+        (!self.bound).then(|| Vec3::new(-sin, 0.0, -cos))
     }
 
     /// The clip that shows the most, for reports.
@@ -381,7 +413,7 @@ fn turn_to(from: f32, to: f32) -> f32 {
 }
 
 /// The nearest [`Walker`], of the entity or above it.
-fn walker_of(world: &World, entity: Entity) -> Option<Entity> {
+pub(crate) fn walker_of(world: &World, entity: Entity) -> Option<Entity> {
     let mut next = Some(entity);
     while let Some(entity) = next {
         if world.get::<Walker>(entity).is_some() {
@@ -400,40 +432,102 @@ pub(crate) fn walker_ahead(world: &World, entity: Entity) -> Option<Vec3> {
     ahead.try_normalize()
 }
 
-fn way_of(world: &World, entity: Entity) -> Way {
-    let local = world.get::<Transform>(entity);
-    let matrix = matrix_above(world, entity) * local.map(Transform::matrix).unwrap_or_default();
-    let walker = walker_of(world, entity);
+/// How fast a walker goes and whether it is on the ground.
+pub(crate) fn pace_of(world: &World, walker: Option<Entity>) -> (Vec3, bool) {
     let state = walker.and_then(|walker| world.get::<WalkerState>(walker));
-    let speeds = walker.and_then(|walker| world.get::<Walker>(walker));
-    let speeds = speeds.map_or([1.0, 2.0], |walker| {
-        [walker.speed, walker.speed * walker.run]
-    });
     // A game may have written it.
     let velocity = state
         // Else it would walk in place while the rules hold it, as in a conversation.
         .filter(|state| state.walked)
         .map(|state| state.velocity)
         .filter(|velocity| velocity.is_finite());
+    // Where nobody walks, as outside of a game, it stands.
+    let grounded = state.is_none_or(|state| state.grounded);
+    (velocity.unwrap_or_default(), grounded)
+}
+
+fn way_of(world: &World, entity: Entity) -> Way {
+    let local = world.get::<Transform>(entity);
+    let matrix = matrix_above(world, entity) * local.map(Transform::matrix).unwrap_or_default();
+    let walker = walker_of(world, entity);
+    let (velocity, grounded) = pace_of(world, walker);
+    let speeds = walker.and_then(|walker| world.get::<Walker>(walker));
+    let speeds = speeds.map_or([1.0, 2.0], |walker| {
+        [walker.speed, walker.speed * walker.run]
+    });
+    let acts = world.get::<Acting>(entity).is_some_and(Acting::is_busy);
+    let sight = if walker.is_some_and(|walker| is_first_person(world, walker)) {
+        Sight::First
+    } else if acts {
+        Sight::Aims
+    } else {
+        Sight::Free
+    };
     Way {
-        velocity: velocity.unwrap_or_default(),
-        // Where nobody walks, as outside of a game, it stands.
-        grounded: state.is_none_or(|state| state.grounded),
+        velocity,
+        grounded,
+        sight,
         ahead: walker_ahead(world, entity).unwrap_or(Vec3::NEG_Z),
         scale: matrix.transform_vector3(Vec3::Y).length().max(1e-3),
         speeds,
     }
 }
 
-/// Moves every [`Locomotion`] by `dt` seconds. The clips of `files` and `moves`
-/// are measured the first time, and again if the component changes.
-pub(crate) fn advance(
-    world: &mut World,
-    folder: &Path,
-    files: &ModelFiles,
-    moves: &ClipFiles,
-    dt: f32,
-) {
+/// Where the clips of a scene are.
+pub(crate) struct Library<'a> {
+    pub folder: &'a Path,
+    pub files: &'a ModelFiles,
+    pub moves: &'a ClipFiles,
+}
+
+/// What a model has to move with.
+pub(crate) struct Body<'a> {
+    pub nodes: &'a [Node],
+    pub bones: Bones,
+    path: &'a str,
+    file: &'a assets::Model,
+    moves: &'a ClipFiles,
+}
+
+impl Library<'_> {
+    /// Whether the model in `path` is read and has a skeleton.
+    pub fn bends(&self, path: &str) -> bool {
+        let file = self.files.get(path);
+        file.is_some_and(|file| !file.skins.is_empty())
+    }
+
+    pub fn body<'a>(&'a self, path: &'a str) -> Option<Body<'a>> {
+        let file = self.files.get(path)?;
+        // One with a broken map was already refused by whoever drew it.
+        let bones = load_bones(&self.folder.join(path), &file.nodes)
+            .unwrap_or_else(|_| Bones::recognize(&file.nodes));
+        Some(Body {
+            nodes: &file.nodes,
+            bones,
+            path,
+            file,
+            moves: self.moves,
+        })
+    }
+}
+
+impl Body<'_> {
+    /// Written as [`Locomotion::named`].
+    pub fn clip(&self, text: &str) -> Option<&Clip> {
+        let (from, name) = Locomotion::named(text);
+        let clips = if from.is_empty() {
+            &self.file.clips[..]
+        } else {
+            let key = (self.path.to_owned(), from.to_owned());
+            &**self.moves.get(&key)?
+        };
+        find_clip(clips, name)
+    }
+}
+
+/// Moves every [`Locomotion`] by `dt` seconds. The clips of `from` are measured
+/// the first time, and again if the component changes.
+pub(crate) fn advance(world: &mut World, from: &Library<'_>, dt: f32) {
     let mut stopped = world.query_filtered::<Entity, (With<Moving>, Without<Locomotion>)>();
     let stopped: Vec<Entity> = stopped.iter(world).collect();
     for entity in stopped {
@@ -443,24 +537,18 @@ pub(crate) fn advance(
     let mut entities = Vec::new();
     let mut made = Vec::new();
     for (entity, model, locomotion, moving) in bodies.iter(world) {
-        let Some(file) = files.get(&model.path).filter(|file| !file.skins.is_empty()) else {
+        if !from.bends(&model.path) {
             continue;
-        };
+        }
         entities.push(entity);
         if moving.is_some_and(|moving| moving.of == *locomotion && moving.model == model.path) {
             continue;
         }
-        // One with a broken map was already refused by whoever drew it.
-        let bones = load_bones(&folder.join(&model.path), &file.nodes)
-            .unwrap_or_else(|_| Bones::recognize(&file.nodes));
-        let new = Moving::new(&model.path, locomotion, &file.nodes, &bones, |text| {
-            let (from, name) = Locomotion::named(text);
-            let clips = if from.is_empty() {
-                &file.clips[..]
-            } else {
-                &**moves.get(&(model.path.clone(), from.to_owned()))?
-            };
-            find_clip(clips, name).cloned()
+        let Some(body) = from.body(&model.path) else {
+            continue;
+        };
+        let new = Moving::new(&model.path, locomotion, body.nodes, &body.bones, |text| {
+            body.clip(text).cloned()
         });
         made.push((entity, new));
     }
@@ -627,7 +715,12 @@ pub(crate) mod tests {
             state.grounded = grounded;
             self.world.entity_mut(self.walker).insert(state);
             let moves = ClipFiles::new();
-            advance(&mut self.world, "".as_ref(), &self.files, &moves, FIXED_DT);
+            let from = Library {
+                folder: "".as_ref(),
+                files: &self.files,
+                moves: &moves,
+            };
+            advance(&mut self.world, &from, FIXED_DT);
         }
 
         fn steps(&mut self, count: usize, velocity: Vec3, grounded: bool) {

@@ -103,8 +103,8 @@ pub enum Edit {
     },
     /// Downloads a pack of animations to the project, by its [`Pack::id`].
     FetchPack(&'static str),
-    /// Gives a clip to a character: to its `Locomotion`, in the field that the name
-    /// of the clip tells, or else to its `Animation`.
+    /// Gives a clip to a character: to its `Locomotion` or its `Gestures`, in the
+    /// field that the name of the clip tells, or else to its `Animation`.
     PlayClip {
         /// The one with the model, or one above or below it.
         entity: String,
@@ -819,11 +819,17 @@ impl Editor {
         };
         let now = |kind| self.document.entity(&target)?.component(kind).cloned();
         let component = if let Some(mut moves) = now(ComponentKind::Locomotion) {
-            let Some(field) = packs::move_of(clip) else {
-                return self.tell(Level::Error, note::CLIP_OF_NO_MOVE);
+            let field = match (packs::move_of(clip), packs::gesture_of(clip)) {
+                (Some(field), _) => field,
+                (None, Some(field)) => {
+                    let gestures = now(ComponentKind::Gestures);
+                    moves = gestures.unwrap_or_else(|| ComponentKind::Gestures.default_data());
+                    field
+                }
+                (None, None) => return self.tell(Level::Error, note::CLIP_OF_NO_MOVE),
             };
             let text = FieldValue::Text(format!("{path}#{clip}"));
-            // It has all of the fields that `move_of` tells.
+            // It has all of the fields that these tell.
             if moves.set_field(field, text).is_err() {
                 return;
             }

@@ -17,12 +17,19 @@ pub enum Action {
     Interact,
     Pause,
     Confirm,
+    /// The left button, for what is under a free cursor.
     Click,
+    /// The left button, for the character.
+    Attack,
+    /// The right button, while held.
+    Guard,
+    /// Goes from the eyes of the character to behind it and back.
+    View,
 }
 
 impl Action {
     /// In the order of the declaration.
-    pub(crate) const ALL: [Self; 12] = [
+    pub(crate) const ALL: [Self; 15] = [
         Self::Forward,
         Self::Back,
         Self::Left,
@@ -35,6 +42,9 @@ impl Action {
         Self::Pause,
         Self::Confirm,
         Self::Click,
+        Self::Attack,
+        Self::Guard,
+        Self::View,
     ];
 
     fn bit(self) -> u16 {
@@ -52,7 +62,7 @@ enum Trigger {
 use Trigger::{Button, Key};
 
 /// A key with two actions has two bindings.
-const BINDINGS: [(Trigger, Action); 18] = [
+const BINDINGS: [(Trigger, Action); 21] = [
     (Key(KeyCode::KeyW), Action::Forward),
     (Key(KeyCode::KeyS), Action::Back),
     (Key(KeyCode::KeyA), Action::Left),
@@ -71,6 +81,9 @@ const BINDINGS: [(Trigger, Action); 18] = [
     (Key(KeyCode::Enter), Action::Confirm),
     (Key(KeyCode::NumpadEnter), Action::Confirm),
     (Button(MouseButton::Left), Action::Click),
+    (Button(MouseButton::Left), Action::Attack),
+    (Button(MouseButton::Right), Action::Guard),
+    (Key(KeyCode::KeyV), Action::View),
 ];
 
 /// What the player is doing during one update.

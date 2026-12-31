@@ -50,7 +50,7 @@ pub use renderer::Renderer;
 pub use resolution::Resolution;
 pub use scene::{
     Camera, Effects, Fog, Light, LightKind, Material, MeshInstance, Object, Pose, Projection,
-    Scene, Shape, Sky, Sun, View,
+    Scene, Shape, Sight, Sky, Sun, View,
 };
 pub use sprites::{Sprite, SpriteSheet};
 pub use surface::WindowSurface;

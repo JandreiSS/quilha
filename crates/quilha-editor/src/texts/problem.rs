@@ -192,9 +192,13 @@ pub fn field_of(problem: &Problem) -> Option<(ComponentKind, Option<&'static str
         Problem::BadDirection => (Kind::Sun, Some("direction")),
         Problem::BadModelPath { .. } => (Kind::Model, Some("path")),
         Problem::BadClipPath { .. } | Problem::BadClips(_) => (Kind::Animation, Some("file")),
-        Problem::BadMove { field, .. } | Problem::MissingMove { field, .. } => {
-            (Kind::Locomotion, Some(*field))
+        Problem::BadMove { kind, field, .. } | Problem::MissingMove { kind, field, .. } => {
+            (*kind, Some(*field))
         }
+        Problem::GesturesWithoutLocomotion => (Kind::Gestures, None),
+        Problem::PlayerViewWithoutCamera
+        | Problem::PlayerViewWithoutWalker
+        | Problem::PlayerViewWithAttach => (Kind::PlayerView, None),
         Problem::LocomotionWithoutModel
         | Problem::LocomotionWithoutWalker
         | Problem::LocomotionWithAnimation => (Kind::Locomotion, None),
@@ -463,8 +467,8 @@ pub fn problem(language: Language, problem: &Problem) -> String {
             "não foi possível usar a animação. Corrija o arquivo ou escolha outro. Detalhe: \
              {detail}",
         ),
-        Problem::BadMove { field, path } => {
-            let place = at(ComponentKind::Locomotion, field);
+        Problem::BadMove { kind, field, path } => {
+            let place = at(*kind, field);
             say!(
                 language,
                 "{place} is {path:?}. Use a .clip file, from the folder of the scene and written \
@@ -474,12 +478,13 @@ pub fn problem(language: Language, problem: &Problem) -> String {
             )
         }
         Problem::MissingMove {
+            kind,
             field,
             clip,
             path,
             known,
         } => {
-            let place = at(ComponentKind::Locomotion, field);
+            let place = at(*kind, field);
             let fix = if known.is_empty() {
                 say!(
                     language,
@@ -516,6 +521,28 @@ pub fn problem(language: Language, problem: &Problem) -> String {
             "the Animation and the Movement clips would both move the Model of the entity. Remove \
              one of the two",
             "a Animação e o Movimento moveriam o mesmo Modelo. Remova um dos dois",
+        )),
+        Problem::GesturesWithoutLocomotion => fixed(text(
+            "the Mouse gestures are made by the body of the Movement clips of the same entity, and \
+             there are none. Add Movement clips first",
+            "os Gestos do mouse são feitos pelo corpo do Movimento da mesma entidade, e não há um. \
+             Acrescente antes um Movimento",
+        )),
+        Problem::PlayerViewWithoutCamera => fixed(text(
+            "the Player's view moves the Camera of the same entity, and there is none. Add a \
+             Camera, or put it on the entity that has the Camera",
+            "a Visão do jogador move a Câmera da mesma entidade, e não há uma. Acrescente uma \
+             Câmera, ou ponha a visão na entidade que tem a Câmera",
+        )),
+        Problem::PlayerViewWithoutWalker => fixed(text(
+            "the Player's view follows the Character of its parent, which has none. Put the entity \
+             of the Camera directly below the one that has the Character",
+            "a Visão do jogador acompanha o Personagem do pai, que não tem um. Ponha a entidade da \
+             Câmera logo abaixo da que tem o Personagem",
+        )),
+        Problem::PlayerViewWithAttach => fixed(text(
+            "the Player's view and Held by a bone would both place the Camera. Remove one of the two",
+            "a Visão do jogador e Preso a um osso poriam a mesma Câmera no lugar. Remova um dos dois",
         )),
         Problem::AttachWithoutModel => fixed(text(
             "it is held by a bone of the Model of its parent, which has none. Put it directly below \
@@ -1287,16 +1314,19 @@ mod tests {
             Problem::BadClipPath { path: text() },
             Problem::BadClips("walk.clip: something".to_owned()),
             Problem::BadMove {
+                kind: ComponentKind::Locomotion,
                 field: "walk",
                 path: text(),
             },
             Problem::MissingMove {
-                field: "walk",
+                kind: ComponentKind::Gestures,
+                field: "attack",
                 clip: text(),
                 path: text(),
                 known: vec![text()],
             },
             Problem::MissingMove {
+                kind: ComponentKind::Locomotion,
                 field: "run",
                 clip: text(),
                 path: text(),
@@ -1305,6 +1335,10 @@ mod tests {
             Problem::LocomotionWithoutModel,
             Problem::LocomotionWithoutWalker,
             Problem::LocomotionWithAnimation,
+            Problem::GesturesWithoutLocomotion,
+            Problem::PlayerViewWithoutCamera,
+            Problem::PlayerViewWithoutWalker,
+            Problem::PlayerViewWithAttach,
             Problem::AttachWithoutModel,
             Problem::MissingBone {
                 bone: text(),

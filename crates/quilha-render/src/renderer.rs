@@ -46,7 +46,7 @@ use crate::upscaler::{self, DlssUpscaler};
 use crate::{
     BakedLight, ColorSpace, Effects, FrameTimings, Gpu, Light, LightHandle, Lighting, MaterialData,
     MaterialHandle, MeshData, MeshHandle, MeshInstance, Pose, RenderError, Resolution, Sampling,
-    Scene, Shape, Sky, SpriteImageId, SpriteSheet, TextureData, TextureHandle, Upscaler,
+    Scene, Shape, Sight, Sky, SpriteImageId, SpriteSheet, TextureData, TextureHandle, Upscaler,
     VertexJoints, View,
 };
 
@@ -200,6 +200,7 @@ pub(crate) struct Draw {
     /// For a mesh in a pose: its first influence, and the first joint in this
     /// frame and in the last.
     pub bent: Option<[usize; 3]>,
+    pub sight: Sight,
     in_view: bool,
 }
 
@@ -1445,7 +1446,7 @@ impl Renderer {
         let listed = self.list_draws(scene);
         for draw in &mut self.draws {
             let matrix = viewpoint.view_projection * draw.transform;
-            draw.in_view = visible(&matrix, &draw.bounds);
+            draw.in_view = draw.sight != Sight::Others && visible(&matrix, &draw.bounds);
         }
         self.cascades = cascades(&scene.camera, aspect, &scene.sun, &listed.casters);
         let baked = self.baked_index(scene.light);
@@ -1516,6 +1517,7 @@ impl Renderer {
                 transform: object.transform,
                 bounds: self.meshes[mesh].bounds,
                 bent: None,
+                sight: object.sight,
                 in_view: false,
             });
             let previous = self
@@ -1744,6 +1746,7 @@ impl Renderer {
             transform: instance.transform,
             bounds: self.meshes[mesh].bounds,
             bent: None,
+            sight: instance.sight,
             in_view: false,
         })
     }
@@ -1780,7 +1783,9 @@ impl Renderer {
         let offset = (index * SHADOW_VIEW_STRIDE) as u32;
         pass.set_bind_group(0, &self.instances.shadow_bind_group, &[offset]);
         for (draw, instance) in self.draws.iter().zip(0..) {
-            if !visible(&(view.view_projection * draw.transform), &draw.bounds) {
+            if draw.sight == Sight::Camera
+                || !visible(&(view.view_projection * draw.transform), &draw.bounds)
+            {
                 continue;
             }
             let mesh = &self.meshes[draw.mesh];
@@ -2486,6 +2491,7 @@ mod tests {
                 transform: Mat4::IDENTITY,
                 key: 0,
                 pose: Some(pose),
+                sight: Default::default(),
             })
             .collect();
         draw(&gpu, &mut renderer, View::Scene(&scene));
@@ -2801,6 +2807,7 @@ mod tests {
                 transform: Mat4::IDENTITY,
                 key: 0,
                 pose: None,
+                sight: Default::default(),
             });
             draw(&gpu, &mut renderer, View::Scene(&scene))
                 .get_pixel(16, 16)

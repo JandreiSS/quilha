@@ -244,6 +244,17 @@ fn a_clip_goes_to_the_movement_that_its_name_tells() {
     assert_eq!(moves(&editor), expected);
     assert!(last(&editor).contains("não diz"));
     assert!(animation(&editor).is_none());
+
+    // A strike goes to the mouse, and what is there already stays.
+    give(&mut editor, "hero", "Sword_Attack");
+    give(&mut editor, "hero", "Sword_Block");
+    let body = editor.document().entity("body").unwrap();
+    let Some(ComponentData::Gestures(gestures)) = body.component(ComponentKind::Gestures) else {
+        panic!("{:?}", editor.notices());
+    };
+    assert_eq!(gestures.attack, format!("../{FILE}#Sword_Attack"));
+    assert_eq!(gestures.guard, format!("../{FILE}#Sword_Block"));
+    assert_eq!(moves(&editor), expected);
 }
 
 fn window(folder: &Folder) -> Option<Harness> {

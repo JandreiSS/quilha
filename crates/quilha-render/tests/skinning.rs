@@ -71,6 +71,7 @@ impl Studio {
             transform,
             key: 0,
             pose: pose.is_some().then_some(scene.poses.len()),
+            sight: Default::default(),
         });
         scene.poses.extend(pose);
         scene
@@ -345,6 +346,7 @@ fn what_bends_brings_its_history_along() {
             transform: Mat4::from_translation(Vec3::new(x as f32, y as f32, 0.0) * 0.6),
             key: 0,
             pose: Some(1),
+            sight: Default::default(),
         });
     }
     let height = 6.0;

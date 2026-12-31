@@ -273,6 +273,19 @@ fn known_component(name: &str) -> Option<Words> {
             "Prende a entidade a um osso do Modelo do pai, como um capacete ou uma espada. É só \
              visual: a física não sabe onde o osso está.",
         ),
+        "PlayerView" => words(
+            "Player's view",
+            "Visão do jogador",
+            "Mostra o jogo pelos olhos do Personagem ou por trás dele, e a tecla V alterna. Fica na \
+             Câmera, logo abaixo do Personagem. No jogo ela põe a Câmera no lugar; a Transformação só dá \
+             a inclinação do começo.",
+        ),
+        "Gestures" => words(
+            "Mouse gestures",
+            "Gestos do mouse",
+            "O que os botões do mouse fazem com o corpo do Movimento. O golpe do botão esquerdo \
+             empurra os corpos dinâmicos à frente; dano e vida são regras de cada jogo.",
+        ),
         "Camera2d" => words(
             "2D camera",
             "Câmera 2D",
@@ -787,6 +800,62 @@ fn known_field(component: &str, field: &str) -> Option<Words> {
             "Osso",
             "Head, RightHand, LeftHand ou outro osso humano, com o mesmo nome em todo esqueleto, \
              ou o nome de uma junta do arquivo do modelo.",
+        ),
+
+        ("PlayerView", "behind") => words(
+            "Start behind",
+            "Começar por trás",
+            "Começa atrás do Personagem, e o mouse gira em volta dele. Desligado, começa nos olhos \
+             dele, onde só a Câmera não vê a cabeça.",
+        ),
+        ("PlayerView", "eyes") => measure(
+            "Eye height",
+            "Altura dos olhos",
+            " m",
+            "Metros dos pés aos olhos. A câmera de trás também olha para essa altura.",
+        ),
+        ("PlayerView", "distance") => measure(
+            "Distance behind",
+            "Distância de trás",
+            " m",
+            "Metros da câmera de trás até o Personagem. Ela chega mais perto se algo fixo estiver \
+             no caminho.",
+        ),
+        ("PlayerView", "shoulder") => measure(
+            "Over the shoulder",
+            "Sobre o ombro",
+            " m",
+            "Metros para o lado do Personagem na visão de trás; negativo é para a esquerda.",
+        ),
+
+        ("Gestures", "attack") => words(
+            "Strike",
+            "Golpe",
+            "Botão esquerdo: um clipe tocado uma vez, escrito como o de parado do Movimento; vazio \
+             não faz nada. Andando, só o corpo da cintura para cima golpeia.",
+        ),
+        ("Gestures", "guard") => words(
+            "Held pose",
+            "Pose mantida",
+            "Botão direito: uma pose, como guardar ou mirar, enquanto o botão está apertado; vazio \
+             não faz nada.",
+        ),
+        ("Gestures", "moment") => words(
+            "Moment of the hit",
+            "Momento do golpe",
+            "Parte do clipe, de 0 a 1, em que o golpe acerta.",
+        ),
+        ("Gestures", "reach") => measure(
+            "Reach",
+            "Alcance",
+            " m",
+            "Metros à frente do Personagem que o golpe alcança.",
+        ),
+        ("Gestures", "push") => measure(
+            "Push",
+            "Empurrão",
+            " kg·m/s",
+            "Força do empurrão: 40 leva 10 kg a 4 m/s, e 80 kg a 0,5 m/s. 0 não empurra.",
         ),
 
         ("Camera2d", "height") => measure(

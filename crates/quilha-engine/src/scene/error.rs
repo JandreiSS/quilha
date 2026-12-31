@@ -147,16 +147,22 @@ pub enum Problem {
         path: String,
         known: Vec<String>,
     },
-    /// A clip of a `Locomotion` that is a file, but not a path of a scene.
+    /// A clip of a `Locomotion` or of `Gestures` that is a file, but not a path of
+    /// a scene.
     #[error(
-        "Locomotion.{field} is {path:?}. Use a .clip file relative to the scene file and written with /, such as \"moves/walk.clip\", or the name of a clip of the model"
+        "{kind}.{field} is {path:?}. Use a .clip file relative to the scene file and written with /, such as \"moves/walk.clip\", or the name of a clip of the model"
     )]
-    BadMove { field: &'static str, path: String },
+    BadMove {
+        kind: ComponentKind,
+        field: &'static str,
+        path: String,
+    },
     #[error(
-        "Locomotion.{field} is {clip:?}, which is not a clip of {path:?}.{}",
+        "{kind}.{field} is {clip:?}, which is not a clip of {path:?}.{}",
         or_moves(clip, known)
     )]
     MissingMove {
+        kind: ComponentKind,
         field: &'static str,
         clip: String,
         /// Of the model, or of the file.
@@ -175,6 +181,20 @@ pub enum Problem {
         "Animation and Locomotion would both move the Model of the entity. Remove one of the two"
     )]
     LocomotionWithAnimation,
+    #[error(
+        "Gestures are made by the body of a Locomotion of the same entity, and there is none. Add a Locomotion before them"
+    )]
+    GesturesWithoutLocomotion,
+    #[error(
+        "PlayerView moves the Camera of the same entity, and there is none. Add a Camera, or put PlayerView on the entity that has it"
+    )]
+    PlayerViewWithoutCamera,
+    #[error(
+        "PlayerView follows the Walker of its parent, which has none. Put the entity of the Camera directly below the one that has the Walker"
+    )]
+    PlayerViewWithoutWalker,
+    #[error("PlayerView and Attach would both place the Camera. Remove one of the two")]
+    PlayerViewWithAttach,
     #[error(
         "Attach holds the entity to a bone of the Model of its parent, and the parent has none. Put it directly below the entity with the Model, or remove Attach"
     )]

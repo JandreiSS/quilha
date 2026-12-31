@@ -11,7 +11,7 @@ mod rays;
 use glam::{Mat4, Vec3};
 use quilha_render::{
     Camera, Effects, Gpu, Light, LightKind, LightVolume, Lighting, Material, Object,
-    OffscreenTarget, RenderError, Renderer, RgbaImage, Scene, Shape, Sky, Sun, View,
+    OffscreenTarget, RenderError, Renderer, RgbaImage, Scene, Shape, Sight, Sky, Sun, View,
 };
 
 use rays::can_trace;
@@ -90,6 +90,7 @@ fn slab(min: Vec3, max: Vec3) -> Object {
             ..Default::default()
         },
         key: 0,
+        sight: Default::default(),
     }
 }
 
@@ -301,6 +302,7 @@ fn a_mirror_shows_what_is_behind_the_camera() {
         transform,
         material,
         key: 0,
+        sight: Default::default(),
     };
     let mirror = Material {
         color: Vec3::ONE,
@@ -362,6 +364,7 @@ fn yard(place: Vec3) -> Scene {
             ..Default::default()
         },
         key: 0,
+        sight: Default::default(),
     };
     let floor =
         Mat4::from_translation(Vec3::Y * -0.5) * Mat4::from_scale(Vec3::new(40.0, 1.0, 40.0));
@@ -519,6 +522,7 @@ fn thin_metal_has_no_dots_in_a_moving_picture() {
                     ..Default::default()
                 },
                 key: 100 + index,
+                sight: Default::default(),
             });
         }
         scene.camera.yaw = 0.02 * frame as f32 - 0.4;
@@ -570,5 +574,43 @@ fn the_old_light_goes_away_soon() {
         println!("{old} to {new}: {before} {after}");
         assert!(before > 2.0, "both lights are alike: {before}");
         assert!(after < limit, "{old} to {new}: {before} {after}");
+    }
+}
+
+/// The camera and the rest see two halves of the same thing: together, they are
+/// as one that all see, in both lights. Alone, each lacks its part.
+#[test]
+fn who_sees_a_thing_is_chosen() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let with = |sights: &[Sight]| {
+        let mut scene = Scene {
+            camera: Camera {
+                position: Vec3::new(0.0, 1.5, 4.0),
+                pitch: -0.3,
+                ..Default::default()
+            },
+            objects: vec![slab(Vec3::new(-9.0, -0.2, -9.0), Vec3::new(9.0, 0.0, 9.0))],
+            ..Default::default()
+        };
+        scene.objects.extend(sights.iter().map(|&sight| Object {
+            sight,
+            ..slab(Vec3::new(-0.4, 0.0, -0.4), Vec3::new(0.4, 0.8, 0.4))
+        }));
+        scene
+    };
+    for lighting in [Lighting::Traced, Lighting::Baked] {
+        studio.renderer.set_lighting(lighting);
+        let nothing = studio.still(&with(&[]));
+        let whole = studio.still(&with(&[Sight::All]));
+        assert!(studio.still(&with(&[Sight::Camera, Sight::Others])) == whole);
+        for half in [Sight::Camera, Sight::Others] {
+            let picture = studio.still(&with(&[half]));
+            assert!(
+                picture != nothing && picture != whole,
+                "{lighting:?} {half:?}"
+            );
+        }
     }
 }

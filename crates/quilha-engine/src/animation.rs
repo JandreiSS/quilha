@@ -11,13 +11,15 @@ use bevy_ecs::component::Component;
 use bevy_ecs::entity::Entity;
 use bevy_ecs::query::{With, Without};
 use bevy_ecs::world::World;
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 use quilha_assets::{
     AssetError, Bones, Clip, HumanBone, Model, Node, Placement, Skin, front, load_bones,
 };
 use quilha_render::Pose;
 
-use crate::locomotion::{Moving, walker_ahead};
+use crate::character::{Eyes, eyes_of};
+use crate::gestures::Acting;
+use crate::locomotion::{Moving, Shown, walker_ahead};
 use crate::scene::{Animation, Locomotion};
 
 /// Clips that can be mixed. Only changing clips many times within a fade needs
@@ -236,6 +238,8 @@ pub(crate) struct Poser {
     nodes: Vec<Placement>,
     /// Of the layer being mixed in.
     layer: Vec<Placement>,
+    /// The nodes that something is about: those from a bone up.
+    upper: Vec<bool>,
     /// From each node to the model.
     worlds: Vec<Mat4>,
 }
@@ -248,7 +252,14 @@ impl Poser {
         rest(&mut self.nodes, rig);
         if let Some(locomotion) = world.get::<Locomotion>(entity) {
             let moving = world.get::<Moving>(entity);
-            let gone = self.go(rig, locomotion, moving, alpha);
+            let mut gone = self.go(rig, locomotion, moving, alpha);
+            let mut acts = 0.0_f32;
+            if let Some(acting) = world.get::<Acting>(entity) {
+                for (shown, legs) in acting.shown(alpha) {
+                    acts = acts.max(shown.weight);
+                    gone = self.act(rig, &shown, legs, gone);
+                }
+            }
             let facing = moving.and_then(|moving| moving.facing(alpha));
             let facing = facing.or_else(|| walker_ahead(world, entity));
             let turn = facing.map_or(Mat4::IDENTITY, |facing| turned(rig, matrix, facing));
@@ -256,6 +267,11 @@ impl Poser {
             let base = turn * Mat4::from_translation(-gone);
             for world in &mut self.worlds {
                 *world = base * *world;
+            }
+            if acts > 0.0
+                && let Some(eyes) = eyes_of(world, entity)
+            {
+                self.raise_arms(rig, turn, matrix.inverse(), &eyes, acts);
             }
             return;
         }
@@ -306,6 +322,93 @@ impl Poser {
         gone
     }
 
+    /// Covers the body above the waist with what a gesture shows of it, and `legs`
+    /// of the rest. Returns how far the clips now take the body, which was `gone`.
+    fn act(&mut self, rig: &Rig, shown: &Shown<'_>, legs: f32, gone: Vec3) -> Vec3 {
+        let Some(clip) = rig.clip(shown.file, shown.clip) else {
+            return gone;
+        };
+        rest(&mut self.layer, rig);
+        clip.apply(&mut self.layer, shown.time);
+        // A spine of a single bone has only the last of these.
+        let spine = [HumanBone::Spine, HumanBone::Chest, HumanBone::UpperChest];
+        let Some(waist) = spine.into_iter().find_map(|bone| rig.bones.get(bone)) else {
+            // Nothing tells the legs from the rest.
+            self.blend(shown.weight);
+            return gone.lerp(shown.gone, shown.weight);
+        };
+        self.upper.clear();
+        for (index, node) in rig.nodes.iter().enumerate() {
+            let above = node.parent.is_some_and(|parent| self.upper[parent]);
+            self.upper.push(above || index == waist);
+        }
+        let turn_of = |nodes: &[Placement]| {
+            let mut turn = Quat::IDENTITY;
+            let mut next = rig.nodes[waist].parent;
+            while let Some(node) = next {
+                turn = nodes[node].rotation * turn;
+                next = rig.nodes[node].parent;
+            }
+            turn
+        };
+        let below = turn_of(&self.layer);
+        let whole = shown.weight * legs;
+        for (index, above) in self.layer.iter().enumerate() {
+            if !self.upper[index] {
+                mix(&mut self.nodes[index], above, whole);
+            }
+        }
+        // The chest goes where the clip has it, and not where the hips of a walk
+        // would take it.
+        let turn = turn_of(&self.nodes).inverse() * below;
+        self.layer[waist].rotation = (turn * self.layer[waist].rotation).normalize();
+        for (index, above) in self.layer.iter().enumerate() {
+            if self.upper[index] {
+                mix(&mut self.nodes[index], above, shown.weight);
+            }
+        }
+        gone.lerp(shown.gone, whole)
+    }
+
+    /// Brings the arms to where the eyes of the player see them as those of the clip
+    /// would, which bend with the body, and turns them up and down with the look.
+    /// `turn` is that of the body, and `local` is from the world to the model.
+    fn raise_arms(&mut self, rig: &Rig, turn: Mat4, local: Mat4, eyes: &Eyes, weight: f32) {
+        let Some(head) = rig.bones.get(HumanBone::Head) else {
+            return;
+        };
+        let mut rest = Mat4::IDENTITY;
+        let mut next = Some(head);
+        while let Some(node) = next {
+            rest = rig.nodes[node].rest.matrix() * rest;
+            next = rig.nodes[node].parent;
+        }
+        let (_, level, rest) = (turn * rest).to_scale_rotation_translation();
+        let (_, bent, now) = self.worlds[head].to_scale_rotation_translation();
+        // As far as the clip bends the head, the eyes do not.
+        let level = Quat::IDENTITY.slerp((level * bent.inverse()).normalize(), weight);
+        let back = (rest - now) * weight;
+        let at = local.transform_point3(eyes.position);
+        let side = local.transform_vector3(eyes.right).normalize_or(Vec3::X);
+        let place = Mat4::from_translation(at)
+            * Mat4::from_axis_angle(side, eyes.pitch * weight)
+            * Mat4::from_quat(level)
+            * Mat4::from_translation(back - at);
+        let arm = |shoulder, arm| rig.bones.get(shoulder).or_else(|| rig.bones.get(arm));
+        let arms = [
+            arm(HumanBone::LeftShoulder, HumanBone::LeftUpperArm),
+            arm(HumanBone::RightShoulder, HumanBone::RightUpperArm),
+        ];
+        self.upper.clear();
+        for (index, node) in rig.nodes.iter().enumerate() {
+            let within = node.parent.is_some_and(|parent| self.upper[parent]);
+            self.upper.push(within || arms.contains(&Some(index)));
+            if self.upper[index] {
+                self.worlds[index] = place * self.worlds[index];
+            }
+        }
+    }
+
     /// Takes the nodes `weight` of the way to the layer.
     fn blend(&mut self, weight: f32) {
         if weight >= 1.0 {
@@ -313,9 +416,22 @@ impl Poser {
             return;
         }
         for (below, above) in self.nodes.iter_mut().zip(&self.layer) {
-            below.translation = below.translation.lerp(above.translation, weight);
-            below.rotation = below.rotation.slerp(above.rotation, weight);
-            below.scale = below.scale.lerp(above.scale, weight);
+            mix(below, above, weight);
+        }
+    }
+
+    /// The nodes of the pose last worked out without what is at `root` and below
+    /// it, which shrinks into its place. `root` is of a rig last posed.
+    pub fn shrink(&mut self, rig: &Rig, root: usize) {
+        // Not to nothing, or it would have no normals.
+        let point = self.worlds[root] * Mat4::from_scale(Vec3::splat(1e-3));
+        self.upper.clear();
+        for (index, node) in rig.nodes.iter().enumerate() {
+            let within = node.parent.is_some_and(|parent| self.upper[parent]);
+            self.upper.push(within || index == root);
+            if self.upper[index] {
+                self.worlds[index] = point;
+            }
         }
     }
 
@@ -378,6 +494,13 @@ fn turned(rig: &Rig, matrix: Mat4, facing: Vec3) -> Mat4 {
     };
     let sin = front.z * local.x - front.x * local.z;
     Mat4::from_rotation_y(sin.atan2(front.dot(local)))
+}
+
+/// Takes a node `weight` of the way to another.
+fn mix(below: &mut Placement, above: &Placement, weight: f32) {
+    below.translation = below.translation.lerp(above.translation, weight);
+    below.rotation = below.rotation.slerp(above.rotation, weight);
+    below.scale = below.scale.lerp(above.scale, weight);
 }
 
 fn rest(nodes: &mut Vec<Placement>, rig: &Rig) {

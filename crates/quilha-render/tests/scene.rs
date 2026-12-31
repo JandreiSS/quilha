@@ -197,6 +197,7 @@ fn instance(mesh: MeshHandle, material: MaterialHandle, transform: Mat4) -> Mesh
         transform,
         key: 0,
         pose: None,
+        sight: Default::default(),
     }
 }
 

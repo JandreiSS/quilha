@@ -59,6 +59,7 @@ fn scene(x: f32) -> Scene {
                 ..Default::default()
             },
             key: 1,
+            sight: Default::default(),
         }],
         ..Default::default()
     }

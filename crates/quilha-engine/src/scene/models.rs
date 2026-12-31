@@ -12,8 +12,8 @@ use quilha_render::{Gpu, MeshInstance, Renderer};
 
 use super::surfaces::missing_part;
 use super::{
-    Animation, ComponentData, ComponentKind, Document, EntityRecord, Locomotion, Model, Problem,
-    SceneError, SceneErrors,
+    Animation, ComponentData, ComponentKind, Document, EntityRecord, Gestures, Locomotion, Model,
+    Problem, SceneError, SceneErrors,
 };
 use crate::animation::Rig;
 use crate::{EngineError, upload_model};
@@ -56,10 +56,12 @@ pub(crate) type ClipFiles = BTreeMap<(String, String), Arc<[Clip]>>;
 pub(super) fn played_files<'a>(
     animation: Option<&'a Animation>,
     locomotion: Option<&'a Locomotion>,
+    gestures: Option<&'a Gestures>,
 ) -> Vec<&'a str> {
     let animation = animation.map(|animation| animation.file.as_str());
     let animation = animation.filter(|file| !file.is_empty());
     let clips = locomotion.into_iter().flat_map(Locomotion::clips);
+    let clips = clips.chain(gestures.into_iter().flat_map(Gestures::clips));
     let clips = clips.map(|(_, text)| Locomotion::named(text).0);
     let clips = clips.filter(|file| !file.is_empty());
     animation.into_iter().chain(clips).collect()
@@ -72,15 +74,20 @@ pub(crate) fn read_moves(
     folder: &Path,
     models: &ModelFiles,
 ) -> Result<ClipFiles, EngineError> {
-    let mut query = world.query::<(&Model, Option<&Animation>, Option<&Locomotion>)>();
+    let mut query = world.query::<(
+        &Model,
+        Option<&Animation>,
+        Option<&Locomotion>,
+        Option<&Gestures>,
+    )>();
     let mut files: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for (model, animation, locomotion) in query.iter(world) {
+    for (model, animation, locomotion, gestures) in query.iter(world) {
         // What has no skeleton does not move.
         let bends = models
             .get(&model.path)
             .is_some_and(|model| !model.skins.is_empty());
         if bends {
-            for file in played_files(animation, locomotion) {
+            for file in played_files(animation, locomotion, gestures) {
                 files.entry(file).or_default().insert(&model.path);
             }
         }
@@ -186,13 +193,18 @@ pub(super) fn missing_clip(rig: &Rig, animation: &Animation, path: &str) -> Opti
     })
 }
 
-/// What is wrong with the clips of a [`Locomotion`] that are names. `path` is the
-/// one of the model.
-pub(super) fn missing_moves(rig: &Rig, locomotion: &Locomotion, path: &str) -> Vec<Problem> {
-    let clips = locomotion.clips().into_iter();
-    let missing = clips.filter_map(|(field, text)| {
+/// What is wrong with the clips of [`ComponentData::moves`] that are names. `kind`
+/// is the component that has them, and `path` is the one of the model.
+pub(super) fn missing_moves(
+    rig: &Rig,
+    kind: ComponentKind,
+    clips: &[(&'static str, &str)],
+    path: &str,
+) -> Vec<Problem> {
+    let missing = clips.iter().filter_map(|&(field, text)| {
         let (file, clip) = Locomotion::named(text);
         Some(Problem::MissingMove {
+            kind,
             field,
             clip: text.to_owned(),
             path: if file.is_empty() { path } else { file }.to_owned(),
@@ -265,7 +277,11 @@ pub fn check_models(document: &Document) -> Result<(), SceneErrors> {
                 Err(error) => Err(error.to_string()),
             }
         });
-        let players = [ComponentKind::Animation, ComponentKind::Locomotion];
+        let players = [
+            ComponentKind::Animation,
+            ComponentKind::Locomotion,
+            ComponentKind::Gestures,
+        ];
         let players = players
             .into_iter()
             .filter_map(|kind| entity.component(kind));
@@ -315,8 +331,8 @@ pub fn check_models(document: &Document) -> Result<(), SceneErrors> {
                         tell(entity, problem);
                     }
                 }
-                ComponentData::Locomotion(locomotion) => {
-                    for problem in missing_moves(rig, locomotion, &model.path) {
+                ComponentData::Locomotion(_) | ComponentData::Gestures(_) => {
+                    for problem in missing_moves(rig, player.kind(), &player.moves(), &model.path) {
                         tell(entity, problem);
                     }
                 }

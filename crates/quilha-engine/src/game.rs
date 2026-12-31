@@ -15,7 +15,7 @@ use crate::scene::{
 };
 use crate::{
     App, Audio, CursorMode, EngineError, Eye, Input, InputScript, Physics, Physics2d,
-    Walker2dState, WalkerState, WindowMode, character,
+    Walker2dState, WalkerState, WindowMode, character, gestures,
 };
 
 /// The rules of a game. [`GameApp`] runs them.
@@ -191,6 +191,7 @@ impl<G: Game> GameApp<G> {
         // The first step already finds what the game changed.
         app.physics.sync(world, files);
         app.physics2d.sync(world);
+        character::start_views(world, &app.physics);
         app.audio.set_paused(app.paused);
         app.refresh();
         Ok(app)
@@ -223,6 +224,7 @@ impl<G: Game> GameApp<G> {
         };
         remember_places(world);
         character::remember(world);
+        gestures::hold(world);
         self.game.step(
             &mut Stage {
                 world,
@@ -246,6 +248,7 @@ impl<G: Game> GameApp<G> {
         self.audio.set_paused(self.paused);
         if self.paused {
             self.physics.forget_impacts();
+            gestures::forget_strikes(world);
             self.physics2d.forget_impacts();
             return;
         }
@@ -253,7 +256,7 @@ impl<G: Game> GameApp<G> {
         self.physics2d.step(world);
         advance(world, FIXED_DT);
         advance_sprites(world);
-        self.scene.advance_bodies(FIXED_DT);
+        self.scene.advance_bodies(Some(&mut self.physics), FIXED_DT);
     }
 
     /// Prepares what to draw and to hear now.
@@ -265,7 +268,8 @@ impl<G: Game> GameApp<G> {
             1.0 - self.ahead / FIXED_DT
         };
         let look = self.pending.look_delta();
-        let kept = character::preview(self.scene.world_mut(), look, alpha);
+        let world = self.scene.world_mut();
+        let kept = character::preview(world, &self.physics, look, alpha);
         self.scene.refresh(alpha);
         character::restore(self.scene.world_mut(), kept);
         self.scene.set_overlay(self.game.overlay());
