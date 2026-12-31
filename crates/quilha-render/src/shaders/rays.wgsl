@@ -74,7 +74,14 @@ struct Corners {
     uv_area: f32,
 }
 
-fn corners_at(draw: RayDraw, triangle: u32, at: vec2f) -> Corners {
+// As `surface_uv` leaves them in the picture.
+fn corner_uv(draw: u32, corner: RayVertex) -> vec2f {
+    let normal = vec3f(corner.normal[0], corner.normal[1], corner.normal[2]);
+    return surface_uv(instances[draw].tiling, normal, vec2f(corner.uv[0], corner.uv[1]));
+}
+
+fn corners_at(index: u32, triangle: u32, at: vec2f) -> Corners {
+    let draw = ray_draws[index];
     let first = draw.first_index + triangle * 3u;
     let a = ray_vertices[draw.first_vertex + ray_indices[first]];
     let b = ray_vertices[draw.first_vertex + ray_indices[first + 1u]];
@@ -85,9 +92,9 @@ fn corners_at(draw: RayDraw, triangle: u32, at: vec2f) -> Corners {
     let normal = vec3f(a.normal[0], a.normal[1], a.normal[2]) * (1.0 - at.x - at.y)
         + vec3f(b.normal[0], b.normal[1], b.normal[2]) * at.x
         + vec3f(c.normal[0], c.normal[1], c.normal[2]) * at.y;
-    let uv = vec2f(a.uv[0], a.uv[1]);
-    let uv_b = vec2f(b.uv[0], b.uv[1]) - uv;
-    let uv_c = vec2f(c.uv[0], c.uv[1]) - uv;
+    let uv = corner_uv(index, a);
+    let uv_b = corner_uv(index, b) - uv;
+    let uv_c = corner_uv(index, c) - uv;
     return Corners(
         position + to_b * at.x + to_c * at.y,
         normal,
@@ -143,7 +150,7 @@ struct Place {
 }
 
 fn place_at(hit: Hit, direction: vec3f, cone: f32) -> Place {
-    let corners = corners_at(ray_draws[hit.draw], hit.triangle, hit.at);
+    let corners = corners_at(hit.draw, hit.triangle, hit.at);
     let instance = &instances[hit.draw];
     let face = face_in_world(hit.draw, corners.face);
     // From the corners, as the GPU knows nothing about the front of mirrored
@@ -174,7 +181,7 @@ fn off_surface(position: vec3f, face: vec3f) -> vec3f {
 fn is_solid(draw: u32, triangle: u32, at: vec2f, direction: vec3f, width: f32) -> bool {
     let own = ray_draws[draw];
     let material = &ray_materials[own.material];
-    let corners = corners_at(own, triangle, at);
+    let corners = corners_at(draw, triangle, at);
     let covered = covered_part(corners, face_in_world(draw, corners.face), direction, width);
     let alpha = (*material).base_color.a * read_ray_texture((*material).textures.x, corners.uv, covered).a;
     return alpha >= (*material).alpha_cutoff;
@@ -265,8 +272,9 @@ fn detailed_paint_at(hit: Hit, place: Place) -> Paint {
     let to_c = vec3f(c.position[0], c.position[1], c.position[2]) - position;
     let x = ((*instance).model * vec4f(to_b, 0.0)).xyz;
     let y = ((*instance).model * vec4f(to_c, 0.0)).xyz;
-    let uv_b = vec2f(b.uv[0] - a.uv[0], b.uv[1] - a.uv[1]);
-    let uv_c = vec2f(c.uv[0] - a.uv[0], c.uv[1] - a.uv[1]);
+    let uv = corner_uv(hit.draw, a);
+    let uv_b = corner_uv(hit.draw, b) - uv;
+    let uv_c = corner_uv(hit.draw, c) - uv;
     let side = select(-1.0, 1.0, place.is_front);
     let normal = place.normal * side;
     let across_x = cross(y, normal);

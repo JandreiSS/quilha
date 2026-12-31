@@ -26,6 +26,9 @@ pub struct MaterialData {
     pub alpha_cutoff: Option<f32>,
     /// Also shows the back of the triangles.
     pub double_sided: bool,
+    /// Meters that the textures cover before they repeat, whatever the size of
+    /// what has them. `None` lays them as the texture coordinates say.
+    pub size: Option<f32>,
 }
 
 impl Default for MaterialData {
@@ -42,6 +45,7 @@ impl Default for MaterialData {
             emissive_texture: None,
             alpha_cutoff: None,
             double_sided: false,
+            size: None,
         }
     }
 }
@@ -55,6 +59,10 @@ impl MaterialData {
             ("normal_scale", self.normal_scale.is_finite()),
             ("emissive", self.emissive.is_finite()),
             ("alpha_cutoff", self.alpha_cutoff.is_none_or(f32::is_finite)),
+            (
+                "size",
+                self.size.is_none_or(|size| size.is_normal() && size > 0.0),
+            ),
         ] {
             if !finite {
                 return Err(RenderError::InvalidMaterial(name));
@@ -93,6 +101,7 @@ pub(crate) struct MaterialUniform {
     padding: f32,
 }
 
+#[derive(Clone)]
 pub(crate) struct Material {
     pub bind_group: wgpu::BindGroup,
     pub values: MaterialUniform,
@@ -102,6 +111,8 @@ pub(crate) struct Material {
     pub double_sided: bool,
     /// Some parts are not drawn.
     pub has_holes: bool,
+    /// See [`MaterialData::size`].
+    pub size: Option<f32>,
 }
 
 impl Material {
@@ -157,6 +168,7 @@ impl Material {
             textures: positions,
             double_sided: data.double_sided,
             has_holes: data.alpha_cutoff.is_some(),
+            size: data.size,
         }
     }
 }

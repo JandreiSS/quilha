@@ -94,6 +94,7 @@ pub fn upload_model(
             emissive_texture: texture(renderer, material.emissive_texture, ColorSpace::Srgb)?,
             alpha_cutoff: material.alpha_cutoff,
             double_sided: material.double_sided,
+            size: None,
         };
         materials.push(renderer.add_material(gpu, data)?);
     }

@@ -229,6 +229,7 @@ pub(crate) struct Instance {
     emissive: Vec4,
     previous: Mat4,
     skin: [u32; 4],
+    tiling: Vec4,
 }
 
 impl Instance {
@@ -243,7 +244,13 @@ impl Instance {
             emissive: Vec4::ZERO,
             previous,
             skin: [0; 4],
+            tiling: Vec4::new(1.0, 1.0, 0.0, 0.0),
         }
+    }
+
+    /// `tiling` as `surface_uv` of `common.wgsl` takes it.
+    pub fn tiled(self, tiling: Vec4) -> Self {
+        Self { tiling, ..self }
     }
 
     /// Bent by a pose. `first` is where its influences start, and the joints of

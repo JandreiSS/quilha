@@ -42,7 +42,7 @@ fn vs_main(
     out.world = world.xyz;
     out.normal = (instances[index].normal * facing).xyz;
     out.instance = index;
-    out.uv = uv;
+    out.uv = surface_uv(instances[index].tiling, normal, uv);
     out.previous = (instances[index].previous * previous).xyz;
     return out;
 }

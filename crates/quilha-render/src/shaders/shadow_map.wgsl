@@ -10,6 +10,7 @@ struct Caster {
 @vertex
 fn vs_main(
     @location(0) position: vec3f,
+    @location(1) normal: vec3f,
     @location(2) uv: vec2f,
     @builtin(instance_index) index: u32,
     @builtin(vertex_index) vertex: u32,
@@ -20,7 +21,7 @@ fn vs_main(
         place = bend(skin, skin.y, vertex) * place;
     }
     let world = instances[index].model * place;
-    return Caster(light_view * world, uv);
+    return Caster(light_view * world, surface_uv(instances[index].tiling, normal, uv));
 }
 
 // Only for materials with holes.

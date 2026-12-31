@@ -414,6 +414,34 @@ fn rays_pass_through_holes_and_see_both_sides() {
         assert!((part - 0.5).abs() < 0.03, "{name}: {part}");
         assert_eq!(backs > 0.0, back, "{name}");
     }
+
+    // By the meter, on each kind of mesh and with other sizes on each side.
+    let holes = MaterialData {
+        base_color_texture: Some(texture),
+        alpha_cutoff: Some(0.5),
+        double_sided: true,
+        size: Some(3.0),
+        ..Default::default()
+    };
+    let cutout = studio.material(holes);
+    let large = turned(Vec3::new(2.8, 1.7, 2.2), 0.0);
+    for (name, shape) in [
+        ("cube", Shape::Cube),
+        ("sphere", Shape::Sphere),
+        ("plane", Shape::Plane),
+    ] {
+        let mesh = studio.renderer.shape_mesh(shape);
+        scene.meshes = vec![instance(mesh, cutout, large)];
+        let (filled, _) = studio.agree(name, &scene);
+        assert!(filled > 0.02, "{name}: {filled}");
+        // A material changed in its place reaches the rays.
+        for (data, has_holes) in [(MaterialData::default(), false), (holes, true)] {
+            let changed = studio.renderer.replace_material(&studio.gpu, cutout, data);
+            changed.unwrap();
+            let (now, _) = studio.agree(name, &scene);
+            assert_eq!(now < filled * 1.1, has_holes, "{name}: {now} {filled}");
+        }
+    }
 }
 
 #[test]

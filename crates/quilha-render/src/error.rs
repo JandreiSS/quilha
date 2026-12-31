@@ -47,7 +47,9 @@ pub enum RenderError {
     #[error("invalid mesh: {0}")]
     InvalidMesh(String),
 
-    #[error("invalid material: {0} is infinite or not a number. Use a finite value")]
+    #[error(
+        "invalid material: {0} is infinite, not a number or, for a size, not above 0. Use a finite value"
+    )]
     InvalidMaterial(&'static str),
 
     #[error(
@@ -63,8 +65,13 @@ pub enum RenderError {
     #[error("the image does not fit its grid: {0}")]
     BadSheet(String),
 
-    #[error("{0} was made by another renderer. Add the texture to the renderer that will use it")]
+    #[error(
+        "{0} was removed or made by another renderer. Add the texture to the renderer that will use it"
+    )]
     ForeignTexture(&'static str),
+
+    #[error("the material was removed or made by another renderer. Add it again")]
+    ForeignMaterial,
 
     #[error("invalid baked light: {0}. Bake the scene again")]
     InvalidLight(String),

@@ -10,7 +10,7 @@ mod common;
 use std::f32::consts::PI;
 
 use common::{Surface, blurred, gathered};
-use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
+use glam::{Mat3, Mat4, Vec2, Vec3, Vec3Swizzles, Vec4};
 use image::Rgba;
 use quilha_render::{
     Camera, ColorSpace, Effects, Filter, Gpu, Light, LightKind, Material, MaterialData,
@@ -1757,6 +1757,163 @@ fn cut_out_parts_let_the_sun_through() {
             assert!(is_lit(3) && is_lit(SIZE - 4));
         }
     }
+}
+
+/// Red on its left half and green on the other.
+fn two_colors(studio: &mut Studio) -> Option<TextureHandle> {
+    let image = RgbaImage::from_fn(8, 8, |x, _| {
+        Rgba(if x < 4 {
+            [255, 0, 0, 0]
+        } else {
+            [0, 255, 0, 255]
+        })
+    });
+    studio.color_texture(&image, Filter::Nearest)
+}
+
+#[test]
+fn textures_with_a_size_repeat_by_the_meter_on_any_shape() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let base_color_texture = two_colors(&mut studio);
+    let quad = studio.quad();
+    let shape = |studio: &Studio, shape| studio.renderer.shape_mesh(shape);
+    let cube = shape(&studio, Shape::Cube);
+    let plane = shape(&studio, Shape::Plane);
+    let quarter = PI / 2.0;
+    let long = Vec3::new(4.0, 1.0, 1.0);
+    for (name, mesh, size, transform) in [
+        ("front", cube, 1.0, Mat4::from_scale(long)),
+        (
+            "side",
+            cube,
+            1.0,
+            Mat4::from_rotation_y(-quarter) * Mat4::from_scale(long.zyx()),
+        ),
+        (
+            "top",
+            cube,
+            1.0,
+            Mat4::from_rotation_x(quarter) * Mat4::from_scale(long),
+        ),
+        (
+            "plane",
+            plane,
+            1.0,
+            Mat4::from_rotation_x(quarter) * Mat4::from_scale(long),
+        ),
+        ("mesh", quad, 1.0, Mat4::from_scale(Vec3::splat(4.0))),
+        ("half", cube, 0.5, Mat4::from_scale(long)),
+    ] {
+        let material = studio.material(MaterialData {
+            base_color_texture,
+            size: Some(size),
+            ..Default::default()
+        });
+        let mut scene = evenly_lit(1.0);
+        scene.meshes.push(instance(mesh, material, transform));
+        let picture = studio.draw(&scene);
+        // The picture shows the meter in the middle, where a texture ends.
+        for x in [4, 12, 20, 28, 36, 44, 52, 60] {
+            let meters = x as f32 / SIZE as f32 - 0.5;
+            let is_red = (meters / size).rem_euclid(1.0) < 0.5;
+            let color = picture.get_pixel(x, SIZE / 2).0;
+            assert_eq!(color[0] > color[1], is_red, "{name}, {x}: {color:?}");
+        }
+    }
+
+    // Whole turns around a sphere, also where it closes, which is towards +Z.
+    let ball = shape(&studio, Shape::Sphere);
+    let material = studio.material(MaterialData {
+        base_color_texture,
+        size: Some(2.1),
+        ..Default::default()
+    });
+    let mut scene = evenly_lit(1.0);
+    let scale = Mat4::from_scale(Vec3::splat(2.0));
+    scene.meshes.push(instance(ball, material, scale));
+    let picture = studio.draw(&scene);
+    let [left, right] = [28, 36].map(|x| picture.get_pixel(x, SIZE / 2).0);
+    assert!(
+        left[1] > left[0] && right[0] > right[1],
+        "{left:?} {right:?}"
+    );
+
+    for size in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        let data = MaterialData {
+            size: Some(size),
+            ..Default::default()
+        };
+        let made = studio.renderer.add_material(&studio.gpu, data);
+        assert!(matches!(made, Err(RenderError::InvalidMaterial("size"))));
+    }
+}
+
+#[test]
+fn shadows_of_cut_out_parts_repeat_by_the_meter_too() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let base_color_texture = two_colors(&mut studio);
+    let material = studio.material(MaterialData {
+        base_color_texture,
+        alpha_cutoff: Some(0.5),
+        size: Some(1.0),
+        ..Default::default()
+    });
+    let camera = Camera {
+        position: Vec3::new(0.0, 30.0, 0.0),
+        pitch: -PI / 2.0,
+        projection: Projection::Orthographic {
+            height: 4.0,
+            far: 100.0,
+        },
+        ..Default::default()
+    };
+    let mut scene = sunny_floor(Vec3::new(1.0, 1.0, 0.0), camera);
+    let sheet =
+        Mat4::from_translation(Vec3::new(3.0, 3.0, 0.0)) * Mat4::from_scale(Vec3::splat(2.0));
+    let plane = studio.renderer.shape_mesh(Shape::Plane);
+    scene.meshes.push(instance(plane, material, sheet));
+    let picture = studio.draw(&scene);
+    // 16 pixels per meter, from 1 m to the left of the center.
+    let is_lit = |x| picture.get_pixel(x, SIZE / 2).0[0] > 100;
+    assert_eq!([20, 28, 36, 44].map(is_lit), [true, false, true, false]);
+}
+
+#[test]
+fn materials_can_be_replaced_and_removed() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let gray = |value| MaterialData {
+        base_color: Vec3::splat(value).extend(1.0),
+        ..Default::default()
+    };
+    let (mesh, material) = (studio.quad(), studio.material(gray(0.5)));
+    let mut scene = evenly_lit(1.0);
+    scene.meshes.push(instance(mesh, material, Mat4::IDENTITY));
+    assert_color(&studio.draw(&scene), CENTER, under_sky([0.5; 3]));
+    studio
+        .renderer
+        .replace_material(&studio.gpu, material, gray(0.1))
+        .unwrap();
+    assert_color(&studio.draw(&scene), CENTER, under_sky([0.1; 3]));
+
+    studio.renderer.remove_material(material);
+    // Its place goes to another, which does not take what the first one had.
+    let next = studio.material(gray(0.9));
+    assert_ne!(material, next);
+    assert_color(&studio.draw(&scene), CENTER, [1.0; 3]);
+    let replaced = studio
+        .renderer
+        .replace_material(&studio.gpu, material, gray(0.2));
+    assert!(matches!(replaced, Err(RenderError::ForeignMaterial)));
+    // Twice is the same as once.
+    studio.renderer.remove_material(material);
+    scene.meshes[0].material = next;
+    assert_color(&studio.draw(&scene), CENTER, under_sky([0.9; 3]));
 }
 
 /// A lamp in a room, a wall 3 m away from it in the direction of `along` and a

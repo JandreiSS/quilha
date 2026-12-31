@@ -121,6 +121,19 @@ impl MeshData {
         Ok(())
     }
 
+    /// See [`Mesh::texture_side`].
+    fn texture_side(&self) -> f32 {
+        let (mut area, mut covered) = (0.0_f64, 0.0_f64);
+        for triangle in self.indices.as_chunks::<3>().0 {
+            let [a, b, c] = triangle.map(|index| self.vertices[index as usize]);
+            let face = (b.position - a.position).cross(c.position - a.position);
+            area += f64::from(face.length());
+            covered += f64::from((b.uv - a.uv).perp_dot(c.uv - a.uv).abs());
+        }
+        let side = (area / covered).sqrt() as f32;
+        if side.is_normal() { side } else { 0.0 }
+    }
+
     /// Adds a unit square centered on `normal * offset`. Textures appear
     /// upright on the sides and with their top towards `-Z` on the floor.
     fn push_quad(&mut self, normal: Vec3, offset: f32) {
@@ -191,6 +204,9 @@ pub(crate) struct Mesh {
     pub vertex_count: u32,
     pub index_count: u32,
     pub bounds: Aabb,
+    /// Meters, before its transform, that a whole texture covers on average. 0 if
+    /// the texture coordinates cover nothing.
+    pub texture_side: f32,
     /// `None` if it never bends.
     pub skin: Option<Skin>,
 }
@@ -262,6 +278,7 @@ impl Mesh {
             vertex_count: data.vertices.len() as u32,
             index_count: data.indices.len() as u32,
             bounds: Aabb::around(data.vertices.iter().map(|vertex| vertex.position)),
+            texture_side: data.texture_side(),
             skin: None,
         }
     }

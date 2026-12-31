@@ -76,6 +76,8 @@ struct Instance {
     // x: first influence + 1, or 0 for what does not bend, y: first joint of its
     // pose, z: the same in the previous frame
     skin: vec4u,
+    // What `surface_uv` needs
+    tiling: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -84,6 +86,17 @@ struct Instance {
 // 16 bits, in parts of 32768
 @group(0) @binding(14) var<storage, read> influences: array<vec4u>;
 @group(0) @binding(15) var<storage, read> joints: array<mat4x4f>;
+
+// Texture coordinates at the size of the material. With w = 0, `tiling.xy`
+// multiplies them. Otherwise the mesh is a box, or one side of it, and `tiling.xyz`
+// is how many times the texture fits in each of its axes.
+fn surface_uv(tiling: vec4f, normal: vec3f, uv: vec2f) -> vec2f {
+    let size = abs(normal);
+    if tiling.w == 0.0 || (size.z >= size.x && size.z >= size.y) {
+        return uv * tiling.xy;
+    }
+    return uv * select(tiling.xz, tiling.zy, size.x > size.y);
+}
 
 // What bends a vertex. `first` is `skin.y` or, for the previous frame, `skin.z`.
 fn bend(skin: vec4u, first: u32, vertex: u32) -> mat4x4f {
