@@ -8,7 +8,7 @@ use quilha_engine::assets::{self, Model};
 use quilha_engine::ecs::world::World;
 use quilha_engine::glam::{Mat4, Vec3};
 use quilha_engine::render::{LightKind, Scene, Shape};
-use quilha_engine::scene::{Document, Models, check_models, extract, spawn};
+use quilha_engine::scene::{Document, Materials, Models, check_models, extract, spawn};
 
 fn reference_scene() -> (Document, String) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes/reference.ron");
@@ -20,7 +20,7 @@ fn reference_scene() -> (Document, String) {
 fn extracted(document: &Document) -> Scene {
     let mut world = World::new();
     spawn(&mut world, document.entities());
-    extract(&mut world, &Models::new(), 1.0)
+    extract(&mut world, &Models::new(), &Materials::default(), 1.0)
 }
 
 #[test]

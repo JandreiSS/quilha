@@ -10,8 +10,8 @@ use quilha_render::BakedLight;
 use super::error::did_you_mean;
 use super::schema::{field_limits, field_values, is_whole, texts};
 use super::{
-    Body, Body2d, ComponentData, ComponentKind, EntityRecord, FieldValue, MAX_NAME, Problem,
-    Sprite, is_valid_id,
+    Body, Body2d, ComponentData, ComponentKind, EntityRecord, FieldValue, MATERIAL_EXTENSION,
+    MAX_NAME, Problem, Sprite, Surface, is_valid_id,
 };
 
 /// The most characters of a text field of a component.
@@ -151,6 +151,9 @@ pub(crate) fn validate_edit(entities: &[EntityRecord], edited: &[usize]) -> Vec<
                         issue(Place::Field(kind, field), Problem::BadMove { field, path });
                     }
                 }
+            }
+            if let ComponentData::Surface(surface) = data {
+                surface_paths(entity, surface, &mut issue);
             }
             // Non-finite angles are already reported.
             if let ComponentData::SpotLight(spot) = data
@@ -625,7 +628,8 @@ fn flat_scene(entities: &[EntityRecord], camera: &str, issues: &mut Vec<Issue>) 
                 | ComponentKind::Animation
                 | ComponentKind::CylinderCollider
                 | ComponentKind::Locomotion
-                | ComponentKind::Attach => false,
+                | ComponentKind::Attach
+                | ComponentKind::Surface => false,
             };
             if !works {
                 issues.push(Issue {
@@ -708,6 +712,33 @@ fn flat_entity(entity: &EntityRecord, mut issue: impl FnMut(Place, Problem)) {
     }
 }
 
+/// What a `Surface` covers, and the form of its paths.
+fn surface_paths(entity: &EntityRecord, surface: &Surface, mut issue: impl FnMut(Place, Problem)) {
+    let kind = ComponentKind::Surface;
+    let has = |kind| entity.component(kind).is_some();
+    let (shape, model) = (has(ComponentKind::Shape), has(ComponentKind::Model));
+    if !shape && !model {
+        issue(Place::Field(kind, "path"), Problem::SurfaceOfNothing);
+        return;
+    }
+    if !model && !surface.parts.is_empty() {
+        issue(Place::Field(kind, "parts"), Problem::PartsWithoutModel);
+    }
+    let paths = std::iter::once(("path", &surface.path));
+    let parts = surface.parts.values().map(|path| ("parts", path));
+    for (field, path) in paths.chain(parts) {
+        // A model has materials of its own.
+        let is_missing = path.is_empty() && !model;
+        if is_missing || (!path.is_empty() && !is_material_path(path)) {
+            let path = path.clone();
+            issue(
+                Place::Field(kind, field),
+                Problem::BadMaterialPath { field, path },
+            );
+        }
+    }
+}
+
 /// Small, whole and not negative.
 fn is_count(value: f32) -> bool {
     (0.0..=65536.0).contains(&value) && value.fract() == 0.0
@@ -722,6 +753,11 @@ fn is_model_path(path: &str) -> bool {
 /// As a path of a model.
 fn is_image_path(path: &str) -> bool {
     is_portable(path, &["png"])
+}
+
+/// As a path of a model. The case matters, as it is what tells one from a scene.
+fn is_material_path(path: &str) -> bool {
+    path.ends_with(MATERIAL_EXTENSION) && is_portable(path, &["ron"])
 }
 
 fn is_portable(path: &str, extensions: &[&str]) -> bool {
@@ -762,7 +798,7 @@ fn number_problem(kind: ComponentKind, field: &NamedField, value: FieldValue) ->
     let numbers = match value {
         FieldValue::Number(number) => vec![number],
         FieldValue::Vec3(numbers) => numbers.to_vec(),
-        FieldValue::Bool(_) | FieldValue::Text(_) => return None,
+        FieldValue::Bool(_) | FieldValue::Text(_) | FieldValue::Map(_) => return None,
     };
     let name = field.name();
     numbers.into_iter().find_map(|value| {
@@ -1637,5 +1673,70 @@ mod tests {
     fn a_cycle_of_bodies_is_only_reported_as_a_cycle() {
         let list = [child("a", "b", vec![cube()]), child("b", "a", vec![cube()])];
         assert!(matches!(found(&list)[..], [("a", Problem::Cycle { .. })]));
+    }
+
+    #[test]
+    fn a_surface_needs_something_to_cover() {
+        let surface = |path: &str, parts: &[(&str, &str)]| {
+            let parts = parts
+                .iter()
+                .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()));
+            ComponentData::Surface(Surface {
+                path: path.to_owned(),
+                parts: parts.collect(),
+            })
+        };
+        let shape = || ComponentKind::Shape.default_data();
+        let model = || {
+            ComponentData::Model(Model {
+                path: "a.glb".to_owned(),
+            })
+        };
+        let bark = "../m/bark.material.ron";
+        for good in [
+            vec![shape(), surface(bark, &[])],
+            vec![model(), surface("", &[])],
+            vec![model(), surface(bark, &[("Sail", bark), ("Hull", "")])],
+        ] {
+            assert_eq!(problems(good), []);
+        }
+        assert_eq!(
+            problems(vec![surface(bark, &[])]),
+            [Problem::SurfaceOfNothing]
+        );
+        let parts = problems(vec![shape(), surface(bark, &[("Sail", bark)])]);
+        assert_eq!(parts, [Problem::PartsWithoutModel]);
+        for path in [
+            "",
+            "bark.ron",
+            "/a.material.ron",
+            "a\\b.material.ron",
+            "a.MATERIAL.RON",
+        ] {
+            let found = problems(vec![shape(), surface(path, &[])]);
+            let path = path.to_owned();
+            assert_eq!(
+                found,
+                [Problem::BadMaterialPath {
+                    field: "path",
+                    path
+                }]
+            );
+        }
+        let found = problems(vec![model(), surface("", &[("Sail", "a.png")])]);
+        let path = "a.png".to_owned();
+        assert_eq!(
+            found,
+            [Problem::BadMaterialPath {
+                field: "parts",
+                path
+            }]
+        );
+        let long = "x".repeat(1025);
+        let found = problems(vec![model(), surface("", &[(&long, bark)])]);
+        assert!(matches!(
+            found[..],
+            [Problem::LongField { field: "parts", .. }]
+        ));
     }
 }

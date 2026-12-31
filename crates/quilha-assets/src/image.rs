@@ -1,6 +1,7 @@
 //! Loads the images of sprites.
 
-use std::io::Cursor;
+use std::fs::File;
+use std::io::{Cursor, Read};
 use std::path::Path;
 
 use image::codecs::png::PngDecoder;
@@ -24,6 +25,13 @@ pub fn load_image(path: &Path) -> Result<RgbaImage, AssetError> {
         file,
         reason: short(&reason),
     })
+}
+
+/// The width and height that a PNG file declares. `None` if it does not start as one.
+pub fn image_size(path: &Path) -> Option<(u32, u32)> {
+    let mut head = [0; 24];
+    File::open(path).ok()?.read_exact(&mut head).ok()?;
+    header_size(&head).filter(|&(width, height)| width > 0 && height > 0)
 }
 
 /// The size is judged from the header alone, before anything of its size is

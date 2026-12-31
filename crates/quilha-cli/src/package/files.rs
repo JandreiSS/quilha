@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use quilha_engine::assets::referenced_files;
-use quilha_engine::scene::{ComponentData, Document, LightStatus, check_light, light_path};
+use quilha_engine::scene::{
+    ComponentData, Document, LightStatus, check_light, light_path, material_images,
+};
 
 use super::fail;
 use crate::CliError;
@@ -32,8 +34,8 @@ pub(super) fn inside(path: &Path, root: &Path) -> Result<PathBuf, CliError> {
     })
 }
 
-/// The scene, its baked light, its images, its models, its clips and what those
-/// open, as paths from `root`.
+/// The scene, its baked light, its images, its models, its materials, its clips
+/// and what those open, as paths from `root`.
 pub(super) fn files_of(document: &Document, root: &Path) -> Result<BTreeSet<PathBuf>, CliError> {
     let Some(scene) = document.path() else {
         return Err(fail("there is no scene file to package"));
@@ -58,6 +60,16 @@ pub(super) fn files_of(document: &Document, root: &Path) -> Result<BTreeSet<Path
                 files.insert(inside(&model, root)?);
                 for other in referenced_files(&model).map_err(quilha_engine::EngineError::from)? {
                     files.insert(inside(&other, root)?);
+                }
+            }
+            ComponentData::Surface(surface) => {
+                for material in surface.paths() {
+                    let material = folder.join(material);
+                    files.insert(inside(&material, root)?);
+                    let images = material_images(&material).map_err(|e| fail(e.to_string()))?;
+                    for image in images {
+                        files.insert(inside(&image, root)?);
+                    }
                 }
             }
             _ => {}
@@ -95,6 +107,10 @@ mod tests {
                 (id: "boat", components: [Model(path: "../models/boat.gltf")]),
                 (id: "twin", components: [Model(path: "../models/boat.gltf")]),
                 (id: "ball", components: [Sprite(image: "../images/ball.png")]),
+                (id: "box", components: [
+                    Shape(Cube),
+                    Surface(path: "../materials/box.material.ron"),
+                ]),
                 (id: "hero", components: [
                     Model(path: "../models/hero.glb"),
                     Animation(file: "../moves/walk.clip"),
@@ -110,6 +126,11 @@ mod tests {
         folder.file("repository/a/models/my paint.png", "x");
         folder.file("repository/a/images/ball.png", "x");
         folder.file("repository/a/images/unused.png", "x");
+        folder.file(
+            "repository/a/materials/box.material.ron",
+            r#"(version: 1, texture: Images(color: "../images/box.png"))"#,
+        );
+        folder.file("repository/a/images/box.png", "x");
         // Not used without a volume or a probe.
         folder.file("repository/a/scenes/s.light", "x");
         let open = || Document::open(&scene).unwrap();
@@ -122,6 +143,8 @@ mod tests {
             found,
             [
                 "a/images/ball.png",
+                "a/images/box.png",
+                "a/materials/box.material.ron",
                 "a/models/boat.gltf",
                 "a/models/hero.glb",
                 "a/models/hero.glb.bones",

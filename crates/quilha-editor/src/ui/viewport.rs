@@ -12,6 +12,7 @@ use super::assets::{DraggedAsset, is_image};
 use super::handles::{Handles, tag};
 use super::icons::{self, Icon};
 use super::library::DraggedClip;
+use super::material::is_material;
 use super::nudge::Nudge;
 use super::widgets::{self, Item};
 use super::{Act, Pass, Picture, UiOutput, salted, theme, toolbar};
@@ -310,7 +311,7 @@ impl Viewport {
         gizmo.filter(|_| free)?.handle_at(hover)
     }
 
-    /// Puts a model or an image that was dropped here or chosen in the list.
+    /// Puts a model, an image or a material that was dropped here or chosen in the list.
     fn place(&self, ui: &Ui, pass: &mut Pass<'_>, response: &Response) {
         let snap = pass.editor.snap(ui.input(|input| input.modifiers.command));
         let mut put = pass.place.take().map(|file| (file, None));
@@ -332,6 +333,18 @@ impl Viewport {
             put = Some((file.0.clone(), now));
         }
         if let Some((file, at)) = put {
+            if is_material(&file) {
+                // It covers what it was dropped on.
+                let found = at.and_then(|at| pass.editor.pick(at, self.size));
+                if let Some(entity) = found.filter(|id| pass.editor.can_cover(id)) {
+                    pass.edits.push(Edit::ApplyMaterial {
+                        entity,
+                        part: None,
+                        material: file,
+                    });
+                }
+                return;
+            }
             let at = pass.editor.place_at(at, self.size, snap);
             pass.edits.push(if is_image(&file) {
                 Edit::PlaceImage { image: file, at }

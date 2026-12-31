@@ -1,4 +1,4 @@
-//! The scenes, models and images of the project, at the bottom.
+//! The scenes, models, materials and images of the project, at the bottom.
 
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
@@ -8,6 +8,7 @@ use quilha_engine::{Asset, AssetKind, Project};
 
 use super::icons::{self, Icon};
 use super::{Pass, hierarchy, salted, theme, toolbar, widgets};
+use crate::state::{Edit, material_name};
 use crate::texts::{self, fold, label, note};
 
 /// Seconds between two looks at the folder.
@@ -32,7 +33,7 @@ fn list(project: &Project) -> Vec<Asset> {
     found
 }
 
-/// A model or an image on its way to the picture. The path starts at the project.
+/// A model, an image or a material on its way to the picture. The path starts at the project.
 pub struct DraggedAsset(pub String);
 
 /// Whether a file of the list is placed as a sprite.
@@ -101,7 +102,13 @@ impl Assets {
                 pass.shown.lines = lines;
             }
         }
-        let width = (ui.available_width() - 320.0).clamp(90.0, 260.0);
+        let tip = note::NEW_MATERIAL_HELP.get(language);
+        let new = widgets::icon_button(ui, Icon::Plus, tip, true, false);
+        pass.mark(ui, "assets/new-material", &new);
+        if new.clicked() {
+            pass.new_material = true;
+        }
+        let width = (ui.available_width() - 440.0).clamp(90.0, 260.0);
         let id = salted(&["assets", "search"]);
         let hint = label::SEARCH.get(language);
         widgets::search(ui, pass, "assets/search", id, &mut self.search, hint, width);
@@ -116,6 +123,11 @@ impl Assets {
                 "assets/models",
                 label::MODELS.get(language),
                 Some(AssetKind::Model),
+            ),
+            (
+                "assets/materials",
+                label::MATERIALS.get(language),
+                Some(AssetKind::Material),
             ),
             (
                 "assets/images",
@@ -193,7 +205,7 @@ impl Assets {
     fn cell(&mut self, ui: &mut Ui, pass: &mut Pass<'_>, asset: &Asset, rect: Rect) {
         let language = pass.language;
         let placed = matches!(asset.kind, AssetKind::Model | AssetKind::Image);
-        let sense = if placed {
+        let sense = if placed || asset.kind == AssetKind::Material {
             Sense::click_and_drag()
         } else {
             Sense::click()
@@ -214,6 +226,7 @@ impl Assets {
         let tip = match asset.kind {
             AssetKind::Model => note::PLACE_HELP,
             AssetKind::Image => note::PLACE_IMAGE_HELP,
+            AssetKind::Material => note::MATERIAL_HELP,
             _ => label::OPEN_SCENE,
         };
         let act = act.on_hover_text(tip.get(language));
@@ -229,6 +242,8 @@ impl Assets {
         if act.clicked() || response.double_clicked() {
             if placed {
                 pass.place = Some(asset.path.clone());
+            } else if asset.kind == AssetKind::Material {
+                pass.edits.push(Edit::OpenMaterial(asset.path.clone()));
             } else {
                 toolbar::open(pass, &asset.path);
             }
@@ -254,6 +269,8 @@ impl Assets {
         };
         ui.painter().rect_filled(rect, theme::LARGE_RADIUS, fill);
         let (parent, name) = asset.path.rsplit_once('/').unwrap_or(("", &asset.path));
+        // The sign and the picture tell what it is.
+        let name = material_name(name);
         let (weak, bright) = if selected {
             (theme::TEXT, theme::BRIGHT)
         } else {
@@ -263,6 +280,7 @@ impl Assets {
         let look = match asset.kind {
             AssetKind::Model => icons::MODEL,
             AssetKind::Image => icons::IMAGE,
+            AssetKind::Material => icons::MATERIAL,
             _ => icons::SCENE,
         };
         if pass.shown.lines {
@@ -300,10 +318,10 @@ impl Assets {
                 theme::PRESSED
             };
             ui.painter().rect_filled(act.rect, theme::RADIUS, fill);
-            let icon = if asset.kind == AssetKind::Scene {
-                Icon::Open
-            } else {
-                Icon::Plus
+            let icon = match asset.kind {
+                AssetKind::Scene => Icon::Open,
+                AssetKind::Material => Icon::Rename,
+                _ => Icon::Plus,
             };
             let at = act.rect.center();
             icons::paint(ui.painter(), icon, at, 16.0, theme::BRIGHT);

@@ -15,7 +15,8 @@ use quilha_engine::render::{
     Gpu, Lighting, OffscreenTarget, RenderError, Renderer, Upscaler, View,
 };
 use quilha_engine::scene::{
-    Command, ComponentData, ComponentKind, DiskState, Document, FieldValue, Model, schemas,
+    Command, ComponentData, ComponentKind, DiskState, Document, FieldValue, MaterialFile, Model,
+    schemas,
 };
 
 const SIZE: (u32, u32) = (1600, 900);
@@ -198,6 +199,10 @@ fn each_field_of_each_component_has_a_control() {
     fs::create_dir_all(folder.0.join("images")).unwrap();
     let image = quilha_engine::render::RgbaImage::new(8, 8);
     image.save(folder.0.join("images/ball.png")).unwrap();
+    for name in ["oak", "other"] {
+        let file = folder.0.join(format!("{name}.material.ron"));
+        MaterialFile::default().save(&file, None).unwrap();
+    }
     let Some(mut editor) = folder.open("") else {
         return;
     };
@@ -287,10 +292,19 @@ fn each_field_of_each_component_has_a_control() {
                         ComponentKind::Animation if part.name == "file" => "moves/other.clip",
                         ComponentKind::Locomotion => "moves/other.clip",
                         ComponentKind::Attach => "Head",
+                        ComponentKind::Surface => "other.material.ron",
                         _ => "models/other.glb",
                     };
                     editor.type_into(&mark, text).unwrap();
                     FieldValue::Text(text.to_owned())
+                }
+                FieldValue::Map(mut parts) => {
+                    editor.settle().unwrap();
+                    editor.click(&format!("{mark}/sail")).unwrap();
+                    let choice = format!("{mark}/sail/oak.material.ron");
+                    editor.click(&choice).unwrap();
+                    parts.insert("sail".to_owned(), "oak.material.ron".to_owned());
+                    FieldValue::Map(parts)
                 }
             };
             let now = field(&editor, "thing", kind, part.name);
@@ -334,7 +348,7 @@ fn needs(kind: ComponentKind) -> &'static [ComponentKind] {
         ComponentKind::Body => &[ComponentKind::BoxCollider],
         // Only one that moves needs it, as the variants make it.
         ComponentKind::Body2d => &[ComponentKind::BoxCollider2d],
-        ComponentKind::MeshCollider => &[ComponentKind::Model],
+        ComponentKind::MeshCollider | ComponentKind::Surface => &[ComponentKind::Model],
         _ => &[],
     }
 }
@@ -345,6 +359,10 @@ fn add(editor: &mut Harness, kind: ComponentKind) {
     if kind == ComponentKind::Model {
         let model = "inspector/add/model/models/boat.glb";
         editor.click(model).unwrap();
+    }
+    if kind == ComponentKind::Surface {
+        let material = "inspector/add/material/oak.material.ron";
+        editor.click(material).unwrap();
     }
     if matches!(kind, ComponentKind::Sprite | ComponentKind::SpriteAnimation) {
         let record = editor.editor().document().entity("thing").unwrap();

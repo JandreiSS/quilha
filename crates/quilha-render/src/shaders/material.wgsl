@@ -7,12 +7,13 @@ struct Material {
     roughness: f32,
     normal_scale: f32,
     alpha_cutoff: f32,
+    occlusion: f32,
 }
 
 @group(1) @binding(0) var<uniform> material: Material;
 @group(1) @binding(1) var base_color_texture: texture_2d<f32>;
 @group(1) @binding(2) var base_color_sampler: sampler;
-// Roughness in green, metallic in blue.
+// Occlusion in red if the material has any, roughness in green, metallic in blue.
 @group(1) @binding(3) var metallic_roughness_texture: texture_2d<f32>;
 @group(1) @binding(4) var metallic_roughness_sampler: sampler;
 @group(1) @binding(5) var normal_texture: texture_2d<f32>;

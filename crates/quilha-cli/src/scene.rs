@@ -5,8 +5,8 @@ use std::fs;
 use std::path::Path;
 
 use quilha_engine::scene::{
-    Document, SCENE_VERSION, SceneErrors, check_boxes, check_light, check_models, check_sprites,
-    light_path, parse_commands, schemas,
+    Document, SCENE_VERSION, SceneErrors, check_boxes, check_light, check_materials, check_models,
+    check_sprites, light_path, parse_commands, schemas,
 };
 use serde::Serialize;
 
@@ -15,9 +15,10 @@ use crate::{CliError, print};
 /// Everything wrong with the scene besides its light, whose age only warns.
 pub fn validate(document: &Document) -> Result<(), CliError> {
     check_boxes(document)?;
-    // Models and images are reported together.
+    // Models, images and materials are reported together.
     let mut errors = check_models(document).err().map_or_else(Vec::new, |e| e.0);
     errors.extend(check_sprites(document));
+    errors.extend(check_materials(document));
     if errors.is_empty() {
         Ok(())
     } else {

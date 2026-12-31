@@ -47,6 +47,13 @@ pub enum EngineError {
     NothingToBake { path: PathBuf },
 
     #[error(
+        "{}: this material does not fit on the GPU along with the others, and the light \
+         without it would be wrong. Use fewer pixels in the recipes or smaller images",
+        path.display()
+    )]
+    HeavyMaterial { path: PathBuf },
+
+    #[error(
         "{}: a 2D scene has no light to bake. Its sprites show the colors of their images, so \
          there is no need to bake it",
         path.display()

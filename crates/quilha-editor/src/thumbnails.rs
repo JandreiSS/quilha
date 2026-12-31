@@ -1,4 +1,5 @@
-//! Small pictures of the models, images and scenes in the list of files.
+//! Small pictures of the models, images, materials and scenes in the list of files,
+//! and the one of the material that is open.
 //!
 //! They are drawn by another thread with a renderer of its own, one at a time and
 //! only the ones in sight, so the view never waits for them.
@@ -19,10 +20,14 @@ use quilha_engine::render::{
     Camera, Gpu, Material, Object, OffscreenTarget, Renderer, RgbaImage, Scene, Shape, Sky, Sun,
     View,
 };
-use quilha_engine::scene::{ComponentData, Document, Preview, Problem, SceneError, light_path};
+use quilha_engine::scene::{
+    ComponentData, Document, MaterialFile, Preview, Problem, RecipeKind, SceneError, Texture,
+    light_path, material_images,
+};
 use quilha_engine::{Asset, AssetKind, Project, rest_poses, upload_model};
 
 use crate::flat;
+use crate::state::Watched;
 
 /// In pixels.
 pub const SIZE: (u32, u32) = (320, 200);
@@ -62,6 +67,43 @@ struct Job {
     stamp: Stamp,
 }
 
+/// What a material is shown on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Solid {
+    Sphere,
+    Cube,
+    Plane,
+}
+
+impl Solid {
+    /// What suits a material: a leaf is flat.
+    pub fn of(material: &MaterialFile) -> Self {
+        match &material.texture {
+            Texture::Recipe(recipe) if recipe.kind == RecipeKind::Leaf => Self::Plane,
+            _ => Self::Sphere,
+        }
+    }
+}
+
+/// The material that is open, as it is now.
+#[derive(Clone, PartialEq)]
+pub struct Live {
+    /// Where it is, to find its images.
+    pub file: PathBuf,
+    pub material: MaterialFile,
+    /// What they were when last looked at: they change by the same names.
+    pub images: Watched,
+    /// Has less detail and comes sooner.
+    pub draft: bool,
+    pub solid: Solid,
+}
+
+/// What the thread is asked for.
+enum Ask {
+    File(Job),
+    Live(Live),
+}
+
 struct Done {
     image: Option<RgbaImage>,
     needs: Vec<Need>,
@@ -84,7 +126,7 @@ struct Known {
 }
 
 struct Worker {
-    jobs: Sender<Job>,
+    jobs: Sender<Ask>,
     done: Receiver<Done>,
 }
 
@@ -97,6 +139,12 @@ pub struct Thumbnails {
     worker: Option<Worker>,
     /// What the thread is at.
     current: Option<(String, Stamp)>,
+    /// The open material: what is wanted, what the thread is at and what is shown.
+    wanted: Option<Live>,
+    drawing: Option<Live>,
+    live: Option<(Live, Option<TextureHandle>)>,
+    /// The thread ended with it in its hands.
+    live_broke: bool,
     /// The first one in sight without a picture.
     next: Option<Job>,
     /// The folder of the project of this frame.
@@ -131,6 +179,7 @@ impl Thumbnails {
         }
         self.busy = busy;
         self.next = None;
+        self.wanted = None;
         self.due = None;
         self.fresh = 0;
         self.time = ctx.input(|input| input.time);
@@ -142,9 +191,13 @@ impl Thumbnails {
     }
 
     fn receive(&mut self, ctx: &Context) {
-        let (Some(worker), Some((path, _))) = (&self.worker, &self.current) else {
+        let Some(worker) = &self.worker else {
+            self.drawing = None;
             return;
         };
+        if self.current.is_none() && self.drawing.is_none() {
+            return;
+        }
         let done = match worker.done.try_recv() {
             Err(TryRecvError::Empty) => return,
             Ok(done) => Some(done),
@@ -153,9 +206,21 @@ impl Thumbnails {
                 None
             }
         };
-        let known = self.known.get_mut(path);
+        if let Some(live) = self.drawing.take() {
+            // As below: it is asked for again, once.
+            self.live_broke = done.is_none() && !self.live_broke;
+            if self.live_broke {
+                return;
+            }
+            let image = done.and_then(|done| done.image);
+            let texture = image.map(|image| texture(ctx, "material", &image));
+            // The last picture is better than none.
+            let last = self.live.take().and_then(|(_, texture)| texture);
+            self.live = Some((live, texture.or(last)));
+            return;
+        }
         if let Some((path, stamp)) = self.current.take()
-            && let Some(known) = known
+            && let Some(known) = self.known.get_mut(&path)
         {
             let Some(Done { image, needs }) = done else {
                 // It may have ended for having nothing to do just as it was asked.
@@ -166,11 +231,7 @@ impl Thumbnails {
                 known.broke = !known.broke;
                 return;
             };
-            let texture = image.map(|image| {
-                let size = [image.width() as usize, image.height() as usize];
-                let image = ColorImage::from_rgba_unmultiplied(size, &image);
-                ctx.load_texture(path, image, TextureOptions::LINEAR)
-            });
+            let texture = image.map(|image| texture(ctx, &path, &image));
             known.done = Some(stamp);
             known.broke = false;
             known.needs = needs;
@@ -224,6 +285,23 @@ impl Thumbnails {
         known.texture.as_ref().map(TextureHandle::id)
     }
 
+    /// The picture of the material that is open. The last one there was, until there
+    /// is one of `live`. Asked for in each frame that shows it.
+    pub fn material(&mut self, live: Live) -> Option<TextureId> {
+        if !self.on {
+            return None;
+        }
+        let shown = self.live.as_ref();
+        let current = shown.is_some_and(|(shown, _)| *shown == live);
+        // Another material has another picture.
+        let same = shown.is_some_and(|(shown, _)| shown.file == live.file);
+        if !current {
+            self.wanted = Some(live);
+        }
+        let texture = self.live.as_ref().filter(|_| same)?.1.as_ref();
+        texture.map(TextureHandle::id)
+    }
+
     /// Looks at one file of the one that waits for longer: its own or, when that
     /// is as it was, the next one that it needs.
     fn look(&mut self) {
@@ -272,33 +350,43 @@ impl Thumbnails {
             self.swept = self.time;
             self.sweep();
         }
-        if self.current.is_none()
+        let free = self.current.is_none() && self.drawing.is_none();
+        // It is what one is looking at, also while a control is dragged.
+        if free && let Some(live) = self.wanted.clone() {
+            if self.send(Ask::Live(live.clone())) {
+                self.drawing = Some(live);
+            }
+        } else if free
             && !self.busy
             && let Some(job) = self.next.take()
         {
             let current = (job.asset.path.clone(), job.stamp);
-            let sent = match &self.worker {
-                Some(worker) => worker.jobs.send(job).map_err(|error| error.0),
-                None => Err(job),
-            };
-            // It may have ended for having nothing to do.
-            let sent = sent.or_else(|job| {
-                self.worker = start(self.project.clone(), self.cache.clone());
-                let worker = self.worker.as_ref().ok_or(())?;
-                worker.jobs.send(job).map_err(|_| ())
-            });
-            if sent.is_ok() {
+            if self.send(Ask::File(job)) {
                 self.current = Some(current);
-            } else {
-                self.on = false;
             }
         }
         // To look again is not worth waking the window for.
-        if (self.current.is_some() || self.more)
+        if (self.current.is_some() || self.drawing.is_some() || self.more)
             && let Some(ctx) = &self.ctx
         {
             ctx.request_repaint_after(WAIT);
         }
+    }
+
+    /// Whether the thread has it. If there cannot be one, there are no pictures.
+    fn send(&mut self, job: Ask) -> bool {
+        let sent = match &self.worker {
+            Some(worker) => worker.jobs.send(job).map_err(|error| error.0),
+            None => Err(job),
+        };
+        // It may have ended for having nothing to do.
+        let sent = sent.or_else(|job| {
+            self.worker = start(self.project.clone(), self.cache.clone());
+            let worker = self.worker.as_ref().ok_or(())?;
+            worker.jobs.send(job).map_err(|_| ())
+        });
+        self.on = sent.is_ok();
+        self.on
     }
 
     /// Forgets what is out of sight for long, as the files that are gone.
@@ -324,13 +412,23 @@ impl Thumbnails {
 
     /// Whether a picture is on its way.
     pub fn is_waiting(&self) -> bool {
-        self.current.is_some() || self.next.is_some() || self.more
+        self.current.is_some()
+            || self.next.is_some()
+            || self.drawing.is_some()
+            || self.wanted.is_some()
+            || self.more
     }
+}
+
+fn texture(ctx: &Context, name: &str, image: &RgbaImage) -> TextureHandle {
+    let size = [image.width() as usize, image.height() as usize];
+    let image = ColorImage::from_rgba_unmultiplied(size, image);
+    ctx.load_texture(name, image, TextureOptions::LINEAR)
 }
 
 fn start(project: Option<Project>, cache: Option<PathBuf>) -> Option<Worker> {
     let project = project?;
-    let (jobs, asked) = channel::<Job>();
+    let (jobs, asked) = channel::<Ask>();
     let (told, done) = channel();
     let thread = thread::Builder::new().name("thumbnails".to_owned());
     let work = move || {
@@ -338,7 +436,21 @@ fn start(project: Option<Project>, cache: Option<PathBuf>) -> Option<Worker> {
             prune(cache);
         }
         let mut studio: Option<Studio> = None;
-        while let Ok(job) = asked.recv_timeout(IDLE) {
+        while let Ok(ask) = asked.recv_timeout(IDLE) {
+            let job = match ask {
+                Ask::File(job) => job,
+                Ask::Live(live) => {
+                    if studio.is_none() {
+                        studio = Studio::new();
+                    }
+                    let image = studio.as_mut().and_then(|it| it.live(&live));
+                    let needs = Vec::new();
+                    if told.send(Done { image, needs }).is_err() {
+                        return;
+                    }
+                    continue;
+                }
+            };
             // Before they are read: what changes meanwhile is seen as a change.
             let needs = needs(&project, &job);
             let kept = cache.as_ref().map(|cache| place(cache, &job, &needs));
@@ -378,8 +490,15 @@ fn start(project: Option<Project>, cache: Option<PathBuf>) -> Option<Worker> {
 fn needs(project: &Project, job: &Job) -> Vec<Need> {
     let mut models = Vec::new();
     let mut needs = Vec::new();
+    // One that cannot be read has none that are known.
+    let images = |material: &Path| material_images(material).unwrap_or_default();
     match job.asset.kind {
         AssetKind::Model => models.push(job.file.clone()),
+        AssetKind::Material => {
+            if allowed(project, &job.file).is_some() {
+                needs.extend(images(&job.file));
+            }
+        }
         AssetKind::Scene => {
             let Ok(document) = Document::open(&job.file) else {
                 return Vec::new();
@@ -395,6 +514,12 @@ fn needs(project: &Project, job: &Job) -> Vec<Need> {
             for data in document.entities().iter().flat_map(|it| &it.components) {
                 if let ComponentData::Sprite(sprite) = data {
                     needs.push(folder.join(&sprite.image));
+                }
+                if let ComponentData::Surface(surface) = data {
+                    for material in surface.paths().map(|path| folder.join(path)) {
+                        needs.extend(images(&material));
+                        needs.push(material);
+                    }
                 }
                 if let ComponentData::Model(model) = data {
                     let file = folder.join(&model.path);
@@ -422,12 +547,23 @@ fn needs(project: &Project, job: &Job) -> Vec<Need> {
     needs
 }
 
+/// The material in a file, if it keeps to the project.
+fn allowed(project: &Project, file: &Path) -> Option<MaterialFile> {
+    let (material, _) = MaterialFile::open(file).ok()?;
+    project.check_material(file, &material).ok()?;
+    Some(material)
+}
+
 /// Where the pictures are drawn, apart from the view.
 struct Studio {
     gpu: Gpu,
     renderer: Renderer,
     target: OffscreenTarget,
     drawn: u32,
+    /// What the material that is open is shown on. It frees what it does not show.
+    stand: Option<(PathBuf, Solid, Preview)>,
+    /// As they are in the stand.
+    images: Watched,
 }
 
 impl Studio {
@@ -441,6 +577,8 @@ impl Studio {
                 renderer,
                 target,
                 drawn: 0,
+                stand: None,
+                images: Vec::new(),
             })
         };
         let made: Result<Self, quilha_engine::render::RenderError> = made();
@@ -455,52 +593,102 @@ impl Studio {
             AssetKind::Model => (self.model(&job.file)?, true),
             AssetKind::Scene => self.scene(project, &job.file)?,
             AssetKind::Image => self.image(&job.file)?,
+            AssetKind::Material => {
+                let material = allowed(project, &job.file)?;
+                let solid = Solid::of(&material);
+                self.forget_images();
+                self.material(&job.file, &material, false, solid)?
+            }
             AssetKind::Script | AssetKind::Clips => return None,
         };
-        let view = View::Scene(&scene);
-        let drawn = self.target.capture(&self.gpu, &mut self.renderer, view);
-        drawn
-            .inspect_err(|error| tracing::debug!("{}: {error}", job.asset.path))
-            .ok()
-            .map(|image| (image, whole))
+        Some((self.capture(&scene, &job.asset.path)?, whole))
     }
 
-    /// On a plain floor, under a soft light.
+    fn capture(&mut self, scene: &Scene, name: &str) -> Option<RgbaImage> {
+        let view = View::Scene(scene);
+        let drawn = self.target.capture(&self.gpu, &mut self.renderer, view);
+        drawn
+            .inspect_err(|error| tracing::debug!("{name}: {error}"))
+            .ok()
+    }
+
+    fn live(&mut self, live: &Live) -> Option<RgbaImage> {
+        if self.images != live.images {
+            self.forget_images();
+            self.images.clone_from(&live.images);
+        }
+        let (scene, _) = self.material(&live.file, &live.material, live.draft, live.solid)?;
+        self.capture(&scene, "material")
+    }
+
+    /// What the stand has is read again.
+    fn forget_images(&mut self) {
+        if let Some((file, _, preview)) = &mut self.stand
+            && let Some(name) = file.file_name().and_then(|name| name.to_str())
+        {
+            preview.reload_material(name);
+        }
+    }
+
+    /// Something of one meter covered by it.
+    fn material(
+        &mut self,
+        file: &Path,
+        material: &MaterialFile,
+        draft: bool,
+        solid: Solid,
+    ) -> Option<(Scene, bool)> {
+        let name = file.file_name()?.to_str()?;
+        // The flat one faces the camera.
+        let (shape, turn) = match solid {
+            Solid::Sphere => ("Sphere", "0, 0, 0"),
+            Solid::Cube => ("Cube", "0, 0, 0"),
+            Solid::Plane => ("Plane", "62, 36, 0"),
+        };
+        let mut preview = match self.stand.take() {
+            Some((known, on, preview)) if known == file && on == solid => preview,
+            other => {
+                let text = format!(
+                    "(version: 1, entities: [(id: \"stand\", components: [\
+                     Transform(rotation: ({turn})), Shape({shape}), Surface(path: {name:?})])])"
+                );
+                // In memory only, beside the material for its path to hold.
+                let document = Document::from_text(&text, &file.with_file_name("stand.ron"));
+                let mut preview = Preview::new(&document.ok()?);
+                if let Some((_, _, old)) = other {
+                    // What it had on the GPU is freed.
+                    preview.replace(old);
+                }
+                preview
+            }
+        };
+        let (gpu, renderer) = (&self.gpu, &mut self.renderer);
+        // An image that is corrected is read again.
+        preview.retry_models();
+        let shown = preview.show_material(name, material, draft, gpu, renderer);
+        shown.ok()?;
+        while preview.load(gpu, renderer).ok()? {
+            thread::sleep(Duration::from_millis(1));
+        }
+        let whole = preview.material_errors().is_empty();
+        let half = Vec3::splat(0.5);
+        let mut scene = on_the_floor(-half, half);
+        let things = preview.scene(None);
+        scene.objects.extend(things.objects);
+        scene.meshes = things.meshes;
+        self.stand = Some((file.to_owned(), solid, preview));
+        Some((scene, whole))
+    }
+
+    /// At rest.
     fn model(&mut self, file: &Path) -> Option<Scene> {
         let model = load_gltf(file).ok()?;
         let (low, high) = model.bounds()?;
         let meshes = upload_model(&model, &self.gpu, &mut self.renderer).ok()?;
-        let radius = (low.distance(high) * 0.5).max(1e-3);
-        let center = (low + high) * 0.5;
-        let color = Vec3::new(0.026, 0.03, 0.036);
-        let floor = Object {
-            shape: Shape::Plane,
-            transform: Mat4::from_translation(center.with_y(low.y - radius * 0.002))
-                * Mat4::from_scale(Vec3::splat(radius * 80.0)),
-            material: Material {
-                color,
-                roughness: 0.9,
-                ..Material::default()
-            },
-            key: 0,
-        };
         Some(Scene {
-            camera: around(low, high),
-            sun: Sun {
-                direction: Vec3::new(0.35, -1.0, -0.75),
-                color: Vec3::new(6.4, 6.0, 5.6),
-                shadow_distance: radius * 10.0,
-            },
-            sky: Sky {
-                zenith: Vec3::splat(0.75),
-                horizon: Vec3::new(0.42, 0.46, 0.52),
-                ground: Vec3::splat(0.2),
-            },
-            objects: vec![floor],
             meshes,
             poses: rest_poses(&model),
-            haze_distance: f32::INFINITY,
-            ..Scene::default()
+            ..on_the_floor(low, high)
         })
     }
 
@@ -544,8 +732,43 @@ impl Studio {
         }
         let whole = preview.model_errors().is_empty()
             && preview.clip_errors().is_empty()
-            && preview.image_errors().is_empty();
+            && preview.image_errors().is_empty()
+            && preview.material_errors().is_empty();
         Some((preview.scene(None), whole))
+    }
+}
+
+/// A box on a plain floor, under a soft light, without what is in it.
+fn on_the_floor(low: Vec3, high: Vec3) -> Scene {
+    let radius = (low.distance(high) * 0.5).max(1e-3);
+    let center = (low + high) * 0.5;
+    let color = Vec3::new(0.026, 0.03, 0.036);
+    let floor = Object {
+        shape: Shape::Plane,
+        transform: Mat4::from_translation(center.with_y(low.y - radius * 0.002))
+            * Mat4::from_scale(Vec3::splat(radius * 80.0)),
+        material: Material {
+            color,
+            roughness: 0.9,
+            ..Material::default()
+        },
+        key: 0,
+    };
+    Scene {
+        camera: around(low, high),
+        sun: Sun {
+            direction: Vec3::new(0.35, -1.0, -0.75),
+            color: Vec3::new(6.4, 6.0, 5.6),
+            shadow_distance: radius * 10.0,
+        },
+        sky: Sky {
+            zenith: Vec3::splat(0.75),
+            horizon: Vec3::new(0.42, 0.46, 0.52),
+            ground: Vec3::splat(0.2),
+        },
+        objects: vec![floor],
+        haze_distance: f32::INFINITY,
+        ..Scene::default()
     }
 }
 
@@ -875,7 +1098,7 @@ mod tests {
         let kept = || fs::read_dir(&cache).map_or(0, Iterator::count);
         let draw = || {
             let worker = start(Some(project.clone()), Some(cache.clone())).unwrap();
-            worker.jobs.send(job()).unwrap();
+            worker.jobs.send(Ask::File(job())).unwrap();
             worker.done.recv().unwrap()
         };
         if Gpu::headless().is_err() && std::env::var_os("QUILHA_REQUIRE_GPU").is_none() {

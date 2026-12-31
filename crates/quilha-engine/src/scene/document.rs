@@ -362,6 +362,21 @@ impl Document {
                 folder.join(file).display()
             );
         }
+        let components = self.entities.iter().flat_map(|entity| &entity.components);
+        let materials: BTreeSet<&str> = components
+            .filter_map(|data| match data {
+                ComponentData::Surface(surface) => Some(surface.paths()),
+                _ => None,
+            })
+            .flatten()
+            .filter(|file| !folder.join(file).is_file())
+            .collect();
+        for file in materials {
+            tracing::warn!(
+                "no material at {}. The paths of Surface are relative to the scene file",
+                folder.join(file).display()
+            );
+        }
     }
 
     /// Each model path without a file and how many entities use it.

@@ -25,9 +25,11 @@ use quilha_render::{BakedLight, BakedProbe, BakedVolume};
 use thiserror::Error;
 
 use super::models::Fingerprints;
+use super::surfaces::read_fingerprint;
 use super::{
     Body, Body2d, Camera, ComponentData, ComponentKind, Document, EntityRecord, Fog, LightVolume,
-    Material, Model, PointLight, ReflectionProbe, Shape, Sky, SpotLight, Sun, Transform,
+    Material, MaterialError, Model, PointLight, ReflectionProbe, Shape, Sky, SpotLight, Sun,
+    Surface, Transform,
 };
 
 const MAGIC: &[u8; 8] = b"QLHLIGHT";
@@ -61,6 +63,8 @@ pub enum LightFileError {
     Corrupt(String),
     #[error(transparent)]
     Model(#[from] AssetError),
+    #[error(transparent)]
+    Material(#[from] MaterialError),
 }
 
 impl LightFile {
@@ -281,11 +285,11 @@ pub enum LightStatus {
     /// The scene has no `LightVolume` or `ReflectionProbe`.
     NotUsed,
     Missing,
-    /// The scene or a model changed since the bake.
+    /// The scene, a model or a material changed since the bake.
     Outdated,
     Current,
-    /// There is a file, but a model that the light depends on was not read, so
-    /// they cannot be compared. Only [`Preview`](super::Preview) says it.
+    /// There is a file, but a model or a material that the light depends on was not
+    /// read, so they cannot be compared. Only [`Preview`](super::Preview) says it.
     Unknown,
 }
 
@@ -354,7 +358,7 @@ pub(super) fn uses_light(still: &[EntityRecord]) -> bool {
 }
 
 /// How a light file with the key `baked` stands. Reads no file: `loaded` has the
-/// models read so far.
+/// models and materials read so far.
 pub(super) fn compare_light(
     document: &Document,
     baked: Option<u64>,
@@ -367,9 +371,16 @@ pub(super) fn compare_light(
     let Some(baked) = baked else {
         return LightStatus::Missing;
     };
-    let unread = still.iter().flat_map(|e| &e.components).any(
-        |data| matches!(data, ComponentData::Model(model) if !loaded.contains_key(&model.path)),
-    );
+    let unread = still
+        .iter()
+        .flat_map(|e| &e.components)
+        .any(|data| match data {
+            ComponentData::Model(model) => !loaded.contains_key(&model.path),
+            ComponentData::Surface(surface) => {
+                surface.paths().any(|path| !loaded.contains_key(path))
+            }
+            _ => false,
+        });
     if unread {
         LightStatus::Unknown
     } else if light_key(document, loaded) == baked {
@@ -407,13 +418,21 @@ pub(crate) fn find_light(
     Ok((status, Some(file)))
 }
 
-/// [`light_key`] of the document and of the model files it refers to. Reads only
+/// [`light_key`] of the document and of the model and material files it refers to. Reads only
 /// those that are not `loaded`, which takes most of the time.
 pub(crate) fn scene_key(document: &Document, loaded: Fingerprints) -> Result<u64, LightFileError> {
     let folder = document.path().and_then(Path::parent);
     let folder = folder.unwrap_or(Path::new(""));
     let mut models = loaded;
     for data in static_entities(document).iter().flat_map(|e| &e.components) {
+        if let ComponentData::Surface(surface) = data {
+            for path in surface.paths() {
+                if !models.contains_key(path) {
+                    let fingerprint = read_fingerprint(&folder.join(path))?;
+                    models.insert(path.to_owned(), fingerprint);
+                }
+            }
+        }
         if let ComponentData::Model(model) = data
             && !models.contains_key(&model.path)
         {
@@ -425,15 +444,16 @@ pub(crate) fn scene_key(document: &Document, loaded: Fingerprints) -> Result<u64
 }
 
 /// A number that changes with whatever in the scene changes its baked light, and
-/// is the same on any system. `models` has the
-/// [`fingerprint`](quilha_assets::Model::fingerprint) of each `Model.path`.
+/// is the same on any system. `files` has the
+/// [`fingerprint`](quilha_assets::Model::fingerprint) of each `Model.path` and the
+/// number of each material of a `Surface`.
 ///
 /// It is made of the values written in the scene, not of matrices, whose sines
 /// and cosines differ between systems. The camera, the fog, the shadow distance
 /// of the sun, names and ids do not count, and neither does what moves (see
 /// [`Body`], [`Body2d`], [`Walker`](super::Walker), [`Walker2d`](super::Walker2d) and [`Animation`](super::Animation)) nor
 /// physics.
-pub fn light_key(document: &Document, models: &HashMap<String, u64>) -> u64 {
+pub fn light_key(document: &Document, files: &HashMap<String, u64>) -> u64 {
     let entities = static_entities(document);
     let by_id: HashMap<&str, &EntityRecord> = entities.iter().map(|e| (&*e.id, e)).collect();
     let mut key = Key(FNV_START);
@@ -547,9 +567,16 @@ pub fn light_key(document: &Document, models: &HashMap<String, u64>) -> u64 {
                     key.number(grid.into());
                 }
                 ComponentData::Model(Model { path }) => {
-                    let fingerprint = models.get(path);
-                    key.number(fingerprint.is_some().into());
-                    key.number(fingerprint.copied().unwrap_or_default());
+                    key.file(path, files);
+                }
+                ComponentData::Surface(Surface { path, parts }) => {
+                    key.file(path, files);
+                    key.number(parts.len() as u64);
+                    for (part, path) in parts {
+                        key.number(part.len() as u64);
+                        key.0 = fnv(key.0, part.as_bytes());
+                        key.file(path, files);
+                    }
                 }
                 _ => {}
             }
@@ -570,6 +597,13 @@ impl Key {
             // Adding zero turns -0.0 into 0.0.
             self.0 = fnv(self.0, &(value + 0.0).to_le_bytes());
         }
+    }
+
+    /// What is in the file at `path`, and not where it is.
+    fn file(&mut self, path: &str, files: &HashMap<String, u64>) {
+        let fingerprint = files.get(path);
+        self.number(fingerprint.is_some().into());
+        self.number(fingerprint.copied().unwrap_or_default());
     }
 
     /// The transforms of the entity and of its parents. Those that change

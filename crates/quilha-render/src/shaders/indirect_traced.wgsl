@@ -43,7 +43,7 @@ fn indirect_light(
     // In place of the occlusion there is the light itself.
     let last = textureDimensions(occlusion) - 1;
     let near = textureLoad(occlusion, min(vec2u(in.position.xy), last), 0);
-    let matte = mix(around.normal, near.rgb / globals.to_sun.w, near.a);
+    let matte = mix(around.normal, near.rgb / globals.to_sun.w, near.a) * paint.open;
     // What keeps light from the surface is also in the way of its reflections.
     let open = min(brightness(matte) / max(brightness(around.normal), 1e-6), 1.0);
     let seen = picture_light(in.position.xy);

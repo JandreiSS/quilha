@@ -16,6 +16,9 @@ pub struct MaterialData {
     pub roughness: f32,
     /// Roughness in green, metallic in blue.
     pub metallic_roughness_texture: Option<TextureHandle>,
+    /// How much the red of `metallic_roughness_texture` holds back the light from
+    /// around, from 0 to 1. In glTF that channel may have anything.
+    pub occlusion: f32,
     /// Tangent space, with green pointing up in the image, as in glTF.
     pub normal_texture: Option<TextureHandle>,
     pub normal_scale: f32,
@@ -26,6 +29,9 @@ pub struct MaterialData {
     pub alpha_cutoff: Option<f32>,
     /// Also shows the back of the triangles.
     pub double_sided: bool,
+    /// Meters that the textures cover before they repeat, whatever the size of
+    /// what has them. `None` lays them as the texture coordinates say.
+    pub size: Option<f32>,
 }
 
 impl Default for MaterialData {
@@ -36,12 +42,14 @@ impl Default for MaterialData {
             metallic: 0.0,
             roughness: 1.0,
             metallic_roughness_texture: None,
+            occlusion: 0.0,
             normal_texture: None,
             normal_scale: 1.0,
             emissive: Vec3::ZERO,
             emissive_texture: None,
             alpha_cutoff: None,
             double_sided: false,
+            size: None,
         }
     }
 }
@@ -52,9 +60,14 @@ impl MaterialData {
             ("base_color", self.base_color.is_finite()),
             ("metallic", self.metallic.is_finite()),
             ("roughness", self.roughness.is_finite()),
+            ("occlusion", self.occlusion.is_finite()),
             ("normal_scale", self.normal_scale.is_finite()),
             ("emissive", self.emissive.is_finite()),
             ("alpha_cutoff", self.alpha_cutoff.is_none_or(f32::is_finite)),
+            (
+                "size",
+                self.size.is_none_or(|size| size.is_normal() && size > 0.0),
+            ),
         ] {
             if !finite {
                 return Err(RenderError::InvalidMaterial(name));
@@ -90,9 +103,10 @@ pub(crate) struct MaterialUniform {
     roughness: f32,
     normal_scale: f32,
     alpha_cutoff: f32,
-    padding: f32,
+    occlusion: f32,
 }
 
+#[derive(Clone)]
 pub(crate) struct Material {
     pub bind_group: wgpu::BindGroup,
     pub values: MaterialUniform,
@@ -102,6 +116,8 @@ pub(crate) struct Material {
     pub double_sided: bool,
     /// Some parts are not drawn.
     pub has_holes: bool,
+    /// See [`MaterialData::size`].
+    pub size: Option<f32>,
 }
 
 impl Material {
@@ -122,7 +138,7 @@ impl Material {
             normal_scale: data.normal_scale,
             // Nothing is below the lowest number, so nothing is cut.
             alpha_cutoff: data.alpha_cutoff.unwrap_or(f32::MIN),
-            padding: 0.0,
+            occlusion: data.occlusion.clamp(0.0, 1.0),
         };
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("material"),
@@ -157,6 +173,7 @@ impl Material {
             textures: positions,
             double_sided: data.double_sided,
             has_holes: data.alpha_cutoff.is_some(),
+            size: data.size,
         }
     }
 }

@@ -1,6 +1,7 @@
 //! The components a scene file can hold. Doc comments and `@` limits are read
 //! at run time: they are the schema and what validation enforces.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use bevy_ecs::component::Component;
@@ -948,6 +949,21 @@ impl Default for Walker2d {
     }
 }
 
+/// Materials from files, for the shape or the model of the entity. Takes the place
+/// of `Material` and of the materials of the model.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[require(Transform)]
+#[serde(default, deny_unknown_fields)]
+pub struct Surface {
+    /// A `.material.ron` file for the whole object, relative to the folder of the
+    /// scene file and written with `/`, such as `materials/bark.material.ron`. Empty
+    /// keeps the materials that the model has.
+    pub path: String,
+    /// Other files for some parts of the model, by the name of the material that each
+    /// part has in it. An empty one keeps that material.
+    pub parts: BTreeMap<String, String>,
+}
+
 macro_rules! components {
     ($($name:ident),+ $(,)?) => {
         /// One component with its values.
@@ -1062,6 +1078,7 @@ components!(
     BallCollider2d,
     Hinge2d,
     Walker2d,
+    Surface,
     Locomotion,
     Attach,
 );

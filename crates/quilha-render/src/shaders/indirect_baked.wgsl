@@ -36,7 +36,7 @@ fn indirect_light(
     response: Response,
 ) -> Indirect {
     let around = light_around(in.world, own_normal, to_camera, paint.normal, paint.roughness);
-    let open = open_part(in.position.xy);
+    let open = open_part(in.position.xy) * paint.open;
     // The picture knows by itself what is in the way of its light.
     let seen = picture_light(in.position.xy);
     let mirrored = mix(around.mirrored * reflected_part(open, n_v, paint.roughness), seen.rgb, seen.a);

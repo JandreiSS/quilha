@@ -10,6 +10,7 @@ use quilha_assets::{
 };
 use quilha_render::{Gpu, MeshInstance, Renderer};
 
+use super::surfaces::missing_part;
 use super::{
     Animation, ComponentData, ComponentKind, Document, EntityRecord, Locomotion, Model, Problem,
     SceneError, SceneErrors,
@@ -26,10 +27,12 @@ pub struct GpuModel {
     /// Placed relative to the entity. `pose` is an index to the skins of `rig`.
     pub(super) parts: Vec<MeshInstance>,
     pub(super) rig: Option<Rig>,
+    /// The name of the material of each part.
+    pub(super) materials: Vec<String>,
 }
 
-/// The [`fingerprint`](quilha_assets::Model::fingerprint) of models by
-/// [`Model::path`].
+/// A number for the content of each model and material file, by the path in the
+/// scene. See [`fingerprint`](quilha_assets::Model::fingerprint).
 pub(crate) type Fingerprints = HashMap<String, u64>;
 
 /// Models on the CPU by [`Model::path`]: what physics needs of them.
@@ -160,7 +163,14 @@ pub(super) fn send(
     })?;
     model.images = Vec::new();
     let rig = Rig::of(model).map(|rig| rig.mapped(file)).transpose()?;
-    Ok(GpuModel { parts, rig })
+    let names = model.material_names();
+    let instances = model.instances.iter();
+    let materials = instances.map(|instance| names[instance.material].clone());
+    Ok(GpuModel {
+        parts,
+        rig,
+        materials: materials.collect(),
+    })
 }
 
 /// What is wrong with [`Animation::clip`], if anything. `path` is the one of the
@@ -223,11 +233,14 @@ pub(super) fn wrong_case(file: &Path) -> Option<String> {
 }
 
 /// Reads every model and clip file of the scene and reports all that do not load
-/// or do not go together, and the clips that they do not have. Needs no GPU.
+/// or do not go together, and the clips and parts that they do not have. Needs no
+/// GPU.
 pub fn check_models(document: &Document) -> Result<(), SceneErrors> {
     let folder = document.path().and_then(Path::parent);
     let folder = folder.unwrap_or(Path::new(""));
-    let mut results: HashMap<&str, Result<Option<Rig>, String>> = HashMap::new();
+    // Its skeleton and the names of its parts.
+    type Read = Result<(Option<Rig>, Vec<String>), String>;
+    let mut results: HashMap<&str, Read> = HashMap::new();
     let mut moves: HashMap<(&str, &str), Result<(), String>> = HashMap::new();
     let mut errors = Vec::new();
     let mut tell = |entity: &EntityRecord, problem: Problem| {
@@ -245,10 +258,10 @@ pub fn check_models(document: &Document) -> Result<(), SceneErrors> {
             let file = folder.join(&model.path);
             let read = load_gltf(&file).and_then(|model| {
                 let rig = Rig::of(&model).map(|rig| rig.mapped(&file));
-                rig.transpose()
+                Ok((rig.transpose()?, model.material_names()))
             });
             match read {
-                Ok(rig) => wrong_case(&file).map_or(Ok(rig), Err),
+                Ok(read) => wrong_case(&file).map_or(Ok(read), Err),
                 Err(error) => Err(error.to_string()),
             }
         });
@@ -256,13 +269,19 @@ pub fn check_models(document: &Document) -> Result<(), SceneErrors> {
         let players = players
             .into_iter()
             .filter_map(|kind| entity.component(kind));
-        let rig = match result {
-            Ok(rig) => rig,
+        let (rig, names) = match result {
+            Ok(read) => read,
             Err(message) => {
                 tell(entity, Problem::BadModel(message.clone()));
                 continue;
             }
         };
+        if let Some(ComponentData::Surface(surface)) = entity.component(ComponentKind::Surface) {
+            let parts = surface.parts.keys();
+            for problem in parts.filter_map(|part| missing_part(part, &model.path, names)) {
+                tell(entity, problem);
+            }
+        }
         for player in players {
             let Some(rig) = rig else {
                 tracing::warn!(
@@ -313,7 +332,7 @@ pub fn check_models(document: &Document) -> Result<(), SceneErrors> {
         let model = parent.and_then(|parent| parent.component(ComponentKind::Model));
         // A model that was not read is already told.
         if let Some(ComponentData::Model(model)) = model
-            && let Some(Ok(rig)) = results.get(model.path.as_str())
+            && let Some(Ok((rig, _))) = results.get(model.path.as_str())
             && let Some(problem) = missing_bone(rig.as_ref(), &attach.bone, &model.path)
         {
             tell(entity, problem);

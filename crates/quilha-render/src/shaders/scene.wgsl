@@ -42,7 +42,7 @@ fn vs_main(
     out.world = world.xyz;
     out.normal = (instances[index].normal * facing).xyz;
     out.instance = index;
-    out.uv = uv;
+    out.uv = surface_uv(instances[index].tiling, normal, uv);
     out.previous = (instances[index].previous * previous).xyz;
     return out;
 }
@@ -149,7 +149,8 @@ fn painted(in: Varyings, front: bool) -> Paint {
     var color = instance.color.rgb * base_color.rgb;
     let grid = max(seen_grid_lines(in.world.xz, 1.0, 0.015) * 0.35, seen_grid_lines(in.world.xz, 5.0, 0.04) * 0.7);
     color = mix(color, color * 0.25, grid * instance.options.x);
-    return Paint(color, roughness, emissive, metallic, normal);
+    let open = mix(1.0, surface.r, material.occlusion);
+    return Paint(color, roughness, emissive, metallic, normal, open);
 }
 
 @fragment

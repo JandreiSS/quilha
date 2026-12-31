@@ -17,9 +17,9 @@ use crate::animation::{Playing, Poser};
 use crate::locomotion::Moving;
 
 use super::{
-    Attach, Camera, Camera2d, Document, EntityRecord, Fog, LightVolume, Material, Model, Models,
-    PointLight, Problem, ReflectionProbe, SceneError, SceneErrors, Shape, Sky, SpotLight, Sun,
-    Transform, Walker,
+    Attach, Camera, Camera2d, Document, EntityRecord, Fog, LightVolume, Material, Materials, Model,
+    Models, PointLight, Problem, ReflectionProbe, SceneError, SceneErrors, Shape, Sky, SpotLight,
+    Sun, Surface, Transform, Walker,
 };
 
 /// The id the entity has in its scene.
@@ -208,15 +208,21 @@ const FLAT_DISTANCE: f32 = 1000.0;
 
 /// What the renderer draws for `world`. A missing camera, sun or sky takes the
 /// renderer's default, so the scene is never black. A `Model` that is not in
-/// `models` is not drawn. With a `Camera2d`, the camera looks straight at the
+/// `models` is not drawn, and what has a `Surface` that is not in `materials` is
+/// drawn as without it. With a `Camera2d`, the camera looks straight at the
 /// XY plane, without perspective. Sprites are not included: they come from
 /// [`extract_sprites`](super::extract_sprites).
 ///
 /// What physics or a clip moves is drawn `alpha` of the way from where it was
 /// before the last step (0) to where it is (1).
-pub fn extract(world: &mut World, models: &Models, alpha: f32) -> render::Scene {
+pub fn extract(
+    world: &mut World,
+    models: &Models,
+    materials: &Materials,
+    alpha: f32,
+) -> render::Scene {
     let placed = walk_held(world, models, alpha);
-    extract_placed(world, models, &placed, alpha)
+    extract_placed(world, models, materials, &placed, alpha)
 }
 
 /// Whether anything has a `C`, without asking every entity.
@@ -228,6 +234,7 @@ fn any<C: Component>(world: &mut World) -> bool {
 pub(super) fn extract_placed(
     world: &mut World,
     models: &Models,
+    materials: &Materials,
     placed: &[(Entity, Mat4)],
     alpha: f32,
 ) -> render::Scene {
@@ -237,6 +244,7 @@ pub(super) fn extract_placed(
     let points = any::<PointLight>(world);
     let spots = any::<SpotLight>(world);
     let shapes = any::<Shape>(world);
+    let covered = !materials.is_empty() && any::<Surface>(world);
     let cameras = any::<Camera>(world);
     let (flats, fogs) = (any::<Camera2d>(world), any::<Fog>(world));
     let volumes = any::<LightVolume>(world);
@@ -247,6 +255,7 @@ pub(super) fn extract_placed(
     let mut poser = Poser::default();
     let things = modeled || points || spots || shapes;
     for &(entity, matrix) in placed_if(things) {
+        let surface = world.get::<Surface>(entity).filter(|_| covered);
         let model = world.get::<Model>(entity);
         if let Some(model) = model.and_then(|model| models.get(&model.path)) {
             let first_pose = scene.poses.len();
@@ -262,6 +271,9 @@ pub(super) fn extract_placed(
                 .meshes
                 .extend((1..).zip(&model.parts).map(|(number, part)| {
                     let mut part = *part;
+                    let name = model.materials.get(number as usize - 1);
+                    let material = name.and_then(|name| materials.of_part(surface, name));
+                    part.material = material.unwrap_or(part.material);
                     part.transform = matrix * part.transform;
                     part.key = key(entity, number);
                     part.pose = part.pose.map(|skin| first_pose + skin);
@@ -293,6 +305,17 @@ pub(super) fn extract_placed(
         let Some(&shape) = world.get::<Shape>(entity) else {
             continue;
         };
+        if let (Some(material), Some(mesh)) = (materials.of_shape(surface), materials.shape(shape))
+        {
+            scene.meshes.push(render::MeshInstance {
+                mesh,
+                material,
+                transform: matrix,
+                key: key(entity, 0),
+                pose: None,
+            });
+            continue;
+        }
         let material = world.get::<Material>(entity);
         scene.objects.push(render::Object {
             shape: match shape {
@@ -518,7 +541,7 @@ pub(super) mod tests {
     fn extracted(entities: &[EntityRecord]) -> render::Scene {
         let mut world = World::new();
         spawn(&mut world, entities);
-        extract(&mut world, &Models::new(), 1.0)
+        extract(&mut world, &Models::new(), &Materials::default(), 1.0)
     }
 
     fn position(object: &render::Object) -> Vec3 {
@@ -618,7 +641,12 @@ pub(super) mod tests {
         };
         let real = world.spawn(lens).id();
         assert_eq!(active_camera(&mut world), Some(real));
-        assert_eq!(extract(&mut world, &Models::new(), 1.0).camera.near, 0.5);
+        assert_eq!(
+            extract(&mut world, &Models::new(), &Materials::default(), 1.0)
+                .camera
+                .near,
+            0.5
+        );
     }
 
     #[test]
@@ -780,10 +808,13 @@ pub(super) mod tests {
         let boat = quilha_assets::load_gltf(&file).unwrap();
         let mut parts = upload_model(&boat, &gpu, &mut renderer).unwrap();
         parts.truncate(2);
-        let boat = GpuModel { parts, rig: None };
+        let boat = GpuModel {
+            parts,
+            ..Default::default()
+        };
         let models = Models::from([("boat.glb".to_owned(), boat)]);
         let keys = |world: &mut World| -> Vec<u64> {
-            let scene = extract(world, &models, 1.0);
+            let scene = extract(world, &models, &Materials::default(), 1.0);
             let objects = scene.objects.iter().map(|object| object.key);
             objects.chain(scene.meshes.iter().map(|m| m.key)).collect()
         };
@@ -809,6 +840,7 @@ pub(super) mod tests {
         let model = GpuModel {
             parts: Vec::new(),
             rig: Rig::of(&body),
+            materials: Vec::new(),
         };
         let models = Models::from([(path.clone(), model)]);
         let attach = |bone: &str| {
@@ -885,7 +917,7 @@ pub(super) mod tests {
             place.rotation = [0.0, 90.0, 0.0];
         }
         let mut drawn = |alpha| {
-            let scene = extract(&mut world, &Models::new(), alpha);
+            let scene = extract(&mut world, &Models::new(), &Materials::default(), alpha);
             [scene.objects[0].transform, scene.objects[1].transform]
         };
         let turned = |x: f32, yaw: f32| {
@@ -904,22 +936,39 @@ pub(super) mod tests {
         assert_eq!(drawn(1.0), [place.matrix(); 2]);
 
         remember_places(&mut world);
-        let scene = extract(&mut world, &Models::new(), 0.0);
+        let scene = extract(&mut world, &Models::new(), &Materials::default(), 0.0);
         assert_eq!(scene.objects[0].transform, place.matrix());
     }
 
     #[test]
     fn the_shot_changes_with_the_camera_only() {
         let mut world = World::new();
-        assert_eq!(extract(&mut world, &Models::new(), 1.0).camera.shot, 0);
+        assert_eq!(
+            extract(&mut world, &Models::new(), &Materials::default(), 1.0)
+                .camera
+                .shot,
+            0
+        );
         let first = world.spawn(Camera::default()).id();
-        let shot = extract(&mut world, &Models::new(), 1.0).camera.shot;
+        let shot = extract(&mut world, &Models::new(), &Materials::default(), 1.0)
+            .camera
+            .shot;
         assert_ne!(shot, 0);
         world.get_mut::<Transform>(first).unwrap().position = [5.0; 3];
-        assert_eq!(extract(&mut world, &Models::new(), 1.0).camera.shot, shot);
+        assert_eq!(
+            extract(&mut world, &Models::new(), &Materials::default(), 1.0)
+                .camera
+                .shot,
+            shot
+        );
         world.despawn(first);
         world.spawn(Camera::default());
-        assert_ne!(extract(&mut world, &Models::new(), 1.0).camera.shot, shot);
+        assert_ne!(
+            extract(&mut world, &Models::new(), &Materials::default(), 1.0)
+                .camera
+                .shot,
+            shot
+        );
     }
 
     #[test]
@@ -954,7 +1003,7 @@ pub(super) mod tests {
         let volume = settings.volume.unwrap();
         // The picture has the same one, for the traced light.
         assert_eq!(
-            extract(&mut world, &Models::new(), 1.0).volume,
+            extract(&mut world, &Models::new(), &Materials::default(), 1.0).volume,
             Some(volume)
         );
         assert_eq!(volume.spacing, 0.5);

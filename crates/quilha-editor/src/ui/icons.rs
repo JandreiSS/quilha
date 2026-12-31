@@ -743,7 +743,7 @@ pub fn of_component(kind: ComponentKind) -> (Icon, Color32) {
         ComponentKind::ReflectionProbe => (Icon::Probe, LIGHT),
         ComponentKind::Shape => (Icon::Cube, SOLID),
         ComponentKind::Model => (Icon::Model, SOLID),
-        ComponentKind::Material => (Icon::Material, SOLID),
+        ComponentKind::Material | ComponentKind::Surface => (Icon::Material, SOLID),
         ComponentKind::Body => (Icon::Body, PHYSICS),
         ComponentKind::BoxCollider => (Icon::BoxCollider, PHYSICS),
         ComponentKind::BallCollider => (Icon::BallCollider, PHYSICS),
@@ -775,7 +775,7 @@ pub fn of_data(data: &ComponentData) -> (Icon, Color32) {
 
 /// The components from the one that says the most about an entity to the one that
 /// says the least.
-const TELLING: [ComponentKind; 26] = [
+const TELLING: [ComponentKind; 27] = [
     ComponentKind::Walker,
     ComponentKind::Walker2d,
     ComponentKind::Camera,
@@ -802,6 +802,7 @@ const TELLING: [ComponentKind; 26] = [
     ComponentKind::Animation,
     ComponentKind::SpriteAnimation,
     ComponentKind::Material,
+    ComponentKind::Surface,
 ];
 
 /// What an entity is, and what else it has, each once.
@@ -820,7 +821,7 @@ pub fn of_entity(record: &EntityRecord) -> ((Icon, Color32), Vec<ComponentKind>)
     (
         main,
         others
-            .filter(|&kind| kind != ComponentKind::Material)
+            .filter(|kind| !matches!(kind, ComponentKind::Material | ComponentKind::Surface))
             .collect(),
     )
 }
@@ -844,6 +845,7 @@ pub fn of_template(template: Template) -> (Icon, Color32) {
 }
 
 pub const SCENE: (Icon, Color32) = (Icon::Scene, VIEW);
+pub const MATERIAL: (Icon, Color32) = (Icon::Material, SOLID);
 pub const IMAGE: (Icon, Color32) = (Icon::Sprite, SOLID);
 pub const MODEL: (Icon, Color32) = (Icon::Model, SOLID);
 

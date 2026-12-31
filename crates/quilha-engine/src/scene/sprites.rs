@@ -404,6 +404,7 @@ mod tests {
 
     use super::*;
     use crate::animation::tests::{Folder, gpu};
+    use crate::scene::Materials;
     use crate::scene::world::tests::{placed, record};
     use crate::scene::{
         Camera2d, EntityRecord, Models, Motion, Preview, SceneApp, Transform, extract, spawn,
@@ -644,7 +645,7 @@ mod tests {
     fn scene_2d(entities: &[EntityRecord]) -> (World, render::Scene) {
         let mut world = World::new();
         spawn(&mut world, entities);
-        let scene = extract(&mut world, &Models::new(), 1.0);
+        let scene = extract(&mut world, &Models::new(), &Materials::default(), 1.0);
         (world, scene)
     }
 
@@ -683,7 +684,9 @@ mod tests {
             ..Default::default()
         };
         world.entity_mut(eye).insert(Motion { before });
-        let between = extract(&mut world, &Models::new(), 0.5).camera.position;
+        let between = extract(&mut world, &Models::new(), &Materials::default(), 0.5)
+            .camera
+            .position;
         assert_eq!(between.x, 2.0);
     }
 

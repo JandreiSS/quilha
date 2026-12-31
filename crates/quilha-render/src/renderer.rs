@@ -2,10 +2,11 @@ mod bake;
 #[cfg(test)]
 mod ray_tests;
 
+use std::f32::consts::PI;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 use image::{Rgba, RgbaImage};
 
 use crate::baked::Baked;
@@ -15,7 +16,7 @@ use crate::clusters::{self, CLUSTERS, Clusters, MAX_LIGHTS, Mask};
 use crate::environment::Environment;
 use crate::fog;
 use crate::graph::{ColorOutput, Graph, GraphError, PassSpec, TextureId, TexturePool, TextureSpec};
-use crate::handle::RendererId;
+use crate::handle::{RendererId, Slots};
 use crate::material::Material;
 use crate::mesh::{Influence, Mesh, Skin};
 use crate::occlusion;
@@ -68,8 +69,8 @@ const NO_LIGHT: usize = 0;
 
 /// Draws [`View`]s to any target of a given format, on a window or not.
 ///
-/// Meshes, textures, materials and baked light added to it live as long as it
-/// does.
+/// Meshes and baked light added to it live as long as it does. Textures and
+/// materials, until removed.
 pub struct Renderer {
     id: RendererId,
     format: wgpu::TextureFormat,
@@ -102,6 +103,10 @@ pub struct Renderer {
     meshes: Vec<Mesh>,
     textures: Vec<Texture>,
     materials: Vec<Material>,
+    texture_slots: Slots,
+    material_slots: Slots,
+    /// Changes with `textures` or `materials`, and is never 0.
+    revision: u64,
     baked: Vec<Baked>,
     /// The one bound along with the instances.
     baked_in_use: usize,
@@ -332,6 +337,9 @@ impl Renderer {
             meshes,
             textures,
             materials: vec![plain],
+            texture_slots: Slots::default(),
+            material_slots: Slots::default(),
+            revision: 1,
             baked,
             baked_in_use: NO_LIGHT,
             draws: Vec::new(),
@@ -413,9 +421,28 @@ impl Renderer {
         data: TextureData<'_>,
     ) -> Result<TextureHandle, RenderError> {
         data.validate(gpu.device.limits().max_texture_dimension_2d)?;
-        self.textures
-            .push(gpu.checked(|| Texture::new(gpu, &self.mipmaps, data))?);
-        Ok(TextureHandle(self.id.handle(self.textures.len() - 1)))
+        let texture = gpu.checked(|| Texture::new(gpu, &self.mipmaps, data))?;
+        self.revision += 1;
+        let slots = &mut self.texture_slots;
+        let handle = slots.insert(self.id, &mut self.textures, texture);
+        Ok(TextureHandle(handle))
+    }
+
+    /// Frees a texture. One that a material still has stays, with an error in the
+    /// log: replace or remove the material first. One that is not here does nothing.
+    pub fn remove_texture(&mut self, texture: TextureHandle) {
+        let Some(index) = self.texture_slots.index(self.id, texture.0) else {
+            return;
+        };
+        let mut used = self.materials.iter().flat_map(|material| material.textures);
+        if used.any(|used| used == Some(index)) {
+            tracing::error!("a texture was not removed, as a material still has it");
+            return;
+        }
+        let empty = self.textures[WHITE].clone();
+        self.texture_slots
+            .remove(self.id, &mut self.textures, texture.0, empty);
+        self.revision += 1;
     }
 
     /// Cuts an image into frames and sends it to the GPU, with mipmaps. It takes 4/3
@@ -445,6 +472,44 @@ impl Renderer {
         gpu: &Gpu,
         data: MaterialData,
     ) -> Result<MaterialHandle, RenderError> {
+        let material = self.make_material(gpu, data)?;
+        self.revision += 1;
+        let slots = &mut self.material_slots;
+        let handle = slots.insert(self.id, &mut self.materials, material);
+        Ok(MaterialHandle(handle))
+    }
+
+    /// Changes a material for everything that has it. The textures it had stay.
+    pub fn replace_material(
+        &mut self,
+        gpu: &Gpu,
+        material: MaterialHandle,
+        data: MaterialData,
+    ) -> Result<(), RenderError> {
+        let index = self.material_slots.index(self.id, material.0);
+        let index = index.ok_or(RenderError::ForeignMaterial)?;
+        self.materials[index] = self.make_material(gpu, data)?;
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Frees a material, but not its textures. Meshes that still have it are not
+    /// drawn. One that is not here does nothing.
+    pub fn remove_material(&mut self, material: MaterialHandle) {
+        let empty = self.materials[PLAIN_MATERIAL].clone();
+        let slots = &mut self.material_slots;
+        if slots.remove(self.id, &mut self.materials, material.0, empty) {
+            self.revision += 1;
+        }
+    }
+
+    /// The mesh that draws a [`Shape`], for a [`MeshInstance`] with a material of
+    /// this renderer.
+    pub fn shape_mesh(&self, shape: Shape) -> MeshHandle {
+        MeshHandle(self.id.handle(shape_index(shape)))
+    }
+
+    fn make_material(&self, gpu: &Gpu, data: MaterialData) -> Result<Material, RenderError> {
         data.validate()?;
         let mut textures = [WHITE, WHITE, FLAT_NORMAL, WHITE].map(|index| &self.textures[index]);
         let mut positions = [None; 4];
@@ -452,8 +517,8 @@ impl Renderer {
         for ((texture, position), (slot, handle, needed)) in slots {
             let Some(handle) = handle else { continue };
             let index = self
-                .id
-                .index(handle.0)
+                .texture_slots
+                .index(self.id, handle.0)
                 .ok_or(RenderError::ForeignTexture(slot))?;
             *texture = &self.textures[index];
             *position = Some(index);
@@ -466,10 +531,7 @@ impl Renderer {
                 });
             }
         }
-        let material =
-            gpu.checked(|| Material::new(gpu, &self.layouts.material, &data, textures, positions))?;
-        self.materials.push(material);
-        Ok(MaterialHandle(self.id.handle(self.materials.len() - 1)))
+        gpu.checked(|| Material::new(gpu, &self.layouts.material, &data, textures, positions))
     }
 
     /// Sends baked light to the GPU, for [`Scene::light`].
@@ -580,6 +642,7 @@ impl Renderer {
             meshes: &self.meshes,
             textures: &self.textures,
             materials: &self.materials,
+            revision: self.revision,
             draws: &self.draws,
             influences: &self.influence_buffer,
             joints: &self.instances.joints,
@@ -1441,11 +1504,7 @@ impl Renderer {
         let mut instances = Vec::with_capacity(scene.objects.len() + scene.meshes.len());
         self.draws.clear();
         for object in &scene.objects {
-            let mesh = match object.shape {
-                Shape::Cube => CUBE,
-                Shape::Sphere => SPHERE,
-                Shape::Plane => PLANE,
-            };
+            let mesh = shape_index(object.shape);
             self.draws.push(Draw {
                 mesh,
                 material: PLAIN_MATERIAL,
@@ -1470,6 +1529,14 @@ impl Renderer {
             };
             let previous = self.temporal.previous_transform(mesh.key, mesh.transform);
             let mut instance = Instance::from_mesh(mesh.transform, previous);
+            if let Some(size) = self.materials[draw.material].size {
+                // A skeleton may bring a scale of its own, as from centimeters.
+                let pose = mesh.pose.and_then(|index| scene.poses.get(index));
+                let pose = pose.filter(|_| self.meshes[draw.mesh].skin.is_some());
+                let first = pose.and_then(|pose| pose.joints.first());
+                let whole = first.map_or(mesh.transform, |joint| mesh.transform * *joint);
+                instance = instance.tiled(self.tiling(draw.mesh, &whole, size));
+            }
             if let Some((bounds, first)) = self.bend(scene, mesh, draw.mesh, &joints) {
                 draw.bounds = bounds;
                 draw.bent = Some(first);
@@ -1636,11 +1703,34 @@ impl Renderer {
         }
     }
 
+    /// What `surface_uv` of `common.wgsl` needs for textures of `size` meters.
+    fn tiling(&self, mesh: usize, transform: &Mat4, size: f32) -> Vec4 {
+        let sides = [transform.x_axis, transform.y_axis, transform.z_axis];
+        let scale = Vec3::from_array(sides.map(|side| side.truncate().length()));
+        let mean = (scale.x * scale.y * scale.z).cbrt();
+        let times = match mesh {
+            CUBE | PLANE => (scale / size).extend(1.0),
+            SPHERE => {
+                // Whole turns, or the ends would not meet.
+                let around = PI * mean / size;
+                Vec4::new(around.round().max(1.0), around / 2.0, 0.0, 0.0)
+            }
+            _ => match self.meshes[mesh].texture_side {
+                0.0 => Vec4::new(1.0, 1.0, 0.0, 0.0),
+                side => Vec4::new(side * mean / size, side * mean / size, 0.0, 0.0),
+            },
+        };
+        if times.is_finite() { times } else { Vec4::ZERO }
+    }
+
     fn mesh_draw(&mut self, instance: &MeshInstance) -> Option<Draw> {
         let mesh = self.id.index(instance.mesh.0);
-        let material = self.id.index(instance.material.0);
+        let material = self.material_slots.index(self.id, instance.material.0);
         let (Some(mesh), Some(material)) = (mesh, material) else {
-            self.report_foreign_handle();
+            // One that was removed is no mistake.
+            if mesh.is_none() || !self.id.made(instance.material.0) {
+                self.report_foreign_handle();
+            }
             return None;
         };
         Some(Draw {
@@ -1705,6 +1795,14 @@ impl Renderer {
             pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..mesh.index_count, 0, instance..instance + 1);
         }
+    }
+}
+
+fn shape_index(shape: Shape) -> usize {
+    match shape {
+        Shape::Cube => CUBE,
+        Shape::Sphere => SPHERE,
+        Shape::Plane => PLANE,
     }
 }
 
@@ -2611,6 +2709,48 @@ mod tests {
             renderer.discard_frame();
             assert!(picture(&mut renderer) == expected);
         }
+    }
+
+    #[test]
+    fn trying_materials_does_not_fill_the_lists() {
+        let Some(gpu) = open_gpu() else { return };
+        let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+        let image = RgbaImage::from_pixel(4, 4, Rgba([90; 4]));
+        let texture = |renderer: &mut Renderer| {
+            let data = TextureData {
+                image: &image,
+                color_space: ColorSpace::Srgb,
+                sampling: Sampling::default(),
+            };
+            renderer.add_texture(&gpu, data).unwrap()
+        };
+        let with = |texture| MaterialData {
+            base_color_texture: Some(texture),
+            ..Default::default()
+        };
+        let first = texture(&mut renderer);
+        let material = renderer.add_material(&gpu, with(first)).unwrap();
+        let mut current = first;
+        for _ in 0..500 {
+            let next = texture(&mut renderer);
+            renderer
+                .replace_material(&gpu, material, with(next))
+                .unwrap();
+            renderer.remove_texture(current);
+            current = next;
+        }
+        // Those that every renderer has, and the two that take turns.
+        assert_eq!((renderer.textures.len(), renderer.materials.len()), (5, 2));
+
+        let revision = renderer.revision;
+        // Still in use.
+        renderer.remove_texture(current);
+        // Already gone.
+        renderer.remove_texture(first);
+        assert_eq!(renderer.revision, revision);
+        renderer.add_material(&gpu, with(current)).unwrap();
+        let gone = renderer.add_material(&gpu, with(first));
+        assert!(matches!(gone, Err(RenderError::ForeignTexture(_))));
     }
 
     /// The slots of linear textures do not show their values directly, so this
