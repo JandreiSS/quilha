@@ -43,6 +43,8 @@ cargo run -p demo-grove --release --example make_grove   regera a arte do bosque
 cargo run --release -- package demos/workshop/scenes/workshop.ron --name "Oficina" --out out/oficina   monta a pasta do jogo (`--skip-run`, `--overwrite`)
 cargo run --release -- import danca.fbx     lista clipes e ossos de um FBX, glTF ou GLB; com `--out pasta`, grava `.glb` e `.clip` (`--only A,B`, `--together nome`, `--overwrite`)
 cargo run --release -p demo-model --example film_strip -- cena.ron 12 5 320x360 6 out/tira.png   quadros de uma cena lado a lado, para olhar uma animação
+cargo run --release -p quilha-assets --example gaits -- pacote.clip   velocidade e passada de cada clipe
+cargo run --release -p demo-catalog --example walk_strip -- cena.ron roteiro.ron 320x360 6 out/andar.png 60 90 120   quadros de um roteiro e deslize dos pés
 cargo run --release -p quilha-engine --example many_poses -- heroi.glb andar.clip 100   mede a CPU de personagens animados
 cargo run -- installable --out out/quilha   monta a pasta que os instaladores entregam (ver `docs/M11.md`)
 cargo run --release -p quilha-engine --example sprite_scene   mede a CPU de 5.000 sprites animados
@@ -224,6 +226,8 @@ Componente novo: uma struct em `component.rs`, com `///` em cada campo (vira a d
 - Física atrás de `Physics`; o rapier fica em `physics.rs` e `character.rs`. `Body` (`Fixed`, `Dynamic`, `Kinematic`), `BoxCollider`, `BallCollider`, `CylinderCollider`, `MeshCollider`, `Walker` e `Animation` são componentes. `validate.rs` recusa combinações inválidas e diz como corrigir. Um `Walker` por cena. Use `MeshCollider` só em malha simples: milhares de triângulos em volta do personagem custam milissegundos por passo. Peça detalhada recebe caixas, como a plataforma da oficina. `bounce` é o quique (vale o maior dos dois que se tocam) e `rolling` freia a bola e o cilindro. O colisor é a forma na física: use o que mais se parece com o modelo (uma lata é um cilindro, não uma caixa).
 - Esqueleto: `Scene::poses` leva as juntas de cada malha. O shader de vértice (`common.wgsl`, `bend`) lê influências e juntas de buffers de armazenamento (bindings 14 e 15). A pose anterior dá o vetor de movimento. Limites: 1024 ossos por pele, 256 clipes.
 - Animação de outro arquivo: `Animation.file` aponta para um `.clip`, feito por `quilha import`. `adapt` (`quilha-assets/src/adapt.rs`) o ajusta ao esqueleto do modelo uma vez, ao carregar, e os personagens iguais dividem o resultado. Cena, jogo e pacote nunca abrem FBX. Osso com nome estranho: `modelo.glb.bones`, ao lado do modelo. Arquivo que só as regras usam não é carregado: junte os clipes com `--together`. Ver `docs/M12.md`.
+- `Locomotion` (na entidade do `Model`, no `Walker` ou abaixo dele) escolhe parado, andar, correr, pular e cair pela velocidade do `Walker`. Cada clipe é um nome do modelo, `arquivo.clip` ou `arquivo.clip#Nome`. Não convive com `Animation`. `gait` (`quilha-assets/src/gait.rs`) mede a passada para os pés não deslizarem. Com os pacotes da Quaternius, use `Jog_Fwd_Loop` em `run`; `Sprint_Loop` desliza. Ver `docs/M12.md`.
+- `Attach(bone: "RightHand")` prende a entidade a um osso do `Model` do pai. É só visual. `Reparent` com `keep_place` conta com os ossos só no editor.
 - Pacotes de animação de terceiros não entram no repositório.
 - Áudio fica mudo até `window_opened`. Teste e captura nunca tocam som.
 - Luz da oficina: `workshop.light` vem do `bake` acima. `static_entities` deixa de fora o que se move (`Walker`, `Animation`, corpo dinâmico ou cinemático, e o que está abaixo deles). Mover um caixote não invalida a luz. `demos/workshop/tests/golden.rs` exige a luz atual.
@@ -241,6 +245,7 @@ Detalhes, atalhos, medidas e limites do editor e do MCP: `docs/M7.md`.
 - Mudança na interface: `cargo test -p quilha-editor --test pictures -- --ignored`, e abra `out/editor-en-*.png` e `out/editor-pt-*.png`.
 - A sala de prova é feita por `quilha-editor/tests/proof.rs` e por `quilha-mcp/tests/data/proof-room.json`. Os dois precisam dar `proof-room.ron` byte a byte.
 - Cena com `Camera2d` abre de frente, sem perspectiva. Criar tem Caixa 2D, Bola 2D e Personagem 2D; "Nova cena 2D" cria a câmera. Imagens são `AssetKind::Image`. Textos novos vão em `texts/mod.rs` (nos dois idiomas) e os componentes em `texts/schema.rs`.
+- Aba Animações: `ui/library.rs`, com pacotes em `packs.rs`. Importar chama o `quilha` ao lado do editor e grava em `characters`. `PUBLISHED` fica `false` até o dono autorizar a publicação dos pacotes. Imagens: teste `the_library`, em `tests/pictures.rs`.
 
 ## Instaladores e atualização
 
