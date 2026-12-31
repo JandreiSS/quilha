@@ -189,7 +189,7 @@ fn a_release_in_a_folder_is_installed() {
     let (sender, woken) = channel();
     let jobs = Jobs::new(move || sender.send(()).unwrap());
     let mut jobs = jobs.with_updates(Source::folder(&from), Some(Installed::Setup));
-    let mut wait = |jobs: &mut Jobs, editor: &mut Editor| {
+    let wait = |jobs: &mut Jobs, editor: &mut Editor| {
         assert!(!jobs.serve(editor));
         woken.recv_timeout(Duration::from_secs(60)).unwrap();
         jobs.collect(editor);
