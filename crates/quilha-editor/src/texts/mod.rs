@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use quilha_engine::AssetKind;
 use quilha_engine::render::Resolution;
-use quilha_engine::scene::LightStatus;
+use quilha_engine::scene::{LightStatus, RecipeKind, Texture};
 use serde::{Deserialize, Serialize};
 
 use crate::gizmo::{Axes, Handle, Snap};
@@ -214,6 +214,20 @@ pub mod label {
     pub const NO_PARENT: Text = text("None", "Nenhum");
     pub const KEEP_PLACE: Text = text("Keep in place", "Manter no lugar");
     pub const ADD_COMPONENT: Text = text("Add component", "Acrescentar componente");
+    pub const MATERIALS: Text = text("Materials", "Materiais");
+    pub const NEW_MATERIAL: Text = text("New material", "Novo material");
+    pub const CHOOSE_MATERIAL: Text = text("Choose the material", "Escolha o material");
+    pub const OPEN_MATERIAL: Text = text("Edit material", "Editar material");
+    pub const NO_MATERIAL: Text = text("(none)", "(nenhum)");
+    pub const OF_THE_MODEL: Text = text("(of the model)", "(do modelo)");
+    pub const TO_SELECTION: Text = text("Use on selection", "Aplicar na seleção");
+    pub const TEXTURE: Text = text("Texture", "Textura");
+    pub const SURFACE: Text = text("Surface", "Superfície");
+    pub const ANOTHER_SEED: Text = text("Another seed", "Outra semente");
+    pub const NO_IMAGE: Text = text("(none)", "(nenhuma)");
+    pub const SPHERE: Text = text("Sphere", "Esfera");
+    pub const CUBE: Text = text("Cube", "Cubo");
+    pub const PLANE: Text = text("Plane", "Plano");
     pub const PLACE: Text = text("Place in scene", "Colocar na cena");
     pub const PATH: Text = text("Path", "Caminho");
     pub const TRY_AGAIN: Text = text("Try again", "Tentar de novo");
@@ -411,6 +425,51 @@ pub mod note {
          Use Save as first, or start with New, which asks for the path",
         "Esta cena ainda não tem arquivo, e o caminho de uma imagem parte da pasta da cena. Use \
          Salvar como antes, ou comece com Nova, que já pede o caminho",
+    );
+    pub const MATERIAL_NEEDS_FILE: Text = text(
+        "This scene has no file yet, and the path of a material starts at the folder of the \
+         scene. Use Save as first, or start with New, which asks for the path",
+        "Esta cena ainda não tem arquivo, e o caminho de um material parte da pasta da cena. Use \
+         Salvar como antes, ou comece com Nova, que já pede o caminho",
+    );
+    pub const NO_MATERIALS: Text = text(
+        "There are no materials in the project. Use New material, in the list of files",
+        "Não há materiais no projeto. Use Novo material, na lista de arquivos",
+    );
+    pub const NEW_MATERIAL_HELP: Text = text(
+        "Makes a material from a recipe, from images or from a plain color",
+        "Cria um material a partir de uma receita, de imagens ou de uma cor lisa",
+    );
+    pub const MATERIAL_HELP: Text = text(
+        "Opens the material to edit it. To use it, drag it to an object in the view",
+        "Abre o material para editar. Para usar, arraste-o até um objeto na vista",
+    );
+    pub const MATERIAL_PATH_HELP: Text = text(
+        "From the folder of the project, with /. It ends in .material.ron, which may be left out",
+        "A partir da pasta do projeto, com /. Termina em .material.ron, que pode ser omitido",
+    );
+    pub const SAVED_AT_ONCE: Text = text(
+        "Each change is saved in the file of the material, and shows in every scene that uses it",
+        "Cada mudança é salva no arquivo do material e aparece em toda cena que o usa",
+    );
+    pub const NORMAL_HELP: Text = text(
+        "Quilha takes normal maps with green pointing up (OpenGL). If the bumps look upside down, \
+         the image is of the other kind (DirectX): turn on Flip bumps",
+        "A Quilha usa mapas de normais com o verde para cima (OpenGL). Se o relevo parecer \
+         invertido, a imagem é do outro tipo (DirectX): ligue Inverter relevo",
+    );
+    pub const MATERIAL_UNUSED: Text = text(
+        "The Material component of this entity is not used while there is a Surface",
+        "O componente Material desta entidade fica sem uso enquanto houver Superfície",
+    );
+    pub const PARTS_OF_MODELS: Text = text("Only models have parts", "Só modelos têm partes");
+    pub const SELECT_TO_APPLY: Text = text(
+        "Select a shape or a model first",
+        "Selecione uma forma ou um modelo antes",
+    );
+    pub const SWAP_HELP: Text = text(
+        "Puts another material wherever this one is in the scene",
+        "Põe outro material em todo lugar da cena onde este está",
     );
     pub const NOT_A_COMMAND: Text = text(
         "To open and save, use the Open and Save buttons, which protect what was not saved",
@@ -1242,6 +1301,56 @@ pub fn asset(kind: AssetKind) -> Text {
         AssetKind::Script => text("Script", "Roteiro"),
         AssetKind::Image => text("Image", "Imagem"),
         AssetKind::Clips => text("Animation", "Animação"),
+        AssetKind::Material => text("Material", "Material"),
+    }
+}
+
+pub fn recipe(kind: RecipeKind) -> Text {
+    match kind {
+        RecipeKind::Bark => text("Bark", "Casca"),
+        RecipeKind::Leaf => text("Leaf", "Folha"),
+        RecipeKind::Soil => text("Soil", "Terra"),
+        RecipeKind::Stone => text("Stone", "Pedra"),
+        RecipeKind::Wood => text("Wood", "Madeira"),
+        RecipeKind::Metal => text("Metal", "Metal"),
+    }
+}
+
+/// What the accent of a recipe is, for the name of its color.
+pub fn accent(kind: RecipeKind) -> Text {
+    match kind {
+        RecipeKind::Bark => text("Lichen", "Líquen"),
+        RecipeKind::Leaf => text("Autumn", "Outono"),
+        RecipeKind::Soil => text("Pebbles", "Pedrinhas"),
+        RecipeKind::Stone => text("Moss", "Musgo"),
+        RecipeKind::Wood => text("Knots", "Nós"),
+        RecipeKind::Metal => text("Rust", "Ferrugem"),
+    }
+}
+
+/// What the texture of a material is, in the list of kinds.
+pub fn texture(texture: &Texture) -> Text {
+    match texture {
+        Texture::None => text("Plain", "Liso"),
+        Texture::Images(_) => text("Images", "Imagens"),
+        Texture::Recipe(made) => recipe(made.kind),
+    }
+}
+
+/// How many entities of the scene have a material.
+pub fn material_users(language: Language, users: usize) -> String {
+    match users {
+        0 => say!(language, "Not used in this scene", "Sem uso nesta cena"),
+        1 => say!(
+            language,
+            "Used by 1 object of the scene",
+            "Usado por 1 objeto da cena"
+        ),
+        _ => say!(
+            language,
+            "Used by {users} objects of the scene",
+            "Usado por {users} objetos da cena"
+        ),
     }
 }
 
@@ -1324,13 +1433,47 @@ pub(crate) fn cannot_create_folder(language: Language, folder: &Path, error: &io
     )
 }
 
+pub(crate) fn material_already_there(language: Language, path: &str) -> String {
+    say!(
+        language,
+        "{path} already exists. Give the new material another name",
+        "{path} já existe. Dê outro nome ao material novo",
+    )
+}
+
+pub(crate) fn material_reloaded(language: Language, path: &str) -> String {
+    say!(
+        language,
+        "Someone else changed {path}, and it was read again. Undo brings back what was here",
+        "Alguém mudou {path} por fora, e ele foi lido de novo. Desfazer traz de volta o que estava \
+         aqui",
+    )
+}
+
+pub fn material_error(language: Language, path: &str, error: &str) -> String {
+    say!(
+        language,
+        "The material {path:?} cannot be used. Correct the file and use Try again, or choose \
+         another one. Detail: {error}",
+        "Não dá para usar o material {path:?}. Corrija o arquivo e use Tentar de novo, ou escolha \
+         outro. Detalhe: {error}",
+    )
+}
+
+pub(crate) fn material_left_behind(language: Language, path: &str, users: usize) -> String {
+    let users = entities(language, users);
+    say!(
+        language,
+        "The path of a material starts at the folder of the scene, and now there is no material \
+         in {path:?}, used by {users}. Choose it again in the inspector, or save the scene in the \
+         folder it was in",
+        "O caminho de um material parte da pasta da cena, e agora não há material em {path:?}, \
+         usado por {users}. Escolha-o de novo no inspetor, ou salve a cena na pasta de antes",
+    )
+}
+
 pub(crate) fn model_left_behind(language: Language, path: &str, users: usize) -> String {
-    let users = match (language, users) {
-        (Language::English, 1) => "1 entity".to_owned(),
-        (Language::English, _) => format!("{users} entities"),
-        (Language::Portuguese, 1) => "1 entidade".to_owned(),
-        (Language::Portuguese, _) => format!("{users} entidades"),
-    };
+    let users = entities(language, users);
     say!(
         language,
         "The path of a model starts at the folder of the scene, and now there is no model in \

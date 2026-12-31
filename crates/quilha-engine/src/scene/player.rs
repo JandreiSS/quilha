@@ -18,10 +18,13 @@ use super::sprites::{
     IMAGE_BUDGET, SpriteImages, advance_sprites, extract_or_tell, load_sprite_images, sheet_of,
     wanted_images,
 };
+use super::surfaces::{
+    MATERIAL_BUDGET, load_materials, wanted_materials, warn_about_missing_parts,
+};
 use super::world::{FallbackCamera, active_camera, extract_placed, walk};
 use super::{
-    Animation, Camera, Camera2d, Document, EntityRecord, GpuModel, Model, Models, Sprite,
-    Transform, extract, spawn,
+    Animation, Camera, Camera2d, Document, EntityRecord, GpuModel, Materials, Model, Models,
+    Sprite, Surface, Transform, extract, spawn,
 };
 use crate::animation::{advance, find_clip};
 use crate::{App, EngineError, FlyCamera, Input};
@@ -42,6 +45,11 @@ pub struct SceneApp {
     moves: ClipFiles,
     /// Already in the log, by model, file and name.
     missing_clips: HashSet<(String, String, String)>,
+    materials: Materials,
+    /// Already in the log.
+    missing_materials: HashSet<String>,
+    /// Already in the log, by model and name.
+    missing_parts: HashSet<(String, String)>,
     images: SpriteImages,
     /// Already in the log.
     missing_images: HashMap<String, HashSet<SpriteSheet>>,
@@ -70,7 +78,8 @@ impl SceneApp {
         let mut world = World::new();
         let ids = spawn(&mut world, entities);
         let models = Models::new();
-        let scene = extract(&mut world, &models, 1.0);
+        let materials = Materials::default();
+        let scene = extract(&mut world, &models, &materials, 1.0);
         Self {
             title: title.into(),
             world,
@@ -82,6 +91,9 @@ impl SceneApp {
             models,
             moves: ClipFiles::new(),
             missing_clips: HashSet::new(),
+            materials,
+            missing_materials: HashSet::new(),
+            missing_parts: HashSet::new(),
             images: SpriteImages::new(),
             missing_images: HashMap::new(),
             sprite_time: 0.0,
@@ -178,9 +190,16 @@ impl SceneApp {
     /// What to draw now. `alpha` as in [`extract`].
     pub(crate) fn refresh(&mut self, alpha: f32) {
         self.warn_about_missing_clips();
+        self.warn_about_missing_materials();
         // One walk for both: it is most of the cost of many entities.
         let placed = walk(&mut self.world, alpha);
-        self.scene = extract_placed(&mut self.world, &self.models, &placed, alpha);
+        self.scene = extract_placed(
+            &mut self.world,
+            &self.models,
+            &self.materials,
+            &placed,
+            alpha,
+        );
         let (told, loaded) = (&mut self.missing_images, self.loaded);
         self.scene.sprites = extract_or_tell(&mut self.world, &self.images, &placed, |sprite| {
             if loaded {
@@ -219,6 +238,25 @@ impl SceneApp {
                 }
             }
         }
+    }
+
+    /// Says once that a material that something changed to while running was not
+    /// loaded, or that a model has no such part.
+    fn warn_about_missing_materials(&mut self) {
+        if !self.loaded {
+            return;
+        }
+        let mut query = self.world.query::<&Surface>();
+        for path in query.iter(&self.world).flat_map(Surface::paths) {
+            if self.materials.get(path).is_none() && !self.missing_materials.contains(path) {
+                tracing::warn!(
+                    "the material {path:?} is not used: it was not loaded. Put it in an entity of \
+                     the scene from the start"
+                );
+                self.missing_materials.insert(path.to_owned());
+            }
+        }
+        warn_about_missing_parts(&mut self.world, &self.models, &mut self.missing_parts);
     }
 
     /// Advances the sprites by the fixed steps that fit in the time gone by.
@@ -336,6 +374,15 @@ impl App for SceneApp {
         }
         self.files = Some(files);
         self.models = models;
+        let budget = MATERIAL_BUDGET;
+        let (materials, more) =
+            load_materials(&mut self.world, &self.folder, budget, gpu, renderer)?;
+        self.materials = materials;
+        let fingerprints = fingerprints.into_iter().chain(more).collect();
+        // What did not load is already in the log.
+        let mut missing = wanted_materials(&mut self.world);
+        missing.retain(|path| self.materials.get(path).is_none());
+        self.missing_materials = missing.into_iter().collect();
         let budget = IMAGE_BUDGET;
         self.images = load_sprite_images(&mut self.world, &self.folder, budget, gpu, renderer)?;
         // What did not load is already in the log.

@@ -69,6 +69,17 @@ pub fn engine_error(language: Language, error: &EngineError) -> String {
         ),
         EngineError::NoSceneFile => note::NO_PATH.get(language).to_owned(),
         EngineError::NothingToBake { .. } => note::NOTHING_TO_BAKE.get(language).to_owned(),
+        EngineError::HeavyMaterial { path } => {
+            let path = path.display();
+            say!(
+                language,
+                "{path}: this material does not fit on the GPU along with the others, and the \
+                 light without it would be wrong. Use fewer pixels in the recipes or smaller \
+                 images",
+                "{path}: este material não cabe na placa de vídeo com os outros, e a luz sem ele \
+                 sairia errada. Use menos pixels nas receitas ou imagens menores",
+            )
+        }
         EngineError::NoEntity { id } => say!(
             language,
             "The scene has no entity with the id {id:?}, which the game needs. Add one with that \
@@ -203,6 +214,10 @@ pub fn field_of(problem: &Problem) -> Option<(ComponentKind, Option<&'static str
         Problem::NoSuchFrame { kind, field, .. } => (*kind, Some(*field)),
         Problem::HingeWithoutBody => (Kind::Hinge2d, None),
         Problem::AnimationWithoutSprite => (Kind::SpriteAnimation, None),
+        Problem::BadMaterialPath { field, .. } => (Kind::Surface, Some(*field)),
+        Problem::BadMaterial(_) => (Kind::Surface, Some("path")),
+        Problem::SurfaceOfNothing => (Kind::Surface, None),
+        Problem::PartsWithoutModel | Problem::MissingPart { .. } => (Kind::Surface, Some("parts")),
         _ => return None,
     })
 }
@@ -579,6 +594,44 @@ pub fn problem(language: Language, problem: &Problem) -> String {
             "a Sprite animation needs a Sprite in the same entity. Add one",
             "uma Animação de sprite precisa de um Sprite na mesma entidade. Acrescente um",
         )),
+        Problem::BadMaterialPath { field, path } => {
+            let at = at(ComponentKind::Surface, field);
+            say!(
+                language,
+                "{at} is {path:?}. Use a .material.ron file, from the folder of the scene and \
+                 written with /, such as \"materials/bark.material.ron\"",
+                "{at} é {path:?}. Use um arquivo .material.ron, a partir da pasta da cena e \
+                 escrito com /, como \"materials/bark.material.ron\"",
+            )
+        }
+        Problem::BadMaterial(detail) => say!(
+            language,
+            "could not use the material. Correct the file or choose another. Detail: {detail}",
+            "não foi possível usar o material. Corrija o arquivo ou escolha outro. Detalhe: \
+             {detail}",
+        ),
+        Problem::SurfaceOfNothing => fixed(text(
+            "a Surface covers the Shape or the Model of the same entity, and there is none. Add \
+             one",
+            "uma Superfície cobre a Forma ou o Modelo da mesma entidade, e não há nenhum. \
+             Acrescente um",
+        )),
+        Problem::PartsWithoutModel => fixed(text(
+            "only a Model has parts, and there is none in this entity. Add a Model, or choose the \
+             Material of the Surface",
+            "só um Modelo tem partes, e não há um nesta entidade. Acrescente um Modelo, ou \
+             escolha o Material da Superfície",
+        )),
+        Problem::MissingPart { part, path, known } => {
+            let known = known.join(", ");
+            say!(
+                language,
+                "the Surface has a material for the part {part:?}, which {path:?} does not have. \
+                 The parts are: {known}",
+                "a Superfície tem um material para a parte {part:?}, que não existe em {path:?}. \
+                 As partes são: {known}",
+            )
+        }
         Problem::TwoMovers { body: _, mover } => say!(
             language,
             "this Dynamic Physics body is below \"{mover}\", which moves by itself, and both \
@@ -811,7 +864,28 @@ pub fn project_error(language: Language, error: &ProjectError) -> String {
 }
 
 /// How each reason of [`ProjectError`] starts, and all of it as told here.
-const REASONS: [(&str, Text); 19] = [
+const REASONS: [(&str, Text); 22] = [
+    (
+        "does not end in .material.ron",
+        text(
+            "does not end in .material.ron. Use a name that does",
+            "não termina em .material.ron. Use um nome que termine assim",
+        ),
+    ),
+    (
+        "is not a material",
+        text(
+            "is not a material. Use a .material.ron file",
+            "não é um material. Use um arquivo .material.ron",
+        ),
+    ),
+    (
+        "is not an image",
+        text(
+            "is not an image. Use a .png file",
+            "não é uma imagem. Use um arquivo .png",
+        ),
+    ),
     (
         "leads out of the project folder",
         text(
@@ -1185,6 +1259,18 @@ mod tests {
             Problem::TiltedWalker2d,
             Problem::HingeWithoutBody,
             Problem::AnimationWithoutSprite,
+            Problem::BadMaterialPath {
+                field: "path",
+                path: text(),
+            },
+            Problem::BadMaterial("oak.material.ron: something".to_owned()),
+            Problem::SurfaceOfNothing,
+            Problem::PartsWithoutModel,
+            Problem::MissingPart {
+                part: text(),
+                path: text(),
+                known: vec![text()],
+            },
             Problem::ShortWalker {
                 walker: kind,
                 height: 0.3,

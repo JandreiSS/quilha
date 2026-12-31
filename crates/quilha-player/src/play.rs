@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use clap::Parser;
 use clap::error::ErrorKind;
 use quilha_engine::render::RenderError;
-use quilha_engine::scene::{Document, SceneErrors, check_sprites};
+use quilha_engine::scene::{Document, SceneErrors, check_materials, check_sprites};
 use quilha_engine::{
     CaptureOptions, EngineError, Input, InputScript, RunOptions, ScriptError, capture_after, run,
     simulate,
@@ -191,9 +191,10 @@ pub fn execute(
 fn play(args: &Args, folder: &Path) -> Result<(), PlayerError> {
     let manifest = Manifest::read(folder)?;
     let document = Document::open(manifest.scene_path(folder)?)?;
-    // The engine only warns about an image it cannot read, and the game would
-    // open with holes in it.
-    let broken = check_sprites(&document);
+    // The engine only warns about an image or a material it cannot read, and the
+    // game would open with holes in it.
+    let mut broken = check_sprites(&document);
+    broken.extend(check_materials(&document));
     if !broken.is_empty() {
         return Err(SceneErrors(broken).into());
     }

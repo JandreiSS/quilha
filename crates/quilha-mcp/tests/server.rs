@@ -218,9 +218,11 @@ fn stdout_has_only_messages_even_with_the_log_open() {
             "open_scene",
             "play",
             "profile",
+            "read_material",
             "save_scene",
             "schema",
-            "screenshot"
+            "screenshot",
+            "write_material"
         ]
     );
     for tool in tools {
@@ -228,7 +230,14 @@ fn stdout_has_only_messages_even_with_the_log_open() {
         assert!(tool["description"].as_str().unwrap().len() > 60, "{name}");
         assert_eq!(tool["inputSchema"]["type"], "object", "{name}");
         let hints = &tool["annotations"];
-        let writes = ["apply", "bake", "new_scene", "open_scene", "save_scene"];
+        let writes = [
+            "apply",
+            "bake",
+            "new_scene",
+            "open_scene",
+            "save_scene",
+            "write_material",
+        ];
         assert_eq!(hints["readOnlyHint"], !writes.contains(&name), "{name}");
         assert_eq!(hints["openWorldHint"], false, "{name}");
         // What can lose something: the list of `apply` can be undone.
@@ -447,6 +456,75 @@ fn a_2d_scene_is_made_and_seen_with_the_tools() {
     for tool in ["screenshot", "play", "profile"] {
         says_outside(&client.refused(tool, json!({})));
     }
+    assert!(client.close().0.success());
+}
+
+#[test]
+fn a_material_is_made_used_and_changed_with_the_tools() {
+    let folder = Folder::new("materials");
+    let mut client = Client::open(&folder.0, "info");
+    client.done("new_scene", json!({"path": "scenes/a.ron"}));
+    let path = "materials/red.material.ron";
+    let material = |value: Value| json!({"path": path, "material": value});
+    let written = client.done("write_material", material(json!({"color": [1, 0, 0]})));
+    let used = "../materials/red.material.ron";
+    assert_eq!(written["material_path"], used, "{written}");
+    let files = client.done("list_files", json!({}));
+    let files = files["files"].as_array().unwrap();
+    let listed = files.iter().find(|file| file["kind"] == "material");
+    assert_eq!(listed.unwrap()["material_path"], used);
+    let commands = json!([{"Create": {"name": "Ball", "components": [
+        {"Shape": "Sphere"}, {"Surface": {"path": used}}]}}]);
+    client.done("apply", json!({"commands": commands}));
+    let checked = client.done("check", json!({}));
+    assert_eq!(checked["ok"], true, "{checked}");
+    let camera = json!({"position": [0, 0, 2], "target": [0, 0, 0]});
+    let shot = json!({"width": 64, "height": 64, "camera": camera});
+    let middle = |client: &mut Client| {
+        let png = picture(&client.call("screenshot", shot.clone()))?;
+        Some(pixel(&png, 32, 32))
+    };
+    let red = middle(&mut client);
+    if let Some([r, g, b, _]) = red {
+        assert!(r > 80 && r > 2 * g && r > 2 * b, "{r} {g} {b}");
+    }
+
+    // As a recipe, with what is left out as the recipe has it.
+    let bark = json!({"texture": {"Recipe": {"kind": "Bark", "pixels": 128}}});
+    client.done("write_material", material(bark));
+    let read = client.done("read_material", json!({"path": path}));
+    let recipe = &read["material"]["texture"]["Recipe"];
+    assert_eq!(recipe["pixels"], 128.0, "{read}");
+    assert!(recipe["relief"].as_f64().unwrap() > 0.0, "{read}");
+    // What it says is what it takes.
+    client.done("write_material", material(read["material"].clone()));
+    if red.is_some() {
+        assert_ne!(middle(&mut client), red);
+    }
+
+    for (value, told) in [
+        (json!({"roughness": 2}), "roughness"),
+        (json!({"shine": 1}), "shine"),
+        (
+            json!({"texture": {"Images": {"color": "../../out.png"}}}),
+            "project",
+        ),
+    ] {
+        let error = client.refused("write_material", material(value));
+        assert!(error.contains(told), "{error}");
+    }
+    let away = json!({"path": "../red.material.ron", "material": {}});
+    client.refused("write_material", away);
+    client.refused("write_material", json!({"path": "a.ron", "material": {}}));
+
+    // Someone else's work is not lost.
+    let file = folder.file(path);
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, text.replace("128", "256")).unwrap();
+    let error = client.refused("write_material", material(json!({})));
+    assert!(error.contains("read_material"), "{error}");
+    client.done("read_material", json!({"path": path}));
+    client.done("write_material", material(json!({})));
     assert!(client.close().0.success());
 }
 

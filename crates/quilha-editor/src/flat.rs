@@ -2,8 +2,6 @@
 //! colliders, characters and the frame of the camera. All of it in the XY plane.
 
 use std::f32::consts::{PI, TAU};
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 
 use quilha_engine::glam::{Mat4, Vec2, Vec3};
@@ -111,14 +109,7 @@ pub fn own_bounds(data: &ComponentData) -> Option<(Vec3, Vec3)> {
 
 /// Width and height of a PNG file in pixels, from its first bytes.
 pub fn png_size(file: &Path) -> Option<(u32, u32)> {
-    let mut head = [0; 24];
-    File::open(file).ok()?.read_exact(&mut head).ok()?;
-    if !head.starts_with(b"\x89PNG\r\n\x1a\n") || head[12..16] != *b"IHDR" {
-        return None;
-    }
-    let number =
-        |at: usize| u32::from_be_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
-    Some((number(16), number(20))).filter(|&(width, height)| width > 0 && height > 0)
+    quilha_engine::assets::image_size(file)
 }
 
 /// The `height` that keeps the shape of one frame of an image of `size` pixels.

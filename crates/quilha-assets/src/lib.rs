@@ -18,19 +18,22 @@ mod image;
 mod material;
 mod mesh;
 mod motion;
+pub mod recipe;
 mod reduce;
 mod scene;
 mod skin;
 mod source;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-pub use crate::image::load_image;
+pub use crate::image::{image_size, load_image};
 pub use ::image::RgbaImage;
 pub use adapt::{AdaptError, Adapted, Whose, adapt};
 pub use animation::{Channel, Clip, Values};
 pub use bones::{Bones, HumanBone, bones_path, load_bones};
 pub use error::AssetError;
+pub use fingerprint::Fingerprint;
 pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 pub use glb_write::{write_clips, write_model};
 #[cfg(feature = "fbx")]
@@ -126,6 +129,29 @@ pub struct Model {
 }
 
 impl Model {
+    /// A name for each of [`Self::materials`], no two of them equal: the one in the
+    /// file, `material 3` for the third one without a name, and `Wood 2` for the
+    /// second one called `Wood`.
+    pub fn material_names(&self) -> Vec<String> {
+        let mut taken = HashSet::new();
+        let materials = (1..).zip(&self.materials);
+        materials
+            .map(|(number, material)| {
+                let name = material.name.as_deref().map(str::trim);
+                let name = name.filter(|name| !name.is_empty());
+                let name = name.map_or_else(|| format!("material {number}"), str::to_owned);
+                let others = (2..).map(|copy| format!("{name} {copy}"));
+                let mut free = std::iter::once(name.clone()).chain(others);
+                // There is always another number.
+                let name = free
+                    .find(|name| !taken.contains(name))
+                    .unwrap_or(name.clone());
+                taken.insert(name.clone());
+                name
+            })
+            .collect()
+    }
+
     /// Corners of a world-space box around all instances, with skins at rest. It
     /// can be larger than needed around rotated ones.
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
@@ -248,4 +274,24 @@ pub struct Material {
     pub emissive_texture: Option<usize>,
     pub alpha_cutoff: Option<f32>,
     pub double_sided: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_material_has_a_name_of_its_own() {
+        let names = [None, Some("Wood"), Some("Wood"), Some("Wood 2"), Some(" ")];
+        let materials = names.map(|name| Material {
+            name: name.map(str::to_owned),
+            ..material::default_material()
+        });
+        let model = Model {
+            materials: materials.to_vec(),
+            ..Model::default()
+        };
+        let expected = ["material 1", "Wood", "Wood 2", "Wood 2 2", "material 5"];
+        assert_eq!(model.material_names(), expected);
+    }
 }

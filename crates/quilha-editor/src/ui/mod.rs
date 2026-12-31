@@ -11,6 +11,7 @@ mod handles;
 mod hierarchy;
 mod icons;
 mod inspector;
+mod material;
 mod notices;
 mod nudge;
 mod start;
@@ -172,6 +173,8 @@ pub(crate) struct Pass<'a> {
     pub acts: Vec<Act>,
     /// A model to put in the middle of the picture, from the list of files.
     pub place: Option<String>,
+    /// For a new material, which is asked by the list of files.
+    pub new_material: bool,
     /// The field of [`Editor::typed`], as long as it has the focus.
     pub text_field: Option<Id>,
     pub no_file: bool,
@@ -312,10 +315,8 @@ impl Act {
                 let typed = |edit: &Edit| matches!(edit, Edit::Type { .. } | Edit::Draft { .. });
                 editor.has_unsaved() || pass.no_file || pass.edits.iter().any(typed)
             }
-            Self::Undo => {
-                editor.document().can_undo() || editor.draft().is_some() || editor.typed().is_some()
-            }
-            Self::Redo => editor.document().can_redo(),
+            Self::Undo => editor.can_undo() || editor.draft().is_some() || editor.typed().is_some(),
+            Self::Redo => editor.can_redo(),
             Self::Duplicate | Self::Delete | Self::Rename => editor.selection().is_some(),
             Self::Frame => !editor.document().entities().is_empty(),
             Self::Larger | Self::Smaller => pass.shown.step(self == Self::Larger).is_some(),
@@ -500,6 +501,7 @@ impl Interface {
             edits: Vec::new(),
             acts: Vec::new(),
             place: None,
+            new_material: false,
             text_field: self.text_field,
             no_file: self.seen.no_file,
             light: self.seen.light.unwrap_or(LightStatus::NotUsed),
@@ -554,8 +556,12 @@ impl Interface {
                 // Esc was for what a panel had in its hands, and not for the selection.
                 pass.acts.retain(|act| *act != Act::Escape);
             }
-            let small =
-                |edit: &Edit| matches!(edit, Edit::Draft { .. } | Edit::Commit | Edit::Cancel);
+            let small = |edit: &Edit| {
+                matches!(
+                    edit,
+                    Edit::Draft { .. } | Edit::DraftMaterial(_) | Edit::Commit | Edit::Cancel
+                )
+            };
             if panels.viewport.is_pulling() {
                 // A field that lost the focus to the handle has nothing to say about it.
                 pass.edits.retain(|edit| !small(edit));
@@ -596,7 +602,24 @@ impl Interface {
                 panels.act(act, &mut pass);
             }
         }
+        if pass.new_material {
+            panels.dialog = Some(dialogs::Dialog::new_material());
+        }
+        if pass
+            .edits
+            .iter()
+            .any(|edit| matches!(edit, Edit::OpenMaterial(_)))
+        {
+            // It is where it is shown.
+            pass.shown.inspector = true;
+        }
         dialogs::show(ui.ctx(), &mut pass, &mut panels.dialog, &panels.assets);
+        let makes =
+            |edit: &Edit| matches!(edit, Edit::NewMaterial { .. } | Edit::DuplicateMaterial);
+        if pass.edits.iter().any(makes) {
+            pass.shown.inspector = true;
+            panels.assets.refresh();
+        }
         self.text_field = pass.text_field;
         output.edits = pass.edits;
         self.typing = ui.ctx().text_edit_focused();
@@ -807,7 +830,9 @@ impl Panels {
             }
             Act::Save => pass.edits.push(Edit::Save { overwrite: false }),
             Act::SaveAs => self.dialog = Some(Dialog::save_as(pass.editor)),
+            Act::Undo if pass.editor.undoes_material() => pass.edits.push(Edit::UndoMaterial),
             Act::Undo => pass.command(Command::Undo),
+            Act::Redo if pass.editor.redoes_material() => pass.edits.push(Edit::RedoMaterial),
             Act::Redo => pass.command(Command::Redo),
             Act::Create => self.dialog = Some(Dialog::create(None)),
             Act::Duplicate => {
@@ -849,12 +874,16 @@ impl Panels {
                     return;
                 }
                 let editor = &pass.editor;
-                pass.edits
-                    .push(if editor.draft().is_some() || editor.typed().is_some() {
-                        Edit::Cancel
-                    } else {
-                        Edit::Select(None)
-                    });
+                let material = editor.material();
+                let drafted = material.is_some_and(crate::state::OpenMaterial::is_draft);
+                let waiting = editor.draft().is_some() || editor.typed().is_some();
+                pass.edits.push(if waiting || drafted {
+                    Edit::Cancel
+                } else if material.is_some() {
+                    Edit::CloseMaterial
+                } else {
+                    Edit::Select(None)
+                });
             }
             Act::Shortcuts => self.dialog = Some(Dialog::Shortcuts),
             Act::Update => pass.edits.push(Edit::LookForUpdate),

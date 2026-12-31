@@ -47,6 +47,7 @@ cargo run --release -p quilha-engine --example many_poses -- heroi.glb andar.cli
 cargo run -- installable --out out/quilha   monta a pasta que os instaladores entregam (ver `docs/M11.md`)
 cargo run --release -p quilha-engine --example sprite_scene   mede a CPU de 5.000 sprites animados
 cargo run --release -p quilha-render --example many_sprites   mede o passe de sprites
+cargo run --release -p quilha-assets --example recipe_times    mede a geração das texturas dos materiais
 ```
 
 Dados saem em stdout; log e erros, em stderr. Erro termina com código diferente de 0.
@@ -167,6 +168,8 @@ O código fica em `quilha-engine/src/scene`. Exemplo completo: `demos/basic/scen
 - `Fog`: névoa que mostra os feixes de luz. Substitui a `haze_distance`, mesmo com `density: 0`. No máximo uma por cena.
 - `LightVolume` e `ReflectionProbe`: caixas (cubo unitário do `Transform`, com `scale` em metros) para interiores. Ajuste a caixa ao interior da sala. Há no máximo 1 volume e 8 sondas por cena.
 - `Material.metallic` (0 a 1) e `emissive` (cor que brilha, até 1000).
+- `Surface(path: "../materials/bark.material.ron", parts: {"hull": "..."})` usa um material de arquivo e vence `Material`. `parts` troca uma parte do modelo, pelo nome do material no glTF.
+- `*.material.ron` tem cor lisa, uma receita (casca, folha, terra, pedra, madeira, metal) ou imagens PNG. Normal com verde para cima (OpenGL); para DirectX, `flip_normal: true`. Código: `quilha-assets/src/recipe`, `material_file.rs` e `surfaces.rs`. Mudar o desenho de uma receita exige subir `RECIPE_VERSION`. Ver `docs/M13.md`.
 - `Model(path: "../assets/boat.glb")` coloca um glTF na cena. O caminho parte da pasta do arquivo de cena e usa `/`; salvar a cena em outra pasta não o corrige, só avisa. Os modelos são carregados em `App::load`: um arquivo que surge depois disso não aparece e gera um aviso.
 
 Luz pré-calculada:

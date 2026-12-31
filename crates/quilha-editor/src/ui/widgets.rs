@@ -170,7 +170,7 @@ impl Number {
         if let [Some(low), Some(high)] = self.limits
             && high - low <= 2.0
         {
-            return 0.005;
+            return if high - low <= 0.5 { 0.001 } else { 0.005 };
         }
         match self.value.abs() {
             value if value >= 1000.0 => 10.0,
@@ -244,6 +244,7 @@ pub fn slider(
     {
         let part = ((at.x - track.left()) / track.width()).clamp(0.0, 1.0);
         let step = match high - low {
+            range if range <= 0.5 => 0.001,
             range if range <= 2.0 => 0.01,
             range if range <= 40.0 => 0.1,
             _ => 1.0,

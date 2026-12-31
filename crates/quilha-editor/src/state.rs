@@ -1,5 +1,7 @@
 //! What is being edited, and everything that can be done to it.
 
+mod materials;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -14,9 +16,13 @@ use quilha_engine::render::{
 };
 use quilha_engine::scene::{
     Command, ComponentData, ComponentKind, DiskState, Document, EntityRecord, FieldValue,
-    LightStatus, Model, Preview, Problem, SceneErrors, Shape, Sprite, Transform, light_path,
+    LightStatus, MaterialFile, Model, Preview, Problem, SceneErrors, Shape, Sprite, Transform,
+    light_path,
 };
 use quilha_engine::{EngineError, Input, Project};
+
+pub use materials::{OpenMaterial, Use, UsedMaterial, Watched};
+pub(crate) use materials::{material_name, with_material_extension};
 
 use crate::flat;
 use crate::gizmo::{Axes, Frame, Gizmo, Snap, Subject, Turns};
@@ -88,6 +94,37 @@ pub enum Edit {
         /// From the folder of the project.
         image: String,
         at: Vec3,
+    },
+    /// Opens a material of the project, by its path from there, to be edited.
+    OpenMaterial(String),
+    CloseMaterial,
+    /// Writes a material that is not there yet, and opens it. The end of the name
+    /// may be left out.
+    NewMaterial {
+        path: String,
+        material: MaterialFile,
+    },
+    /// The open one, with another name beside it.
+    DuplicateMaterial,
+    /// The open one, shown but not in its file yet. Any other edit commits it first.
+    DraftMaterial(MaterialFile),
+    /// The open one, in its file.
+    SetMaterial(MaterialFile),
+    UndoMaterial,
+    RedoMaterial,
+    /// Covers an entity, or a part of its model by the name of its material. An
+    /// empty `material` takes away what was there.
+    ApplyMaterial {
+        entity: String,
+        part: Option<String>,
+        /// From the folder of the project.
+        material: String,
+    },
+    /// Puts a material of the project wherever another one is in the scene, as one
+    /// step to undo.
+    SwapMaterial {
+        from: UsedMaterial,
+        to: String,
     },
     /// Adds components to an entity, as one step to undo.
     Add {
@@ -420,6 +457,7 @@ pub struct Editor {
     failed_models: BTreeMap<String, bool>,
     light_stale: bool,
     light_stamp: Option<(u64, SystemTime)>,
+    materials: materials::Materials,
 
     pub view: View,
     pub options: Options,
@@ -465,6 +503,7 @@ impl Editor {
             failed_models: BTreeMap::new(),
             light_stale: true,
             light_stamp: None,
+            materials: materials::Materials::default(),
             view,
             options: Options::default(),
             language: Language::Portuguese,
@@ -664,7 +703,16 @@ impl Editor {
                 self.commit();
                 return;
             }
-            Edit::Cancel if self.draft.is_some() || self.typed.is_some() => {
+            Edit::DraftMaterial(material) => {
+                self.commit_text();
+                self.commit_draft();
+                return self.draft_material(material);
+            }
+            Edit::Cancel
+                if self.draft.is_some()
+                    || self.typed.is_some()
+                    || self.material().is_some_and(OpenMaterial::is_draft) =>
+            {
                 return self.cancel();
             }
             Edit::Dismiss(id) => return self.notices.retain(|notice| notice.id != id),
@@ -744,10 +792,27 @@ impl Editor {
                 }
             }
             Edit::Select(entity) => {
+                // The inspector is where one looks for what was just taken.
+                if entity.is_some() && entity != self.selection {
+                    self.close_material();
+                }
                 self.selection = entity.filter(|id| self.document.entity(id).is_some());
             }
             Edit::PlaceModel { model, at } => self.place_model(&model, at),
             Edit::PlaceImage { image, at } => self.place_image(&image, at),
+            Edit::OpenMaterial(path) => self.open_material(&path),
+            Edit::CloseMaterial => self.close_material(),
+            Edit::NewMaterial { path, material } => self.new_material(&path, &material),
+            Edit::DuplicateMaterial => self.duplicate_material(),
+            Edit::SetMaterial(material) => self.set_material(material),
+            Edit::UndoMaterial => self.undo_material(),
+            Edit::RedoMaterial => self.redo_material(),
+            Edit::ApplyMaterial {
+                entity,
+                part,
+                material,
+            } => self.apply_material(&entity, part, &material),
+            Edit::SwapMaterial { from, to } => self.swap_material(&from, &to),
             Edit::Add { entity, components } => self.add(entity, components),
             Edit::RetryModels => {
                 self.preview.retry_models();
@@ -763,6 +828,7 @@ impl Editor {
             Edit::Update { discard } => self.update(discard),
             // Done above.
             Edit::Draft { .. }
+            | Edit::DraftMaterial(_)
             | Edit::Type { .. }
             | Edit::Commit
             | Edit::Cancel
@@ -816,6 +882,7 @@ impl Editor {
     // The draft and the text.
 
     fn show_draft(&mut self, entity: String, component: ComponentData) {
+        self.commit_material();
         // One that was refused was already told.
         if self
             .typed
@@ -850,6 +917,7 @@ impl Editor {
     }
 
     fn show_text(&mut self, entity: String, place: TextPlace, text: String) {
+        self.commit_material();
         let another = self
             .typed
             .as_ref()
@@ -882,6 +950,8 @@ impl Editor {
 
     /// Whether nothing was refused.
     fn commit(&mut self) -> bool {
+        // One that is refused is told about, and is not of the scene.
+        self.commit_material();
         let text = self.commit_text();
         self.commit_draft() && text
     }
@@ -951,6 +1021,7 @@ impl Editor {
 
     fn cancel(&mut self) {
         self.typed = None;
+        self.drop_material_draft();
         if let Some(draft) = self.draft.take() {
             self.preview.restore(&draft.entity);
             self.redraw(&draft.entity);
@@ -1025,6 +1096,7 @@ impl Editor {
             let entity = notice.entity.as_ref();
             entity.is_none_or(|entity| !changed.contains(entity))
         });
+        self.scene_was_last();
         self.follow_document();
         Ok(changed)
     }
@@ -1153,6 +1225,7 @@ impl Editor {
         }
         self.notices
             .retain(|notice| notice.entity.as_ref() != Some(&entity));
+        self.scene_was_last();
         self.follow_document();
     }
 
@@ -1429,7 +1502,7 @@ impl Editor {
         true
     }
 
-    /// In another folder, the paths of models mean something else.
+    /// In another folder, the paths of models and materials mean something else.
     fn warn_about_models(&mut self) {
         let folder = self.document.path().and_then(Path::parent);
         let folder = folder.unwrap_or(Path::new("")).to_owned();
@@ -1445,6 +1518,22 @@ impl Editor {
             self.tell(
                 Level::Warning,
                 Message::of(|language| texts::model_left_behind(language, &path, users)),
+            );
+        }
+        let mut users: BTreeMap<String, usize> = BTreeMap::new();
+        for record in self.document.entities() {
+            if let Some(ComponentData::Surface(surface)) = record.component(ComponentKind::Surface)
+            {
+                let lost = surface.paths().filter(|path| !folder.join(path).is_file());
+                for path in lost.collect::<std::collections::BTreeSet<_>>() {
+                    *users.entry(path.to_owned()).or_default() += 1;
+                }
+            }
+        }
+        for (path, users) in users {
+            self.tell(
+                Level::Warning,
+                Message::of(|language| texts::material_left_behind(language, &path, users)),
             );
         }
     }
@@ -1466,6 +1555,7 @@ impl Editor {
         };
         let before = shown(self);
         self.look_at_disk();
+        self.look_at_materials();
         shown(self) != before
     }
 
@@ -1584,6 +1674,7 @@ impl Editor {
                 result => result?,
             }
         }
+        self.show_open_material(gpu, renderer)?;
         let loading = self.preview.load(gpu, renderer)?;
         if loading || self.loading {
             // A `MeshCollider` has no lines until its model comes.
@@ -1609,7 +1700,7 @@ impl Editor {
         }
     }
 
-    /// Why each model, animation and image that failed is not in the picture, in the language of now.
+    /// Why each model, animation, image and material that failed is not in the picture, in the language of now.
     pub fn model_problems(&self) -> Vec<String> {
         let errors = self.preview.model_errors().iter();
         let models = errors.map(|(path, error)| match self.failed_models.get(path) {
@@ -1620,7 +1711,11 @@ impl Editor {
         let images = images.map(|(path, error)| texts::image_error(self.language, path, error));
         let clips = self.preview.clip_errors().iter();
         let clips = clips.map(|((_, file), error)| texts::clips_error(self.language, file, error));
-        models.chain(clips).chain(images).collect()
+        let materials = self.preview.material_errors().iter();
+        let materials = materials.map(|(path, error)| {
+            texts::material_error(self.language, path, &self.project.hide_root(error))
+        });
+        models.chain(clips).chain(images).chain(materials).collect()
     }
 
     /// What to draw, through the camera of the editor.

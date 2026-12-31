@@ -42,6 +42,8 @@ pub(crate) struct World<'a> {
     pub meshes: &'a [Mesh],
     pub textures: &'a [Texture],
     pub materials: &'a [Material],
+    /// Changes with the textures or the materials.
+    pub revision: u64,
     pub draws: &'a [Draw],
     pub influences: &'a wgpu::Buffer,
     pub joints: &'a wgpu::Buffer,
@@ -73,8 +75,8 @@ pub(crate) struct Rays {
     probes: Option<Probes>,
     /// `None` until something is drawn with rays of its own.
     histories: Option<Histories>,
-    /// How many materials and textures the shaders can see.
-    known: [usize; 2],
+    /// [`World::revision`] of what the shaders see. 0 before the first.
+    known: u64,
     /// Group 2 of the shaders that trace rays.
     bind_group: Option<wgpu::BindGroup>,
     excess_reported: bool,
@@ -90,7 +92,7 @@ impl Rays {
             lamps: Lamps::new(&gpu.device, 16),
             probes: None,
             histories: None,
-            known: [0; 2],
+            known: 0,
             bind_group: None,
             excess_reported: false,
             volume_reported: false,
@@ -132,12 +134,10 @@ impl Rays {
         }
         gpu.queue.write_buffer(&self.draws, 0, draws);
         is_new |= self.lamps.send(gpu, world.lights);
-        // They are never removed.
-        let known = [world.materials.len(), world.textures.len()];
-        if known != self.known {
+        if world.revision != self.known {
             let (materials, has_excess) = materials::buffer(gpu, world.materials);
             self.materials = Some(materials);
-            self.known = known;
+            self.known = world.revision;
             is_new = true;
             if has_excess && !self.excess_reported {
                 self.excess_reported = true;

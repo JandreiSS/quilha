@@ -1,6 +1,9 @@
 //! What an AI that has never seen Quilha needs to know.
 
-use quilha_engine::scene::{ComponentData, ComponentKind, ComponentSchema, schema};
+use quilha_engine::scene::{
+    ComponentData, ComponentKind, ComponentSchema, FieldSchema, Images, MaterialFile, Recipe,
+    RecipeKind, schema,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -32,10 +35,15 @@ and offset [0, -0.05, 0].
 ones light it.
 - Paths of tools start at the project folder and use /, such as \"scenes/room.ron\". Model.path is \
 different: it starts at the folder of the scene file, such as \"../assets/boat.glb\". So does \
-Sprite.image and Animation.file. `list_files` gives them.
+Sprite.image, Animation.file and Surface.path. `list_files` gives them.
 - Animation plays a clip on the Model of its entity, which needs a skeleton. An empty `file` uses the \
 clips of the model. A .clip file plays on any human skeleton: the person makes it from FBX or GLB \
 with `quilha import`, which also turns an FBX character into the .glb that Model takes.
+- Material is a plain look for one Shape. Surface uses a material file (.material.ron) instead, on a \
+Shape or a Model: `path` covers all of it, and `parts` gives other files to parts of a Model, by the \
+names of its materials (a wrong name is answered by `check` with the ones there are). Make the files \
+with `write_material`: a recipe makes the texture from numbers, and another `seed` gives another one \
+of the same kind. `size` is how many meters the texture covers before it repeats.
 
 2D scenes (`schema` has a whole example in `flat_scene`):
 - One Camera2d makes the scene 2D. It looks at the XY plane from the front, +X right and +Y up, and \
@@ -66,7 +74,7 @@ A tool that fails says why and how to fix it, and changes nothing.";
 pub struct ComponentGuide {
     #[serde(flatten)]
     schema: ComponentSchema,
-    /// With every default, but for the image of a `Sprite`, which has none.
+    /// With every default, but for the file of a `Sprite` or a `Surface`.
     example: ComponentData,
 }
 
@@ -83,6 +91,9 @@ fn example(kind: ComponentKind) -> ComponentData {
     if let ComponentData::Sprite(sprite) = &mut data {
         sprite.image = "../art/hero.png".to_owned();
     }
+    if let ComponentData::Surface(surface) = &mut data {
+        surface.path = "../materials/bark.material.ron".to_owned();
+    }
     data
 }
 
@@ -91,6 +102,8 @@ fn example(kind: ComponentKind) -> ComponentData {
 pub struct Guide {
     commands: Vec<CommandGuide>,
     components: Vec<ComponentGuide>,
+    /// What `write_material` takes.
+    material_file: MaterialGuide,
     /// The commands of a small 2D scene, for `apply`.
     flat_scene: Value,
 }
@@ -99,7 +112,37 @@ pub fn guide() -> Guide {
     Guide {
         commands: commands(),
         components: ComponentKind::ALL.iter().copied().map(component).collect(),
+        material_file: material_file(),
         flat_scene: flat_scene(),
+    }
+}
+
+/// The form of a material file.
+#[derive(Serialize)]
+pub struct MaterialGuide {
+    fields: Vec<FieldSchema>,
+    /// What goes in `texture`, besides these.
+    texture: &'static str,
+    /// Of `{"Images": {...}}`.
+    images: Vec<FieldSchema>,
+    /// Of `{"Recipe": {...}}`, which also has a `kind`. The defaults are of Bark.
+    recipe: Vec<FieldSchema>,
+    /// One with every value that a recipe starts with, for each kind.
+    recipes: Vec<MaterialFile>,
+}
+
+pub fn material_file() -> MaterialGuide {
+    MaterialGuide {
+        fields: MaterialFile::fields(),
+        texture: "\"None\" for a plain color, {\"Recipe\": {\"kind\": \"Bark\"}} to make one, or \
+                  {\"Images\": {\"color\": \"bark.png\"}} with PNG files, whose paths start at the \
+                  folder of the material. Where the texture has roughness or metal, it takes the \
+                  place of the number. A set from another program goes one image to each \
+                  field; if its normal map is of DirectX, `flip_normal` is true. A recipe omits what it does not change: each kind has its own \
+                  defaults, in `recipes`.",
+        images: Images::fields(),
+        recipe: Recipe::fields(),
+        recipes: RecipeKind::ALL.map(MaterialFile::from_recipe).to_vec(),
     }
 }
 
@@ -240,7 +283,7 @@ mod tests {
             let guide: Value = serde_json::from_str(&text).unwrap();
             assert_eq!(guide["name"], kind.name());
             let data: ComponentData = serde_json::from_value(guide["example"].clone()).unwrap();
-            if kind != ComponentKind::Sprite {
+            if !matches!(kind, ComponentKind::Sprite | ComponentKind::Surface) {
                 assert_eq!(data, kind.default_data());
             }
             // Refused for what it needs around it, never for its own values.

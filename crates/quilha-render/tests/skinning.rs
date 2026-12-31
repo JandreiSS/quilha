@@ -6,10 +6,10 @@
 
 use glam::{Mat4, Vec2, Vec3};
 use quilha_render::{
-    BakeSettings, BakedVolume, Camera, Effects, Gpu, Light, LightKind, LightVolume, Material,
-    MaterialData, MaterialHandle, MeshData, MeshHandle, MeshInstance, Object, OffscreenTarget,
-    Pose, Projection, RenderError, Renderer, RgbaImage, Scene, Shape, Sky, Sun, Vertex,
-    VertexJoints, View,
+    BakeSettings, BakedVolume, Camera, ColorSpace, Effects, Gpu, Light, LightKind, LightVolume,
+    Material, MaterialData, MaterialHandle, MeshData, MeshHandle, MeshInstance, Object,
+    OffscreenTarget, Pose, Projection, RenderError, Renderer, RgbaImage, Sampling, Scene, Shape,
+    Sky, Sun, TextureData, Vertex, VertexJoints, View,
 };
 
 const SIZE: u32 = 192;
@@ -385,6 +385,45 @@ fn what_bends_brings_its_history_along() {
     studio.still(&scene(0.0, 0));
     let unknown = difference(&studio.film(|frame| scene(frame, 0)), &still);
     assert!(known < 2.5 && unknown > 3.0 * known, "{known}, {unknown}");
+}
+
+/// As models in centimeters, whose skeleton makes them smaller.
+#[test]
+fn textures_repeat_by_the_meter_whatever_the_scale_of_the_skeleton() {
+    let Some(mut studio) = Studio::new() else {
+        return;
+    };
+    let image = RgbaImage::from_fn(8, 8, |_, y| {
+        [if y < 4 { 255 } else { 0 }, 128, 0, 255].into()
+    });
+    let texture = TextureData {
+        image: &image,
+        color_space: ColorSpace::Srgb,
+        sampling: Sampling::default(),
+    };
+    let texture = studio.renderer.add_texture(&studio.gpu, texture);
+    let material = MaterialData {
+        base_color_texture: Some(texture.unwrap()),
+        size: Some(0.5),
+        ..Default::default()
+    };
+    studio.material = studio.renderer.add_material(&studio.gpu, material).unwrap();
+    let (data, joints) = column();
+    let mut large = data.clone();
+    for vertex in &mut large.vertices {
+        vertex.position *= 128.0;
+    }
+    let pose = |scale| Pose {
+        key: 0,
+        joints: vec![Mat4::from_scale(Vec3::splat(scale)); 2],
+    };
+    let [meters, large] = [&data, &large].map(|data| studio.skinned(data, &joints));
+    let scene = stage();
+    let expected = studio.show(&scene, meters, Mat4::IDENTITY, Some(pose(1.0)));
+    let expected = studio.still(&expected);
+    let small = studio.show(&scene, large, Mat4::IDENTITY, Some(pose(1.0 / 128.0)));
+    let apart = difference(&studio.still(&small), &expected);
+    assert!(apart < 0.1, "{apart}");
 }
 
 #[test]

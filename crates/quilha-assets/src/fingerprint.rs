@@ -1,6 +1,8 @@
 //! A number that stands for the content of a model, to tell whether what was
 //! computed from it is still current.
 
+use image::RgbaImage;
+
 use crate::{
     Channel, Clip, Influence, Instance, Material, Model, Node, Placement, Primitive, Skin, Texture,
     Values,
@@ -22,7 +24,7 @@ impl Model {
             skins,
             clips,
         } = self;
-        let mut hash = Hash(0xcbf2_9ce4_8422_2325);
+        let mut hash = Hash::default();
 
         hash.word(instances.len() as u64);
         for Instance {
@@ -131,9 +133,40 @@ impl Model {
     }
 }
 
+/// Makes a number for some content: the same number for the same content, on any
+/// system. Not proof against what is made to collide.
+#[derive(Default)]
+pub struct Fingerprint(Hash);
+
+impl Fingerprint {
+    pub fn word(&mut self, word: u64) {
+        self.0.word(word);
+    }
+
+    pub fn floats(&mut self, values: impl IntoIterator<Item = f32>) {
+        self.0.floats(values);
+    }
+
+    pub fn image(&mut self, image: &RgbaImage) {
+        self.0.word(u64::from(image.width()));
+        self.0.word(u64::from(image.height()));
+        self.0.bytes(image.as_raw());
+    }
+
+    pub fn number(&self) -> u64 {
+        self.0.0
+    }
+}
+
 /// FNV-1a over 8-byte words, which is much faster than over bytes in debug
 /// builds.
 struct Hash(u64);
+
+impl Default for Hash {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
 
 impl Hash {
     fn skeleton(&mut self, nodes: &[Node], skins: &[Skin]) {
