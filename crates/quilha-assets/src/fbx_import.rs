@@ -15,7 +15,7 @@ use crate::gltf_import::{MAX_INSTANCES, MAX_NAME};
 use crate::material::Materials;
 use crate::mesh::{MAX_INDICES, MAX_VERTICES, unit};
 use crate::motion::{Motion, binds};
-use crate::skin::{MAX_JOINTS, MAX_TOTAL_JOINTS, joint_count, worlds};
+use crate::skin::{MAX_DEPTH, MAX_JOINTS, MAX_NODES, MAX_TOTAL_JOINTS, joint_count, worlds};
 use crate::source::{MAX_BYTES, read_file};
 use crate::{
     Bounds, Channel, Clip, Filter, Influence, Instance, Material, Model, Node, Placement,
@@ -24,9 +24,6 @@ use crate::{
 
 /// Memory that `ufbx` may take for each of its two heaps.
 const MAX_MEMORY: usize = 2 << 30;
-const MAX_DEPTH: u32 = 1024;
-/// Nodes of a file that only has a skeleton.
-const MAX_NODES: usize = 1 << 16;
 /// Curves are sampled at this rate. Those that already have a key per frame,
 /// as almost all files do, keep their own keys.
 const SAMPLES: f64 = 60.0;
@@ -74,8 +71,11 @@ pub(crate) fn motion(bytes: &[u8]) -> Result<Motion, Fail> {
     let scene = open(bytes)?;
     let skeleton = Skeleton::load(&scene)?;
     let mut places = binds(skeleton.nodes.len(), &skeleton.skins);
-    // Some files without a mesh still say where the bones were bound.
-    let poses = scene.poses.iter().filter(|pose| pose.is_bind_pose);
+    // Some files without a mesh still say where the bones were bound. With one,
+    // the skin says it, as it does in the model that is made of this file.
+    let meshless = skeleton.skins.is_empty();
+    let poses = scene.poses.iter();
+    let poses = poses.filter(|pose| meshless && pose.is_bind_pose);
     for bone in poses.flat_map(|pose| &pose.bone_poses) {
         if let Some(&node) = skeleton.node_of.get(&bone.bone_node.element.typed_id)
             && places[node].is_none()
@@ -139,7 +139,7 @@ fn options() -> ufbx::LoadOpts<'static> {
         load_external_files: false,
         file_format: ufbx::FileFormat::Fbx,
         no_format_from_extension: true,
-        node_depth_limit: MAX_DEPTH,
+        node_depth_limit: MAX_DEPTH as u32,
         generate_missing_normals: true,
         clean_skin_weights: true,
         use_blender_pbr_material: true,
@@ -517,6 +517,12 @@ impl Builder<'_> {
         if primitive.indices.is_empty() {
             return Ok(None);
         }
+        // Mirrored vertices turn their triangles inside out.
+        if placed.is_some_and(|(world, _)| world.determinant() < 0.0) {
+            for triangle in primitive.indices.as_chunks_mut::<3>().0 {
+                triangle.swap(1, 2);
+            }
+        }
         if let Some((bend, _)) = bend
             && joint_count(&primitive.influences) > self.model.skins[bend.skin].joints.len()
         {
@@ -640,7 +646,7 @@ impl Builder<'_> {
     fn image(&mut self, source: &ufbx::Texture) -> Result<Option<usize>, Fail> {
         let index = source.element.typed_id as usize;
         let decoded = if !source.content.is_empty() {
-            self.materials.decode(&source.content, index)?
+            self.materials.decode(&source.content, index)
         } else {
             let file = self.base.and_then(|base| external_image(base, source));
             let Some(file) = file else {
@@ -652,7 +658,19 @@ impl Builder<'_> {
                 return Ok(None);
             };
             let bytes = read_file(&file, MAX_BYTES).map_err(|cause| Fail::read(&file, cause))?;
-            self.materials.decode(&bytes, index)?
+            self.materials.decode(&bytes, index)
+        };
+        let decoded = match decoded {
+            Ok(decoded) => decoded,
+            // FBX often comes with a TGA or a PSD, and the rest is still good.
+            Err(Fail::Image(reason)) => {
+                tracing::warn!(
+                    "`{}` is left out: {reason}. Convert it to PNG and export again",
+                    short_name(file_name(source))
+                );
+                return Ok(None);
+            }
+            Err(fail) => return Err(fail),
         };
         self.model.images.push(decoded);
         Ok(Some(self.model.images.len() - 1))

@@ -598,8 +598,8 @@ fn known_field(component: &str, field: &str) -> Option<Words> {
         ("Animation", "file") => words(
             "File",
             "Arquivo",
-            "Onde está o clipe: um arquivo .clip feito por `quilha import`, a partir da pasta da \
-             cena, que toca em qualquer esqueleto humano; vazio usa os clipes do modelo.",
+            "Onde está o clipe: um arquivo .clip feito pelo comando de importar da Quilha, a \
+             partir da pasta da cena, que toca em qualquer esqueleto humano; vazio usa os clipes do modelo.",
         ),
 
         ("Camera2d", "height") => measure(

@@ -23,15 +23,16 @@ pub struct Reduction {
 }
 
 /// Reduces `clip` so that nothing moves more than a millimeter, and measures it.
+/// If that cannot be, all the keys stay and only the turns are rounded.
 pub fn reduce(nodes: &[Node], clip: &Clip) -> (Clip, Reduction) {
-    let reach = reach(nodes);
+    let reach = Reach::new(nodes);
     let keys = |clip: &Clip| clip.channels.iter().map(|c| c.times.len()).sum();
     // The errors of the bones of a chain add up.
     let mut allowed = MAX_ERROR / 4.0;
     loop {
         let reduced = reduce_by(nodes, clip, &reach, allowed);
         let max_error = error(nodes, clip, &reduced);
-        if max_error <= MAX_ERROR || allowed < 1e-5 {
+        if max_error <= MAX_ERROR || allowed == 0.0 {
             let reduction = Reduction {
                 keys_before: keys(clip),
                 keys_after: keys(&reduced),
@@ -39,21 +40,35 @@ pub fn reduce(nodes: &[Node], clip: &Clip) -> (Clip, Reduction) {
             };
             return (reduced, reduction);
         }
-        allowed /= 2.0;
+        allowed = if allowed < 1e-5 { 0.0 } else { allowed / 2.0 };
     }
 }
 
-/// From each node to the farthest one below it, and a bit more.
-fn reach(nodes: &[Node]) -> Vec<f32> {
-    let mut reach = vec![MARGIN; nodes.len()];
-    for (index, node) in nodes.iter().enumerate().rev() {
-        if let Some(parent) = node.parent {
-            let far = reach[index] * node.rest.scale.abs().max_element();
-            let far = far + node.rest.translation.length();
-            reach[parent] = reach[parent].max(far);
+/// How much a change in a node shows, at rest.
+struct Reach {
+    /// From each node to the farthest one below it, and a bit more, in meters.
+    arms: Vec<f32>,
+    /// Meters in a unit of what holds each node.
+    units: Vec<f32>,
+}
+
+impl Reach {
+    fn new(nodes: &[Node]) -> Self {
+        let mut units: Vec<f32> = Vec::with_capacity(nodes.len());
+        for node in nodes {
+            units.push(node.parent.map_or(1.0, |parent| {
+                units[parent] * nodes[parent].rest.scale.abs().max_element()
+            }));
         }
+        let mut arms = vec![MARGIN; nodes.len()];
+        for (index, node) in nodes.iter().enumerate().rev() {
+            if let Some(parent) = node.parent {
+                let far = arms[index] + node.rest.translation.length() * units[index];
+                arms[parent] = arms[parent].max(far);
+            }
+        }
+        Self { arms, units }
     }
-    reach
 }
 
 /// Between two turns. The arc cosine of `Quat::angle_between` is off by half a
@@ -76,19 +91,20 @@ fn rounded(turn: Quat) -> Quat {
 
 /// The channels of `clip` without what does not show, and without measuring it.
 pub(crate) fn reduce_channels(nodes: &[Node], clip: &Clip) -> Vec<Channel> {
-    reduce_by(nodes, clip, &reach(nodes), MAX_ERROR / 8.0).channels
+    reduce_by(nodes, clip, &Reach::new(nodes), MAX_ERROR / 8.0).channels
 }
 
-fn reduce_by(nodes: &[Node], clip: &Clip, reach: &[f32], allowed: f32) -> Clip {
+fn reduce_by(nodes: &[Node], clip: &Clip, reach: &Reach, allowed: f32) -> Clip {
     let mut channels = Vec::new();
     for channel in &clip.channels {
         let rest = &nodes[channel.node].rest;
         // Turning by an angle moves what is at the end of the bone by it.
-        let arm = reach[channel.node];
+        let arm = reach.arms[channel.node];
+        let unit = reach.units[channel.node];
         let lerp = |a: Vec3, b: Vec3, part| a.lerp(b, part);
         let (times, values) = match &channel.values {
             Values::Translation(keys) => {
-                let near = |a: Vec3, b: Vec3| a.distance(b) <= allowed;
+                let near = |a: Vec3, b: Vec3| a.distance(b) * unit <= allowed;
                 let (times, keys) = thin(channel, keys, rest.translation, lerp, near);
                 (times, Values::Translation(keys))
             }
@@ -293,6 +309,29 @@ mod tests {
         assert_eq!(reduced.duration, clip.duration);
         assert_eq!(report.keys_before, 61 * 4);
         assert!(report.max_error > 0.0 && report.max_error <= MAX_ERROR);
+    }
+
+    /// Some files are in centimeters, below a node that scales them.
+    #[test]
+    fn the_millimeter_is_the_one_of_the_world() {
+        let mut nodes = arm();
+        nodes[0].rest.scale = Vec3::splat(100.0);
+        for node in &mut nodes[1..] {
+            node.rest.translation /= 100.0;
+        }
+        let times: Vec<f32> = (0..=60).map(|key| key as f32 / 30.0).collect();
+        // Up to 1 cm in the world, and a tenth of a millimeter in the file.
+        let goes = times.iter().map(|time| Vec3::X * 1e-4 * time.sin());
+        let channel = Channel {
+            node: 1,
+            values: Values::Translation(goes.collect()),
+            times,
+            steps: false,
+        };
+        let clip = Clip::new("shake".into(), vec![channel]);
+        assert!(reduce(&nodes, &clip).1.max_error <= MAX_ERROR);
+        let channels = reduce_channels(&nodes, &clip);
+        assert!(error(&nodes, &clip, &Clip::new("shake".into(), channels)) <= MAX_ERROR);
     }
 
     #[test]

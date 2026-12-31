@@ -221,7 +221,7 @@ fn save(
     }
 
     let source = options.file.canonicalize().ok();
-    for (path, ..) in &files {
+    for (path, bytes, _) in &files {
         if fs::symlink_metadata(path).is_err() {
             continue;
         }
@@ -231,7 +231,9 @@ fn save(
                 path.display()
             )));
         }
-        if !options.overwrite {
+        // The same body comes along with each clip that is taken from a pack.
+        let same = fs::read(path).is_ok_and(|now| now == *bytes);
+        if !options.overwrite && !same {
             return Err(fail(format!(
                 "{} already exists. Choose another folder, or add --overwrite to replace it",
                 path.display()
@@ -291,9 +293,12 @@ mod tests {
         let out = folder.0.join("moves");
         options.out = Some(out.clone());
         import(&options).unwrap();
+        // The same again changes nothing, and is not refused.
+        import(&options).unwrap();
         let set = quilha_assets::load_clips(&out.join("Big-Jump.clip")).unwrap();
         assert_eq!(set.clips[0].name, "Big Jump");
         assert_eq!(set.bones.iter().count(), 2);
+        fs::write(out.join("Big-Jump.clip"), "of someone else").unwrap();
         let error = import(&options).unwrap_err().to_string();
         assert!(error.contains("already exists"), "{error}");
         options.overwrite = true;

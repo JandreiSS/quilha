@@ -6,8 +6,8 @@
 use std::path::PathBuf;
 
 use quilha_assets::{
-    AssetError, HumanBone, Mat4, Model, Placement, Quat, Vec3, bones_path, load_model, load_motion,
-    parse_fbx, parse_gltf, write_model,
+    AssetError, Bones, HumanBone, Mat4, Model, Placement, Quat, Vec3, adapt, bones_path,
+    load_model, load_motion, parse_fbx, parse_gltf, write_model,
 };
 
 const HIPS: Vec3 = Vec3::new(10.0, 0.0, 100.0);
@@ -297,6 +297,99 @@ fn a_character_comes_in_as_it_was() {
     assert!(front.dot(primitive.normals[primitive.indices[0] as usize]) > 0.9);
     let color = model.materials[0].base_color.truncate();
     assert!(color.abs_diff_eq(Vec3::new(0.5, 0.25, 0.1), 1e-5));
+}
+
+/// Exporters leave such a bone out of the skin, and the clip still moves it.
+#[test]
+fn a_bone_without_vertices_stays_in_the_character() {
+    let tail = bone(3, "Tail", SPINE, Vec3::ZERO, 1.0);
+    let text = file(true)
+        .replace(
+            "Objects: {",
+            &format!(
+                r#"Objects: {{ {tail}
+        NodeAttribute: 33, "NodeAttribute::Tail", "LimbNode" {{ TypeFlags: "Skeleton" }}
+        AnimationCurveNode: 24, "AnimCurveNode::R", "" {{
+            Properties70: {{
+                P: "d|X", "Number", "", "A",0
+                P: "d|Y", "Number", "", "A",0
+                P: "d|Z", "Number", "", "A",0
+            }}
+        }}"#
+            ),
+        )
+        .replace(
+            "Connections: {",
+            r#"Connections: {
+        C: "OO",3,1
+        C: "OO",33,3
+        C: "OO",24,21
+        C: "OP",24,3, "Lcl Rotation"
+        C: "OP",23,24, "d|Z""#,
+        );
+    let folder = folder("fbx-tail");
+    let path = folder.join("dragon.fbx");
+    std::fs::write(&path, &text).unwrap();
+    let set = load_motion(&path).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+    let tail = set.nodes.iter().position(|node| node.name == "Tail");
+    let moved = |node| set.clips[0].channels.iter().any(|c| Some(c.node) == node);
+    let found = set.clips[0].channels.iter().map(|c| c.node);
+    let found: Vec<_> = found.collect();
+    assert!(tail.is_some() && moved(tail), "{tail:?}, {found:?}");
+
+    let model = parse_fbx(text.as_bytes(), None).unwrap();
+    let written = parse_gltf(&write_model(&model).unwrap(), None).unwrap();
+    assert_eq!(written.nodes.len(), 3);
+    assert_eq!(written.skins[0].joints.len(), 2);
+    // It has no legs, so this only works on its own skeleton.
+    let bones = Bones::recognize(&written.nodes);
+    let adapted = adapt(&set, &written.nodes, &written.skins, &bones).unwrap();
+    assert_eq!(adapted.clips[0].channels.len(), set.clips[0].channels.len());
+}
+
+#[test]
+fn a_mirrored_mesh_is_not_inside_out() {
+    let at = r#"P: "Lcl Translation", "Lcl Translation", "", "A",0,0,50"#;
+    let text = file(true);
+    assert!(text.contains(at));
+    let mirror =
+        format!("{at}\n                P: \"Lcl Scaling\", \"Lcl Scaling\", \"\", \"A\",-1,1,1");
+    let model = parse_fbx(text.replace(at, &mirror).as_bytes(), None).unwrap();
+    let primitive = &model.primitives[0];
+    let [a, b, c] = [0, 1, 2].map(|i| primitive.positions[primitive.indices[i] as usize]);
+    let front = (b - a).cross(c - a).normalize();
+    assert!(front.dot(primitive.normals[primitive.indices[0] as usize]) > 0.9);
+}
+
+#[test]
+fn an_image_of_another_kind_is_only_left_out() {
+    let text = file(true)
+        .replace(
+            "Objects: {",
+            r#"Objects: {
+        Texture: 40, "Texture::Coat", "" {
+            Type: "TextureVideoClip"
+            RelativeFilename: "coat.png"
+        }"#,
+        )
+        .replace(
+            "Connections: {",
+            r#"Connections: {
+        C: "OP",40,12, "DiffuseColor""#,
+        );
+    let folder = folder("fbx-image");
+    let path = folder.join("coat.fbx");
+    std::fs::write(&path, text).unwrap();
+    let image = quilha_assets::RgbaImage::new(2, 2);
+    image.save(folder.join("coat.png")).unwrap();
+    let good = load_model(&path).unwrap();
+    assert!(good.materials[0].base_color_texture.is_some());
+    std::fs::write(folder.join("coat.png"), "a TGA").unwrap();
+    let model = load_model(&path).unwrap();
+    assert_eq!(model.materials[0].base_color_texture, None);
+    assert_eq!(model.instances.len(), 1);
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 /// A folder of its own for a test.

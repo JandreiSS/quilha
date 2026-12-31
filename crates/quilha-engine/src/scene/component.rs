@@ -564,7 +564,7 @@ pub struct Animation {
     pub fade: f32,
     /// Starts over at the end, instead of holding the last pose.
     pub repeat: bool,
-    /// Where the clip is: a .clip file made by `quilha import`, from the folder of the scene, which plays on any human skeleton; empty uses the clips of the model.
+    /// Where the clip is: a .clip file made by the import command of Quilha, from the folder of the scene, which plays on any human skeleton; empty uses the clips of the model.
     pub file: String,
 }
 

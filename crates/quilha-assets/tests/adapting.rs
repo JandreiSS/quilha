@@ -5,8 +5,9 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use quilha_assets::{
-    AdaptError, Bones, Channel, Clip, ClipSet, HumanBone as B, Mat4, Node, Placement, Quat, Values,
-    Vec3, Whose, adapt, parse_clips, reduce, write_clips,
+    AdaptError, Bones, Channel, Clip, ClipSet, HumanBone as B, Influence, Instance, Mat4, Material,
+    Model, Node, Placement, Primitive, Quat, Skin, Values, Vec2, Vec3, Vec4, Whose, adapt,
+    bones_path, load_bones, load_clips, load_gltf, parse_clips, reduce, write_clips, write_model,
 };
 
 /// Name for Unreal, for Mixamo, bone above and where it is from there, for a
@@ -394,6 +395,132 @@ fn a_clip_file_gives_back_what_it_was_given() {
             assert!(a.abs_diff_eq(b, 1e-4), "{bone:?} at {time}");
         }
     }
+}
+
+#[test]
+fn a_clip_file_of_a_newer_version_is_refused() {
+    let nodes = person(&T);
+    let bytes = write_clips(&set(nodes.clone(), dance(&nodes))).unwrap();
+    let change = |mut bytes: Vec<u8>, from: &str, to: &str| {
+        let at = bytes.windows(from.len());
+        let at = at.clone().position(|part| part == from.as_bytes()).unwrap();
+        bytes[at..at + to.len()].copy_from_slice(to.as_bytes());
+        bytes
+    };
+    // Even if what else it has is written in another way.
+    let newer = change(bytes, "\"version\":1", "\"version\":9");
+    let newer = change(newer, "\"bones\":", "\"parts\":");
+    let error = parse_clips(&newer).unwrap_err().to_string();
+    assert!(error.contains("newer version of Quilha"), "{error}");
+}
+
+/// A file may keep its skeleton in the middle of a movement: the skin says where
+/// it stood, if the bones of the person are known.
+#[test]
+fn the_pose_of_the_skin_counts_with_a_map_of_bones() {
+    let standing = person(&other());
+    let mut nodes = standing.clone();
+    let mut map = String::from("(version: 1, bones: {");
+    for (bone, index) in Bones::recognize(&standing).iter() {
+        map += &format!("\"{}\": \"osso {index}\", ", bone.name());
+    }
+    map += "})";
+    for (index, node) in nodes.iter_mut().enumerate() {
+        node.name = format!("osso {index}");
+    }
+    // A leg and an arm up.
+    for index in [8, 15] {
+        nodes[index].rest.rotation *= Quat::from_rotation_x(1.0);
+    }
+    let binds = worlds(&standing, None);
+    let model = Model {
+        primitives: vec![Primitive {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            normals: vec![Vec3::Z; 3],
+            uvs: vec![Vec2::ZERO; 3],
+            influences: vec![
+                Influence {
+                    joints: [1, 0, 0, 0],
+                    weights: [1.0, 0.0, 0.0, 0.0],
+                };
+                3
+            ],
+            indices: vec![0, 1, 2],
+        }],
+        materials: vec![Material {
+            name: None,
+            base_color: Vec4::ONE,
+            base_color_texture: None,
+            metallic: 0.0,
+            roughness: 1.0,
+            metallic_roughness_texture: None,
+            normal_texture: None,
+            normal_scale: 1.0,
+            emissive: Vec3::ZERO,
+            emissive_texture: None,
+            alpha_cutoff: None,
+            double_sided: false,
+        }],
+        instances: vec![Instance {
+            name: None,
+            primitive: 0,
+            material: 0,
+            transform: Mat4::IDENTITY,
+            skin: Some(0),
+        }],
+        skins: vec![Skin {
+            joints: (0..nodes.len()).collect(),
+            inverse_binds: binds.iter().map(Mat4::inverse).collect(),
+        }],
+        nodes,
+        ..Model::default()
+    };
+    let folder = std::env::temp_dir().join(format!("quilha-binds-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("hero.glb");
+    std::fs::write(&path, write_model(&model).unwrap()).unwrap();
+    std::fs::write(bones_path(&path), map).unwrap();
+    let source = load_clips(&path).unwrap();
+    let hero = load_gltf(&path).unwrap();
+    let bones = load_bones(&path, &hero.nodes).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+    for (a, b) in worlds(&source.nodes, None).iter().zip(&binds) {
+        assert!(a.abs_diff_eq(*b, 1e-3), "{a} and {b}");
+    }
+
+    // The model side takes the same pose: a clip of a T fits it as it fits the
+    // one that stands.
+    let one = person(&T);
+    let moves = set(one.clone(), dance(&one));
+    let here = adapt(&moves, &hero.nodes, &hero.skins, &bones).unwrap();
+    let there = adapt(&moves, &standing, &[], &Bones::recognize(&standing)).unwrap();
+    for step in 0..=10 {
+        let time = step as f32 / 10.0;
+        let here = worlds(&hero.nodes, Some((&here.clips[0], time)));
+        let there = worlds(&standing, Some((&there.clips[0], time)));
+        for (a, b) in here.iter().zip(&there) {
+            assert!(a.abs_diff_eq(*b, 2e-3), "{a} and {b} at {time}");
+        }
+    }
+}
+
+#[test]
+fn a_mesh_with_the_name_of_a_bone_is_not_the_bone() {
+    let mut nodes: Vec<Node> = ["Head", "LeftHand", "Hips"]
+        .map(|name| Node {
+            name: name.into(),
+            parent: None,
+            rest: Placement::IDENTITY,
+        })
+        .into();
+    nodes.extend(person(&other()).into_iter().map(|mut node| {
+        node.parent = node.parent.map(|parent| parent + 3);
+        node
+    }));
+    let bones = Bones::recognize(&nodes);
+    let alone = Bones::recognize(&person(&other()));
+    let moved: Vec<_> = alone.iter().map(|(bone, node)| (bone, node + 3)).collect();
+    assert_eq!(bones.iter().collect::<Vec<_>>(), moved);
 }
 
 #[test]

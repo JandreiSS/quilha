@@ -277,10 +277,10 @@ fn each_field_of_each_component_has_a_control() {
                     FieldValue::Vec3(value)
                 }
                 FieldValue::Text(_) => {
-                    let text = if kind == ComponentKind::Sprite {
-                        "images/other.png"
-                    } else {
-                        "models/other.glb"
+                    let text = match kind {
+                        ComponentKind::Sprite => "images/other.png",
+                        ComponentKind::Animation if part.name == "file" => "moves/other.clip",
+                        _ => "models/other.glb",
                     };
                     editor.type_into(&mark, text).unwrap();
                     FieldValue::Text(text.to_owned())

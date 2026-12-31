@@ -60,26 +60,35 @@ fn load(
         cause,
     })?;
     let base = path.parent().unwrap_or(Path::new(""));
-    let set = read(&bytes, base).and_then(settle);
-    let mut set = set.map_err(|fail| fail.in_file(name))?;
-    correct_from(path, &set.nodes, &mut set.bones)?;
-    Ok(set)
+    let mut motion = read(&bytes, base).map_err(|fail| fail.in_file(name))?;
+    // The pose of reference depends on which bones are the ones of a person.
+    let mut bones = motion.take_bones();
+    correct_from(path, &motion.nodes, &mut bones)?;
+    Ok(settle(motion, bones))
 }
 
 /// Parses a `.clip`, `.gltf` or `.glb` already in memory.
 pub fn parse_clips(bytes: &[u8]) -> Result<ClipSet, AssetError> {
-    let motion = gltf_import::motion(bytes, None).and_then(settle);
-    motion.map_err(|fail| fail.in_file("<clips in memory>".into()))
+    let motion = gltf_import::motion(bytes, None);
+    let mut motion = motion.map_err(|fail| fail.in_file("<clips in memory>".into()))?;
+    let bones = motion.take_bones();
+    Ok(settle(motion, bones))
 }
 
-fn settle(motion: Motion) -> Result<ClipSet, Fail> {
+impl Motion {
+    fn take_bones(&mut self) -> Bones {
+        let written = self.bones.take();
+        written.unwrap_or_else(|| Bones::recognize(&self.nodes))
+    }
+}
+
+fn settle(motion: Motion, bones: Bones) -> ClipSet {
     let Motion {
         mut nodes,
         binds,
         mut clips,
-        bones: written,
+        ..
     } = motion;
-    let bones = written.unwrap_or_else(|| Bones::recognize(&nodes));
     let before: Vec<Placement> = nodes.iter().map(|node| node.rest).collect();
     let places = bound(&before, &nodes, &binds, &bones);
     for (node, place) in nodes.iter_mut().zip(places) {
@@ -87,15 +96,15 @@ fn settle(motion: Motion) -> Result<ClipSet, Fail> {
     }
     // What a clip does not move stays where it was, not where it was bound.
     for clip in &mut clips {
+        let mut has = vec![[false; 3]; nodes.len()];
+        for channel in &clip.channels {
+            has[channel.node][kind(&channel.values)] = true;
+        }
         let mut still = Vec::new();
         for (index, (node, before)) in nodes.iter().zip(&before).enumerate() {
             let now = &node.rest;
-            let mut keep = |moved: bool, values: Values, is: fn(&Values) -> bool| {
-                let has = clip
-                    .channels
-                    .iter()
-                    .any(|c| c.node == index && is(&c.values));
-                if moved && !has {
+            let mut keep = |moved: bool, values: Values| {
+                if moved && !has[index][kind(&values)] {
                     still.push(crate::Channel {
                         node: index,
                         times: vec![0.0],
@@ -107,27 +116,33 @@ fn settle(motion: Motion) -> Result<ClipSet, Fail> {
             keep(
                 !now.translation.abs_diff_eq(before.translation, 1e-5),
                 Values::Translation(vec![before.translation]),
-                |values| matches!(values, Values::Translation(_)),
             );
             keep(
                 angle(now.rotation, before.rotation) > 1e-3,
                 Values::Rotation(vec![before.rotation]),
-                |values| matches!(values, Values::Rotation(_)),
             );
             keep(
                 !now.scale.abs_diff_eq(before.scale, 1e-5),
                 Values::Scale(vec![before.scale]),
-                |values| matches!(values, Values::Scale(_)),
             );
         }
         clip.channels.extend(still);
         clip.channels.sort_by_key(|channel| channel.node);
     }
-    Ok(ClipSet {
+    ClipSet {
         nodes,
         bones,
         clips,
-    })
+    }
+}
+
+/// Move, turn or scale.
+pub(crate) fn kind(values: &Values) -> usize {
+    match values {
+        Values::Translation(_) => 0,
+        Values::Rotation(_) => 1,
+        Values::Scale(_) => 2,
+    }
 }
 
 /// Where `skins` say that the nodes were when the mesh was made.

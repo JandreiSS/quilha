@@ -14,8 +14,8 @@ use crate::{
     AssetError, Clip, ClipSet, Filter, Material, Model, Node, Placement, Texture, Values, Wrap,
 };
 
-/// What this version writes in a `.clip`.
-pub(crate) const CLIP_VERSION: u32 = 1;
+/// Of what this version writes in the `extras` of its files.
+pub(crate) const FILE_VERSION: u32 = 1;
 
 const FLOAT: u32 = 5126;
 const U16: u32 = 5123;
@@ -27,6 +27,10 @@ const I16: u32 = 5122;
 pub fn write_model(model: &Model) -> Result<Vec<u8>, AssetError> {
     let write = || {
         let mut file = File::new(&model.nodes);
+        // Bones that move no vertex are in no skin, and clips may move them.
+        file.root["asset"]["extras"] = json!({
+            "quilha": { "version": FILE_VERSION, "skeleton": model.nodes.len() }
+        });
         file.model(model)?;
         file.finish()
     };
@@ -41,7 +45,7 @@ pub fn write_clips(set: &ClipSet) -> Result<Vec<u8>, AssetError> {
     let bones = bones.map(|(bone, node)| (bone.name().to_owned(), json!(node)));
     let bones: serde_json::Map<String, Value> = bones.collect();
     file.root["asset"]["extras"] = json!({
-        "quilha": { "version": CLIP_VERSION, "bones": bones }
+        "quilha": { "version": FILE_VERSION, "bones": bones }
     });
     let clips: Vec<Value> = set.clips.iter().map(|clip| file.clip(clip)).collect();
     if !clips.is_empty() {

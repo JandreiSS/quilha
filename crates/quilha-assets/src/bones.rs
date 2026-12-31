@@ -82,6 +82,9 @@ impl HumanBone {
     }
 }
 
+/// How many nodes with the name of the same bone are looked at.
+const MAX_NAMESAKES: usize = 8;
+
 /// The nodes that are bones of a human.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Bones(BTreeMap<HumanBone, usize>);
@@ -110,17 +113,41 @@ impl Bones {
     /// what is attached to what.
     pub fn recognize(nodes: &[Node]) -> Self {
         let tree = Tree::new(nodes);
-        let mut found: BTreeMap<B, usize> = BTreeMap::new();
+        let mut named: BTreeMap<B, Vec<usize>> = BTreeMap::new();
         let mut spine = vec![false; nodes.len()];
         for (index, node) in nodes.iter().enumerate() {
             match part_of(&node.name) {
                 Some(Part::Bone(bone)) => {
-                    // The first one is the closest to the root.
-                    found.entry(bone).or_insert(index);
+                    let nodes = named.entry(bone).or_default();
+                    if nodes.len() < MAX_NAMESAKES {
+                        nodes.push(index);
+                    }
                 }
                 Some(Part::Spine) => spine[index] = true,
                 None => {}
             }
+        }
+
+        // The first of each name is the closest to the root, but a mesh may be
+        // called `Head` too: the hips are the ones that hold the most, and the
+        // others are below them.
+        let held = |hips: usize| {
+            let below = |node: &usize| tree.is_below(*node, hips);
+            named
+                .values()
+                .filter(|nodes| nodes.iter().any(below))
+                .count()
+        };
+        let all_hips = named.get(&B::Hips).into_iter().flatten().copied();
+        let hips = all_hips.rev().max_by_key(|&hips| held(hips));
+        let mut found: BTreeMap<B, usize> = BTreeMap::new();
+        for (&bone, nodes) in &named {
+            let below = |node: &&usize| hips.is_some_and(|hips| tree.is_below(**node, hips));
+            let node = match hips {
+                Some(hips) if bone == B::Hips => Some(hips),
+                _ => nodes.iter().find(below).or(nodes.first()).copied(),
+            };
+            found.extend(node.map(|node| (bone, node)));
         }
 
         // A limb whose name is not known, between two that are.

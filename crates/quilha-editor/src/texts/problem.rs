@@ -428,11 +428,11 @@ pub fn problem(language: Language, problem: &Problem) -> String {
         Problem::BadClipPath { path } => say!(
             language,
             "the File of the Animation is {path:?}. Use a .clip file, from the folder of the scene \
-             and written with /, such as \"moves/walk.clip\". `quilha import` makes them from FBX \
-             and GLB",
+             and written with /, such as \"moves/walk.clip\". The import command of Quilha makes \
+             them from FBX and GLB",
             "o Arquivo da Animação é {path:?}. Use um arquivo .clip, a partir da pasta da cena e \
-             escrito com /, como \"moves/walk.clip\". O comando `quilha import` os faz a partir \
-             de FBX e GLB",
+             escrito com /, como \"moves/walk.clip\". O comando de importar da Quilha os faz a \
+             partir de FBX e GLB",
         ),
         Problem::BadClips(detail) => say!(
             language,

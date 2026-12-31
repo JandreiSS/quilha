@@ -10,13 +10,16 @@ use std::collections::HashMap;
 use glam::{Mat4, Quat, Vec3};
 
 use crate::bones::{Bones, HumanBone as B, LIMBS};
-use crate::motion::{binds, bound};
+use crate::motion::{binds, bound, kind};
 use crate::reduce::{angle, lasting, reduce_channels};
 use crate::{Channel, Clip, ClipSet, Node, Placement, Skin, Values};
 
 /// Where a key per frame of the source is not enough, for a bone follows several.
 const SAMPLES: f32 = 60.0;
 const MAX_SAMPLES: usize = 1 << 16;
+/// Bones that adapting a file may look at, over all of its moments: a few seconds
+/// of work. A pack of 46 clips takes some millions.
+const MAX_WORK: usize = 200_000_000;
 
 /// Why the clips of a skeleton cannot be played by another.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -35,6 +38,8 @@ pub enum AdaptError {
     Mirrored { whose: Whose },
     #[error("{whose} is not standing with +Y up. Stand it up and export again")]
     Lying { whose: Whose },
+    #[error("the clips are too long or their skeleton has too many bones. Split the file")]
+    TooMuch,
 }
 
 fn names(bones: &[B]) -> String {
@@ -107,8 +112,10 @@ pub fn adapt(
     unmatched.retain(|&bone| {
         !bone.is_detail() && source.bones.get(bone).is_some() != bones.get(bone).is_some()
     });
+    let mut left = MAX_WORK;
+    let clips = source.clips.iter().map(|clip| solver.clip(clip, &mut left));
     Ok(Adapted {
-        clips: source.clips.iter().map(|clip| solver.clip(clip)).collect(),
+        clips: clips.collect::<Result<_, _>>()?,
         unmatched,
     })
 }
@@ -280,14 +287,6 @@ fn hold(clip: &mut Clip, target: &Body<'_>) {
                 });
             }
         }
-    }
-}
-
-fn kind(values: &Values) -> usize {
-    match values {
-        Values::Translation(_) => 0,
-        Values::Rotation(_) => 1,
-        Values::Scale(_) => 2,
     }
 }
 
@@ -499,7 +498,8 @@ impl<'a> Solver<'a> {
             .transform_point3(self.world_place(moves, index, time))
     }
 
-    fn clip(&self, clip: &Clip) -> Clip {
+    /// Takes from `left` the bones that it looks at.
+    fn clip(&self, clip: &Clip, left: &mut usize) -> Result<Clip, AdaptError> {
         let moves = Moves::new(&self.source, clip);
         let mut channels = Vec::new();
         let mut sampled = false;
@@ -511,13 +511,19 @@ impl<'a> Solver<'a> {
                 .above
                 .map(|above| self.source.up(self.pairs[above].source).collect())
                 .unwrap_or_default();
-            let apart = |a: &[usize], b: &[usize]| -> Vec<usize> {
-                a.iter().copied().filter(|node| !b.contains(node)).collect()
+            // Both go up to the root, and so they end in the same nodes.
+            let ends = own.iter().rev().zip(above.iter().rev());
+            let same = ends.take_while(|(a, b)| a == b).count();
+            let between = [&own[..own.len() - same], &above[..above.len() - same]].concat();
+            let mut spend = |times: &[f32]| {
+                let work = times.len().saturating_mul(own.len() + above.len());
+                *left = left.checked_sub(work).ok_or(AdaptError::TooMuch)?;
+                Ok(())
             };
-            let between = [apart(&own, &above), apart(&above, &own)].concat();
             let turning: Vec<&Channel> = between.iter().filter_map(|&n| moves.of(n, 1)).collect();
             let (times, steps, dense) = instants(&turning, clip.duration);
             sampled |= dense;
+            spend(&times)?;
             let turns = times.iter().map(|&time| self.turn(&moves, index, time));
             channels.push(Channel {
                 node: pair.target,
@@ -532,6 +538,7 @@ impl<'a> Solver<'a> {
                     moves.of(pair.source, 0).into_iter().chain(held).collect();
                 let (times, steps, dense) = instants(&moving, clip.duration);
                 sampled |= dense;
+                spend(&times)?;
                 let places = times.iter().map(|&time| self.place(&moves, index, time));
                 channels.push(Channel {
                     node: pair.target,
@@ -565,7 +572,7 @@ impl<'a> Solver<'a> {
         // where the pose of reference is another.
         self.hold_others(&mut adapted);
         lasting(&mut adapted, self.target.nodes, clip.duration);
-        adapted
+        Ok(adapted)
     }
 
     fn hold_others(&self, clip: &mut Clip) {
@@ -603,7 +610,7 @@ fn instants(channels: &[&Channel], duration: f32) -> (Vec<f32>, bool, bool) {
     }
     let keys = channels.iter().flat_map(|channel| &channel.times).copied();
     let count = ((duration * SAMPLES).ceil() as usize).min(MAX_SAMPLES);
-    let even = (0..=count).map(|sample| duration * sample as f32 / count.max(1) as f32);
+    let even = (0..=count).map(|sample| duration * (sample as f32 / count.max(1) as f32));
     let mut times: Vec<f32> = keys.chain(even).collect();
     times.sort_by(f32::total_cmp);
     times.dedup_by(|a, b| *a - *b < 1e-4);

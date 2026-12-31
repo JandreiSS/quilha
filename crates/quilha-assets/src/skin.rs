@@ -138,6 +138,10 @@ pub(crate) fn has_joints(primitive: &Source) -> bool {
         .contains_key(&Checked::Valid(Semantic::Joints(0)))
 }
 
+/// Bones of a file, in a skin or not.
+pub(crate) const MAX_NODES: usize = 1 << 16;
+pub(crate) const MAX_DEPTH: usize = 1024;
+
 /// The skins in use and the nodes they need.
 #[derive(Default)]
 pub(crate) struct Skeleton {
@@ -146,6 +150,8 @@ pub(crate) struct Skeleton {
     /// From the indices of the file to the ones above.
     pub(crate) node_of: HashMap<usize, usize>,
     pub(crate) skin_of: HashMap<usize, usize>,
+    /// How many are above each node.
+    depths: Vec<usize>,
 }
 
 impl Skeleton {
@@ -153,6 +159,8 @@ impl Skeleton {
         root: &Root,
         buffers: &mut Buffers,
         placed: &[Placed],
+        // How many of the first nodes of the file are bones, in a skin or not.
+        bones: usize,
     ) -> Result<Self, Fail> {
         let mut skeleton = Self::default();
         let mut used: Vec<&skin::Skin> = Vec::new();
@@ -197,7 +205,15 @@ impl Skeleton {
             .enumerate()
             .map(|(i, p)| (p.index, i))
             .collect();
-        let mut needed = vec![false; placed.len()];
+        let mut needed: Vec<bool> = placed.iter().map(|place| place.index < bones).collect();
+        for i in (0..placed.len()).rev().filter(|&i| placed[i].index < bones) {
+            let mut next = placed[i].parent;
+            while let Some(above) = next
+                && !std::mem::replace(&mut needed[above], true)
+            {
+                next = placed[above].parent;
+            }
+        }
         for joint in used.iter().flat_map(|skin| &skin.joints) {
             let mut next = Some(*position.get(&joint.value()).ok_or_else(|| {
                 malformed(format!("node {joint} is a joint but is not in the scene"))
@@ -245,6 +261,13 @@ impl Skeleton {
     }
 
     fn push(&mut self, place: &Placed, parent: Option<usize>) -> Result<(), Fail> {
+        let depth = parent.map_or(0, |parent| self.depths[parent] + 1);
+        if self.nodes.len() == MAX_NODES || depth == MAX_DEPTH {
+            return Err(unsupported(format!(
+                "the skeleton has more than {MAX_NODES} bones or {MAX_DEPTH} in a row; simplify it"
+            )));
+        }
+        self.depths.push(depth);
         let rest = Placement::of(place.node)?;
         let name = place.node.name.iter().flat_map(|name| name.chars());
         let name = name.take(MAX_NAME).collect();
