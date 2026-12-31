@@ -1609,7 +1609,7 @@ impl Editor {
         }
     }
 
-    /// Why each model and image that failed is not in the picture, in the language of now.
+    /// Why each model, animation and image that failed is not in the picture, in the language of now.
     pub fn model_problems(&self) -> Vec<String> {
         let errors = self.preview.model_errors().iter();
         let models = errors.map(|(path, error)| match self.failed_models.get(path) {
@@ -1618,7 +1618,9 @@ impl Editor {
         });
         let images = self.preview.image_errors().into_iter();
         let images = images.map(|(path, error)| texts::image_error(self.language, path, error));
-        models.chain(images).collect()
+        let clips = self.preview.clip_errors().iter();
+        let clips = clips.map(|((_, file), error)| texts::clips_error(self.language, file, error));
+        models.chain(clips).chain(images).collect()
     }
 
     /// What to draw, through the camera of the editor.

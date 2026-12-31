@@ -549,12 +549,12 @@ impl Default for Walker {
     }
 }
 
-/// Plays a clip of the `Model` of the same entity.
+/// Plays a clip on the `Model` of the same entity.
 #[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[require(Transform)]
 #[serde(default, deny_unknown_fields)]
 pub struct Animation {
-    /// Name of the clip in the model; empty plays the first one.
+    /// Name of the clip; empty plays the first one.
     pub clip: String,
     /// Times the speed of the clip; 0 stops it.
     #[reflect(@0.0..=10.0_f32)]
@@ -564,6 +564,8 @@ pub struct Animation {
     pub fade: f32,
     /// Starts over at the end, instead of holding the last pose.
     pub repeat: bool,
+    /// Where the clip is: a .clip file made by `quilha import`, from the folder of the scene, which plays on any human skeleton; empty uses the clips of the model.
+    pub file: String,
 }
 
 impl Default for Animation {
@@ -573,6 +575,7 @@ impl Default for Animation {
             speed: 1.0,
             fade: 0.25,
             repeat: true,
+            file: String::new(),
         }
     }
 }

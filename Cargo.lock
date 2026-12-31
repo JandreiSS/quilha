@@ -2988,9 +2988,12 @@ dependencies = [
  "gltf",
  "image",
  "percent-encoding",
+ "ron",
+ "serde",
  "serde_json",
  "thiserror 2.0.24",
  "tracing",
+ "ufbx",
 ]
 
 [[package]]
@@ -3004,6 +3007,7 @@ dependencies = [
  "demo-model",
  "demo-workshop",
  "image",
+ "quilha-assets",
  "quilha-core",
  "quilha-engine",
  "quilha-player",
@@ -4087,6 +4091,15 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+
+[[package]]
+name = "ufbx"
+version = "0.11.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57c3d27f38be3c988016adb527b782f326ec92aa528fbc1c730412cf64ea21db"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "unicode-general-category"

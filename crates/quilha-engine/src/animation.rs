@@ -3,12 +3,15 @@
 //! [`advance`] moves the clocks at each step, and a [`Poser`] works out where the
 //! joints are when it is time to draw.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use bevy_ecs::component::Component;
 use bevy_ecs::entity::Entity;
 use bevy_ecs::query::{With, Without};
 use bevy_ecs::world::World;
 use glam::Mat4;
-use quilha_assets::{Channel, Clip, Model, Node, Placement, Skin, Values};
+use quilha_assets::{Clip, Model, Node, Placement, Skin};
 use quilha_render::Pose;
 
 use crate::scene::Animation;
@@ -20,9 +23,10 @@ const MAX_LAYERS: usize = 4;
 /// What bends the meshes of a model.
 #[derive(Debug, Clone)]
 pub(crate) struct Rig {
-    nodes: Vec<Node>,
+    pub nodes: Vec<Node>,
     pub skins: Vec<Skin>,
-    clips: Vec<Clip>,
+    /// By [`Animation::file`]; those of the model itself are under no name.
+    clips: HashMap<String, Arc<[Clip]>>,
 }
 
 impl Rig {
@@ -31,23 +35,44 @@ impl Rig {
         (!model.skins.is_empty()).then(|| Self {
             nodes: model.nodes.clone(),
             skins: model.skins.clone(),
-            clips: model.clips.clone(),
+            clips: HashMap::from([(String::new(), model.clips.clone().into())]),
         })
     }
 
-    /// The clip that [`Animation::clip`] names.
-    fn clip(&self, name: &str) -> Option<&Clip> {
-        if name.is_empty() {
-            self.clips.first()
-        } else {
-            self.clips.iter().find(|clip| clip.name == name)
-        }
+    /// Gives it the clips of a file, which move its own nodes.
+    pub fn add(&mut self, file: &str, clips: Arc<[Clip]>) {
+        self.clips.insert(file.to_owned(), clips);
     }
 
-    /// The names of the clips, if [`Animation::clip`] is none of them.
-    pub fn names_without(&self, name: &str) -> Option<Vec<String>> {
-        let missing = !name.is_empty() && self.clip(name).is_none();
-        missing.then(|| self.clips.iter().map(|clip| clip.name.clone()).collect())
+    pub fn has(&self, file: &str) -> bool {
+        self.clips.contains_key(file)
+    }
+
+    /// The clip that [`Animation::file`] and [`Animation::clip`] name.
+    fn clip(&self, file: &str, name: &str) -> Option<&Clip> {
+        find_clip(self.clips.get(file)?, name)
+    }
+
+    /// Those that [`Animation::clip`] can name with this [`Animation::file`].
+    pub fn names(&self, file: &str) -> Vec<String> {
+        let clips = self.clips.get(file).into_iter().flat_map(|clips| &**clips);
+        clips.map(|clip| clip.name.clone()).collect()
+    }
+
+    /// The names of the clips, if [`Animation::clip`] is none of them. What is
+    /// wrong with a file that is not here is told where it is read.
+    pub fn names_without(&self, file: &str, name: &str) -> Option<Vec<String>> {
+        let missing = !name.is_empty() && self.has(file) && self.clip(file, name).is_none();
+        missing.then(|| self.names(file))
+    }
+}
+
+/// The one with this name, or the first one without a name.
+pub(crate) fn find_clip<'a>(clips: &'a [Clip], name: &str) -> Option<&'a Clip> {
+    if name.is_empty() {
+        clips.first()
+    } else {
+        clips.iter().find(|clip| clip.name == name)
     }
 }
 
@@ -64,6 +89,7 @@ pub(crate) struct Playing {
 
 #[derive(Debug)]
 struct Layer {
+    file: String,
     clip: String,
     repeat: bool,
     /// Seconds of the clip already played, not wrapped.
@@ -76,12 +102,17 @@ struct Layer {
 impl Layer {
     fn new(animation: &Animation, fade: f32) -> Self {
         Self {
+            file: animation.file.clone(),
             clip: animation.clip.clone(),
             repeat: animation.repeat,
             time: 0.0,
             faded: 0.0,
             fade,
         }
+    }
+
+    fn plays(&self, animation: &Animation) -> bool {
+        self.clip == animation.clip && self.file == animation.file
     }
 
     /// From 0 to 1, `back` seconds ago.
@@ -113,7 +144,7 @@ impl Playing {
         let covered = self.layers.iter().rposition(|l| l.weight(0.0) >= 1.0);
         self.layers.drain(..covered.unwrap_or(0));
         match self.layers.last_mut() {
-            Some(top) if top.clip == animation.clip => top.repeat = animation.repeat,
+            Some(top) if top.plays(animation) => top.repeat = animation.repeat,
             _ => {
                 if self.layers.len() == MAX_LAYERS {
                     self.layers.remove(0);
@@ -171,9 +202,9 @@ impl Poser {
         if let Some(animation) = world.get::<Animation>(entity) {
             if let Some(playing) = world.get::<Playing>(entity) {
                 self.mix(rig, playing, alpha);
-            } else if let Some(clip) = rig.clip(&animation.clip) {
+            } else if let Some(clip) = rig.clip(&animation.file, &animation.clip) {
                 // No step was taken yet.
-                apply(&mut self.nodes, clip, 0.0);
+                clip.apply(&mut self.nodes, 0.0);
             }
         }
         self.connect(rig);
@@ -187,14 +218,14 @@ impl Poser {
                 continue;
             }
             rest(&mut self.layer, rig);
-            if let Some(clip) = rig.clip(&layer.clip) {
+            if let Some(clip) = rig.clip(&layer.file, &layer.clip) {
                 let (time, duration) = (layer.time - back, f64::from(clip.duration));
                 let time = if layer.repeat && duration > 0.0 {
                     time.rem_euclid(duration)
                 } else {
                     time
                 };
-                apply(&mut self.layer, clip, time as f32);
+                clip.apply(&mut self.layer, time as f32);
             }
             if index == 0 || weight >= 1.0 {
                 std::mem::swap(&mut self.nodes, &mut self.layer);
@@ -235,32 +266,6 @@ fn rest(nodes: &mut Vec<Placement>, rig: &Rig) {
     nodes.extend(rig.nodes.iter().map(|node| node.rest));
 }
 
-/// Moves what the clip moves. Before its first key and after its last one, the
-/// value is the nearest.
-fn apply(nodes: &mut [Placement], clip: &Clip, time: f32) {
-    for channel in &clip.channels {
-        let Channel { times, steps, .. } = channel;
-        let after = times.partition_point(|&key| key <= time);
-        let from = after.saturating_sub(1);
-        let to = if after == 0 || *steps || after == times.len() {
-            from
-        } else {
-            after
-        };
-        let part = if to == from {
-            0.0
-        } else {
-            (time - times[from]) / (times[to] - times[from])
-        };
-        let node = &mut nodes[channel.node];
-        match &channel.values {
-            Values::Translation(keys) => node.translation = keys[from].lerp(keys[to], part),
-            Values::Rotation(keys) => node.rotation = keys[from].slerp(keys[to], part),
-            Values::Scale(keys) => node.scale = keys[from].lerp(keys[to], part),
-        }
-    }
-}
-
 /// The skins of a model at rest, for [`Scene::poses`](quilha_render::Scene::poses):
 /// where the instances of [`upload_model`](crate::upload_model) look for them.
 pub fn rest_poses(model: &Model) -> Vec<Pose> {
@@ -279,6 +284,7 @@ pub(crate) mod tests {
     use std::path::PathBuf;
 
     use glam::{Quat, Vec3};
+    use quilha_assets::{Channel, Values};
     use quilha_core::FIXED_DT;
     use quilha_render::{Gpu, OffscreenTarget, RenderError, Renderer, RgbaImage, Scene, View};
     use serde_json::{Value, json};
@@ -381,8 +387,8 @@ pub(crate) mod tests {
             doc["scenes"] = json!([{"nodes": [0, 1]}]);
             doc["nodes"] = json!([
                 {"mesh": 0, "skin": 0},
-                {"translation": AWAY.to_array(), "children": [2]},
-                {"translation": [0, 1, 0]},
+                {"name": "base", "translation": AWAY.to_array(), "children": [2]},
+                {"name": "top", "translation": [0, 1, 0]},
             ]);
             doc["skins"] = json!([{"joints": [1, 2], "inverseBindMatrices": binds}]);
             doc["animations"] = json!([clip("stand", start, still), clip("bend", times, turns)]);
@@ -421,6 +427,15 @@ pub(crate) mod tests {
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(folder.join("figure.glb"), figure(None)).unwrap();
             Self(folder)
+        }
+
+        /// Saves the clip `bend` of the figure as `moves.clip`, under this name.
+        pub(crate) fn write_moves(&self, name: &str) {
+            let mut set = quilha_assets::load_clips(&self.0.join("figure.glb")).unwrap();
+            set.clips.retain(|clip| clip.name == "bend");
+            set.clips[0].name = name.to_owned();
+            let bytes = quilha_assets::write_clips(&set).unwrap();
+            std::fs::write(self.0.join("moves.clip"), bytes).unwrap();
         }
 
         /// Writes and opens a scene of these entities.
@@ -476,8 +491,13 @@ pub(crate) mod tests {
         };
         Rig {
             nodes: vec![
-                Node { parent: None, rest },
                 Node {
+                    name: String::new(),
+                    parent: None,
+                    rest,
+                },
+                Node {
+                    name: String::new(),
                     parent: Some(0),
                     rest,
                 },
@@ -486,15 +506,24 @@ pub(crate) mod tests {
                 joints: vec![1],
                 inverse_binds: vec![Mat4::from_translation(Vec3::Z)],
             }],
-            clips: vec![
-                clip(
-                    "there",
-                    channel(1, &[0.0, 1.0, 2.0], xs(&[0.0, 2.0, 0.0]), false),
+            clips: HashMap::from([
+                (
+                    String::new(),
+                    Arc::from([
+                        clip(
+                            "there",
+                            channel(1, &[0.0, 1.0, 2.0], xs(&[0.0, 2.0, 0.0]), false),
+                        ),
+                        clip("high", channel(1, &[0.0, 1.0], xs(&[10.0, 10.0]), false)),
+                        clip("jump", channel(1, &[0.5, 1.0], xs(&[3.0, 4.0]), true)),
+                        clip("still", channel(1, &[0.0], xs(&[7.0]), false)),
+                    ]),
                 ),
-                clip("high", channel(1, &[0.0, 1.0], xs(&[10.0, 10.0]), false)),
-                clip("jump", channel(1, &[0.5, 1.0], xs(&[3.0, 4.0]), true)),
-                clip("still", channel(1, &[0.0], xs(&[7.0]), false)),
-            ],
+                (
+                    "other.clip".to_owned(),
+                    Arc::from([clip("there", channel(1, &[0.0], xs(&[20.0]), false))]),
+                ),
+            ]),
         }
     }
 
@@ -548,7 +577,7 @@ pub(crate) mod tests {
         ] {
             let mut nodes = Vec::new();
             rest(&mut nodes, &rig);
-            apply(&mut nodes, rig.clip(name).unwrap(), time);
+            rig.clip("", name).unwrap().apply(&mut nodes, time);
             assert_eq!(nodes[1].translation.x, expected, "{name} at {time}");
         }
     }
@@ -580,7 +609,7 @@ pub(crate) mod tests {
             advance(&mut world, FIXED_DT);
         }
         assert_eq!(x(&world, held, 1.0), 0.0);
-        assert_eq!(rig().clip("").unwrap().name, "there");
+        assert_eq!(rig().clip("", "").unwrap().name, "there");
     }
 
     #[test]
@@ -606,6 +635,31 @@ pub(crate) mod tests {
         (animation.clip, animation.fade) = ("still".to_owned(), 0.0);
         advance(&mut world, FIXED_DT);
         close(x(&world, entity, 1.0), 7.0);
+    }
+
+    /// Files may have clips with the same name.
+    #[test]
+    fn changing_only_the_file_fades_too() {
+        let mut world = World::new();
+        let slow = Animation {
+            fade: 0.5,
+            ..playing("still")
+        };
+        let entity = world.spawn(slow).id();
+        advance(&mut world, 0.25);
+        let mut animation = world.get_mut::<Animation>(entity).unwrap();
+        (animation.file, animation.clip) = ("other.clip".to_owned(), String::new());
+        advance(&mut world, 0.25);
+        close(x(&world, entity, 1.0), (7.0 + 20.0) / 2.0);
+        world.get_mut::<Animation>(entity).unwrap().file = String::new();
+        world.get_mut::<Animation>(entity).unwrap().clip = "still".to_owned();
+        advance(&mut world, 0.5);
+        close(x(&world, entity, 1.0), 7.0);
+        assert_eq!(
+            rig().names_without("other.clip", "still").unwrap(),
+            ["there"]
+        );
+        assert_eq!(rig().names_without("missing.clip", "still"), None);
     }
 
     #[test]
@@ -756,6 +810,32 @@ pub(crate) mod tests {
         };
         let (known, unknown) = (film(true), film(false));
         assert!(unknown > 1.6 * known, "{known}, {unknown}");
+    }
+
+    #[test]
+    fn a_clip_of_another_file_moves_the_figure_the_same() {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let folder = Folder::new("moves");
+        folder.write_moves("nod");
+        let document = folder.scene(
+            r#"(id: "a", components: [Model(path: "figure.glb"), Animation(clip: "bend")]),
+               (id: "b", components: [Model(path: "figure.glb"), Animation(file: "moves.clip")]),
+               (id: "c", components: [Model(path: "figure.glb"), Animation(file: "moves.clip")]),"#,
+        );
+        let mut app = SceneApp::from_document("Test", &document);
+        let mut renderer = Renderer::new(&gpu, OffscreenTarget::FORMAT);
+        app.load(&gpu, &mut renderer).unwrap();
+        app.update(&Input::default(), 0.5);
+        let poses = &drawn(&app).poses;
+        for (a, b) in poses[0].joints.iter().zip(&poses[1].joints) {
+            assert!(a.abs_diff_eq(*b, 1e-3), "{a} and {b}");
+        }
+        assert_eq!(poses[1].joints, poses[2].joints);
+        let entity = app.entity("b").unwrap();
+        let animation = app.world().get::<Animation>(entity).unwrap();
+        assert_eq!(app.clip_name(entity, animation), "nod");
     }
 
     #[test]

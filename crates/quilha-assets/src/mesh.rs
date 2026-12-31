@@ -13,6 +13,9 @@ use crate::accessor::{Buffers, unsigned};
 use crate::error::{Fail, malformed, unsupported};
 use crate::{Influence, Primitive};
 
+pub(crate) const MAX_VERTICES: usize = 1 << 24;
+pub(crate) const MAX_INDICES: usize = 1 << 26;
+
 /// Reads primitives and limits how much they take in total.
 pub(crate) struct Loader {
     /// How many more vertices and indices the model may have. Without a total,
@@ -33,8 +36,8 @@ pub(crate) struct Loader {
 impl Default for Loader {
     fn default() -> Self {
         Self {
-            vertices: 1 << 24,
-            indices: 1 << 26,
+            vertices: MAX_VERTICES,
+            indices: MAX_INDICES,
             attributes: 1 << 25,
             positions: HashMap::new(),
             normals: HashMap::new(),
@@ -295,7 +298,7 @@ impl Loader {
 }
 
 /// Unit vector, or +Y when there is no direction (degenerate or not finite).
-fn unit(v: DVec3) -> Vec3 {
+pub(crate) fn unit(v: DVec3) -> Vec3 {
     // Scaled by the largest component so that squaring cannot overflow.
     let largest = v.abs().max_element();
     (v / largest)

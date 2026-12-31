@@ -9,12 +9,23 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Reads FBX, for tools that turn it into GLB. Games do not have it.
+fbx = ["dep:ufbx"]
+
 [dependencies]
 base64.workspace = true
 glam.workspace = true
 gltf.workspace = true
 image = { workspace = true, features = ["jpeg"] }
 percent-encoding.workspace = true
+ron.workspace = true
+serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 tracing.workspace = true
+ufbx = { workspace = true, optional = true }
+
+[[example]]
+name = "compare_models"
+required-features = ["fbx"]

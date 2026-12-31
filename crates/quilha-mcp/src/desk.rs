@@ -186,6 +186,9 @@ impl Desk {
             /// As `model_path`, of images.
             #[serde(skip_serializing_if = "Option::is_none")]
             image_path: Option<String>,
+            /// As `model_path`, of clips.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            clips_path: Option<String>,
         }
         #[derive(Serialize)]
         struct Files {
@@ -200,11 +203,15 @@ impl Desk {
                 AssetKind::Model => "model",
                 AssetKind::Script => "script",
                 AssetKind::Image => "image",
+                AssetKind::Clips => "clips",
             },
             bytes: asset.bytes,
             model_path: scene
                 .filter(|_| asset.kind == AssetKind::Model)
                 .and_then(|scene| self.project.model_path(scene, &asset.path).ok()),
+            clips_path: scene
+                .filter(|_| asset.kind == AssetKind::Clips)
+                .and_then(|scene| self.project.clips_path(scene, &asset.path).ok()),
             image_path: self
                 .open
                 .as_ref()

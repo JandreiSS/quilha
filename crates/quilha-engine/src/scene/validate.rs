@@ -137,6 +137,13 @@ pub(crate) fn validate_edit(entities: &[EntityRecord], edited: &[usize]) -> Vec<
                 let path = model.path.clone();
                 issue(Place::Field(kind, "path"), Problem::BadModelPath { path });
             }
+            if let ComponentData::Animation(animation) = data
+                && !animation.file.is_empty()
+                && !is_portable(&animation.file, &["clip"])
+            {
+                let path = animation.file.clone();
+                issue(Place::Field(kind, "file"), Problem::BadClipPath { path });
+            }
             // Non-finite angles are already reported.
             if let ComponentData::SpotLight(spot) = data
                 && spot.inner_angle.is_finite()
@@ -1188,6 +1195,26 @@ mod tests {
             let path = path.to_owned();
             assert_eq!(model(&path), [Problem::BadModelPath { path }]);
         }
+    }
+
+    #[test]
+    fn clip_paths_are_portable_and_an_fbx_says_what_to_do() {
+        let animation = |file: &str| {
+            let file = file.to_owned();
+            problems(vec![ComponentData::Animation(crate::scene::Animation {
+                file,
+                ..Default::default()
+            })])
+        };
+        for file in ["", "walk.clip", "../moves/Walk 2.CLIP"] {
+            assert_eq!(animation(file), [], "{file}");
+        }
+        for file in ["walk", "walk.glb", "C:/walk.clip", "moves\\walk.clip"] {
+            let path = file.to_owned();
+            assert_eq!(animation(file), [Problem::BadClipPath { path }]);
+        }
+        let text = animation("walk.fbx")[0].to_string();
+        assert!(text.contains("quilha import"), "{text}");
     }
 
     #[test]

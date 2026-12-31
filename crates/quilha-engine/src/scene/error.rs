@@ -117,9 +117,15 @@ pub enum Problem {
     )]
     BadDirection,
     #[error(
-        "Model.path is {path:?}. Use a .gltf or .glb file relative to the scene file and written with /, such as \"models/boat.glb\""
+        "Model.path is {path:?}. Use a .gltf or .glb file relative to the scene file and written with /, such as \"models/boat.glb\".{}",
+        from_fbx(path)
     )]
     BadModelPath { path: String },
+    #[error(
+        "Animation.file is {path:?}. Use a .clip file relative to the scene file and written with /, such as \"moves/walk.clip\", or leave it empty to use the clips of the model.{}",
+        from_fbx(path)
+    )]
+    BadClipPath { path: String },
     #[error(
         "SpotLight.inner_angle is {inner} degrees, wider than outer_angle ({outer}). Make inner_angle at most outer_angle"
     )]
@@ -127,13 +133,17 @@ pub enum Problem {
     /// The file of a `Model` is missing or broken. The text names it.
     #[error("{0}")]
     BadModel(String),
+    /// The `file` of an `Animation` is missing, broken or cannot move the model.
+    /// The text names it.
+    #[error("{0}")]
+    BadClips(String),
     #[error(
         "Animation.clip is {clip:?}, which {path:?} does not have.{}",
         or_clips(clip, known)
     )]
     MissingClip {
         clip: String,
-        /// Of the model.
+        /// Of the model, or of the file of the `Animation`.
         path: String,
         known: Vec<String>,
     },
@@ -398,6 +408,15 @@ fn or_list(name: &str, known: &[&str], lead: &str) -> String {
         format!(" {lead}: {}", known.join(", "))
     } else {
         suggestion
+    }
+}
+
+fn from_fbx(path: &str) -> &'static str {
+    let is_fbx = path.to_ascii_lowercase().ends_with(".fbx");
+    if is_fbx {
+        " Turn the .fbx into one with `quilha import file.fbx --out folder`"
+    } else {
+        ""
     }
 }
 

@@ -208,7 +208,7 @@ impl Materials {
         Ok(model.images.len() - 1)
     }
 
-    fn decode(&mut self, bytes: &[u8], index: usize) -> Result<RgbaImage, Fail> {
+    pub(crate) fn decode(&mut self, bytes: &[u8], index: usize) -> Result<RgbaImage, Fail> {
         let fail = |cause: &dyn std::fmt::Display| Fail::Image(format!("image {index}: {cause}"));
         let format = match image::guess_format(bytes) {
             Ok(format @ (ImageFormat::Png | ImageFormat::Jpeg)) => format,

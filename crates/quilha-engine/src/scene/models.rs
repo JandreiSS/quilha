@@ -2,12 +2,17 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path};
+use std::sync::Arc;
 
 use bevy_ecs::world::World;
-use quilha_assets::load_gltf;
+use quilha_assets::{
+    Clip, ClipSet, HumanBone, Node, Skin, adapt, load_bones, load_clips, load_gltf,
+};
 use quilha_render::{Gpu, MeshInstance, Renderer};
 
-use super::{ComponentData, ComponentKind, Document, Model, Problem, SceneError, SceneErrors};
+use super::{
+    Animation, ComponentData, ComponentKind, Document, Model, Problem, SceneError, SceneErrors,
+};
 use crate::animation::Rig;
 use crate::{EngineError, upload_model};
 
@@ -38,6 +43,76 @@ pub(crate) fn read_models(world: &mut World, folder: &Path) -> Result<ModelFiles
         files.insert(path.to_owned(), load_gltf(&folder.join(path))?);
     }
     Ok(files)
+}
+
+/// The clips of each [`Animation::file`], made for the model that plays them.
+pub(crate) type ClipFiles = BTreeMap<(String, String), Arc<[Clip]>>;
+
+/// Reads the clips that the entities of `world` play on `models`: a file once,
+/// and once for each model that it moves. The key has the model first.
+pub(crate) fn read_moves(
+    world: &mut World,
+    folder: &Path,
+    models: &ModelFiles,
+) -> Result<ClipFiles, EngineError> {
+    let mut query = world.query::<(&Model, &Animation)>();
+    let mut files: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (model, animation) in query.iter(world) {
+        // What has no skeleton does not move.
+        let bends = models
+            .get(&model.path)
+            .is_some_and(|model| !model.skins.is_empty());
+        if bends && !animation.file.is_empty() {
+            let users = files.entry(&animation.file).or_default();
+            users.insert(&model.path);
+        }
+    }
+    let mut moves = ClipFiles::new();
+    for (file, users) in files {
+        let set = load_clips(&folder.join(file))?;
+        for path in users {
+            let model = &models[path];
+            let clips = fit(
+                &set,
+                &folder.join(file),
+                &model.nodes,
+                &model.skins,
+                &folder.join(path),
+            )?;
+            moves.insert((path.to_owned(), file.to_owned()), clips);
+        }
+    }
+    Ok(moves)
+}
+
+/// `set`, read from `file`, for the skeleton of the model in `path`.
+pub(super) fn fit(
+    set: &ClipSet,
+    file: &Path,
+    nodes: &[Node],
+    skins: &[Skin],
+    path: &Path,
+) -> Result<Arc<[Clip]>, EngineError> {
+    let bones = load_bones(path, nodes)?;
+    let adapted = adapt(set, nodes, skins, &bones).map_err(|reason| EngineError::Clips {
+        file: file.to_owned(),
+        model: path.to_owned(),
+        reason,
+    })?;
+    if !adapted.unmatched.is_empty() {
+        let names: Vec<_> = adapted
+            .unmatched
+            .iter()
+            .map(|b: &HumanBone| b.name())
+            .collect();
+        tracing::warn!(
+            "{} on {}: only one of them has these bones, which stay as they are: {}",
+            file.display(),
+            path.display(),
+            names.join(", ")
+        );
+    }
+    Ok(adapted.clips.into())
 }
 
 /// Sends the models to the GPU and drops their images, which nothing else uses:
@@ -73,9 +148,13 @@ pub(super) fn send(
     Ok(GpuModel { parts, rig })
 }
 
-/// What is wrong with [`Animation::clip`](super::Animation::clip), if anything.
-pub(super) fn missing_clip(rig: &Rig, clip: &str, path: &str) -> Option<Problem> {
-    rig.names_without(clip).map(|known| Problem::MissingClip {
+/// What is wrong with [`Animation::clip`], if anything. `path` is the one of the
+/// model.
+pub(super) fn missing_clip(rig: &Rig, animation: &Animation, path: &str) -> Option<Problem> {
+    let Animation { clip, file, .. } = animation;
+    let known = rig.names_without(file, clip)?;
+    let path = if file.is_empty() { path } else { file };
+    Some(Problem::MissingClip {
         clip: clip.to_owned(),
         path: path.to_owned(),
         known,
@@ -102,12 +181,13 @@ pub(super) fn wrong_case(file: &Path) -> Option<String> {
     None
 }
 
-/// Reads every model file of the scene and reports all that do not load, and the
-/// clips that they do not have. Needs no GPU.
+/// Reads every model and clip file of the scene and reports all that do not load
+/// or do not go together, and the clips that they do not have. Needs no GPU.
 pub fn check_models(document: &Document) -> Result<(), SceneErrors> {
     let folder = document.path().and_then(Path::parent);
     let folder = folder.unwrap_or(Path::new(""));
     let mut results: HashMap<&str, Result<Option<Rig>, String>> = HashMap::new();
+    let mut moves: HashMap<(&str, &str), Result<(), String>> = HashMap::new();
     let mut errors = Vec::new();
     for entity in document.entities() {
         for data in &entity.components {
@@ -124,10 +204,25 @@ pub fn check_models(document: &Document) -> Result<(), SceneErrors> {
             let problem = match (result, entity.component(ComponentKind::Animation)) {
                 (Err(message), _) => Problem::BadModel(message.clone()),
                 (Ok(Some(rig)), Some(ComponentData::Animation(animation))) => {
-                    let Some(problem) = missing_clip(rig, &animation.clip, &model.path) else {
-                        continue;
-                    };
-                    problem
+                    let key = (model.path.as_str(), animation.file.as_str());
+                    let read = moves.entry(key).or_insert_with(|| {
+                        if animation.file.is_empty() {
+                            return Ok(());
+                        }
+                        let (path, file) = (folder.join(key.0), folder.join(key.1));
+                        let clips = load_clips(&file)
+                            .map_err(EngineError::from)
+                            .and_then(|set| fit(&set, &file, &rig.nodes, &rig.skins, &path));
+                        rig.add(key.1, clips.map_err(|error| error.to_string())?);
+                        wrong_case(&file).map_or(Ok(()), Err)
+                    });
+                    match read {
+                        Err(message) => Problem::BadClips(message.clone()),
+                        Ok(()) => match missing_clip(rig, animation, &model.path) {
+                            Some(problem) => problem,
+                            None => continue,
+                        },
+                    }
                 }
                 (Ok(None), Some(_)) => {
                     tracing::warn!(
@@ -171,6 +266,37 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!(right, None);
         assert_eq!(wrong.is_some(), found);
+    }
+
+    #[test]
+    fn clips_of_another_file_are_checked_with_the_model() {
+        let folder = Folder::new("moves-check");
+        folder.write_moves("nod");
+        std::fs::write(folder.0.join("broken.clip"), "x").unwrap();
+        let bytes = std::fs::read(folder.0.join("moves.clip")).unwrap();
+        // Another skeleton, that is not of a person either.
+        let at = bytes.windows(4).position(|part| part == b"base").unwrap();
+        let mut strange = bytes;
+        strange[at] = b'v';
+        std::fs::write(folder.0.join("strange.clip"), strange).unwrap();
+        let check = |animation: &str| {
+            let scene = folder.scene(&format!(
+                "(id: \"hero\", components: [Model(path: \"figure.glb\"), \
+                 Animation({animation})]),"
+            ));
+            check_models(&scene).map_err(|errors| errors.to_string())
+        };
+        check(r#"file: "moves.clip", clip: "nod""#).unwrap();
+        check(r#"file: "moves.clip""#).unwrap();
+        for (animation, expected) in [
+            (r#"file: "moves.clip", clip: "bend""#, "moves.clip"),
+            (r#"file: "none.clip""#, "none.clip"),
+            (r#"file: "broken.clip""#, "not a valid model"),
+            (r#"file: "strange.clip""#, "were not found in the skeleton"),
+        ] {
+            let error = check(animation).unwrap_err();
+            assert!(error.contains(expected), "{animation}: {error}");
+        }
     }
 
     #[test]

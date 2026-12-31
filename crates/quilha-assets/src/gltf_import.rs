@@ -11,15 +11,18 @@ use gltf::json::validation::Checked;
 use serde_json::value::RawValue;
 
 use crate::accessor::Buffers;
+use crate::bones::Bones;
 use crate::error::{Fail, malformed, unsupported};
+use crate::glb_write::CLIP_VERSION;
 use crate::material::{Materials, default_material};
 use crate::mesh::Loader;
+use crate::motion::{Motion, binds};
 use crate::skin::{Skeleton, has_joints, joint_count, worlds};
 use crate::source::{Resolver, external_file};
 use crate::{Bounds, Instance, Model, animation, bounds, corners, scene};
 
-const MAX_INSTANCES: usize = 1 << 20;
-const MAX_NAME: usize = 256;
+pub(crate) const MAX_INSTANCES: usize = 1 << 20;
+pub(crate) const MAX_NAME: usize = 256;
 /// Largest JSON, not counting the files embedded in it. Parsed, it takes many
 /// times more memory.
 const MAX_JSON: usize = 128 << 20;
@@ -178,6 +181,61 @@ pub(crate) fn import(bytes: &[u8], base: Option<&Path>) -> Result<Model, Fail> {
         tracing::warn!("alphaMode BLEND is not supported yet; those materials are drawn opaque");
     }
     Ok(model)
+}
+
+/// Only the skeleton and the clips. Without a skin, every node of the scene is
+/// taken for a bone.
+pub(crate) fn motion(bytes: &[u8], base: Option<&Path>) -> Result<Motion, Fail> {
+    let (json, bin) = container(bytes)?;
+    let (json, animations) = prepare(json)?;
+    let root = Root::from_slice(&json).map_err(bad_json)?;
+    check_header(&root)?;
+    let mut buffers = Buffers::new(&root, bin, Resolver::new(base));
+    let placed = scene::flatten(&root)?;
+    let mut skeleton = Skeleton::load(&root, &mut buffers, &placed)?;
+    if skeleton.nodes.is_empty() {
+        skeleton.take_all(&placed)?;
+    }
+    let clips = match animations {
+        Some(list) => animation::load(&mut buffers, list, &skeleton.node_of, MAX_NAME)?,
+        None => Vec::new(),
+    };
+    let extras = root.asset.extras.as_ref();
+    let bones = match extras.and_then(|extras| serde_json::from_str::<Extras>(extras.get()).ok()) {
+        Some(Extras { quilha }) if quilha.version > CLIP_VERSION => {
+            return Err(unsupported(
+                "it was made by a newer version of Quilha; update this one",
+            ));
+        }
+        Some(Extras { quilha }) => {
+            // From the nodes of the file to the ones above.
+            let bones = quilha.bones.into_iter().map(|(bone, node)| {
+                let node = skeleton.node_of.get(&node).copied();
+                let node = node.ok_or_else(|| malformed("a bone is not in the scene"))?;
+                Ok((bone, node))
+            });
+            Some(Bones::written(&bones.collect::<Result<_, Fail>>()?))
+        }
+        None => None,
+    };
+    Ok(Motion {
+        binds: binds(skeleton.nodes.len(), &skeleton.skins),
+        nodes: skeleton.nodes,
+        clips,
+        bones,
+    })
+}
+
+/// What Quilha writes in `asset.extras` of a `.clip`.
+#[derive(serde::Deserialize)]
+struct Extras {
+    quilha: Written,
+}
+
+#[derive(serde::Deserialize)]
+struct Written {
+    version: u32,
+    bones: BTreeMap<String, usize>,
 }
 
 /// The files of the buffers and images, used or not, read as [`import`] does.

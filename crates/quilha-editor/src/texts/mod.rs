@@ -217,6 +217,7 @@ pub mod label {
     pub const PLACE: Text = text("Place in scene", "Colocar na cena");
     pub const PATH: Text = text("Path", "Caminho");
     pub const TRY_AGAIN: Text = text("Try again", "Tentar de novo");
+    pub const CLIPS_OF_MODEL: Text = text("(those of the model)", "(os do modelo)");
     pub const FIRST_CLIP: Text = text("(the first one)", "(o primeiro)");
     pub const NO_SELECTION: Text = text("Nothing selected", "Nada selecionado");
     pub const UNSAVED: Text = text("not saved", "não salva");
@@ -517,6 +518,18 @@ pub mod note {
          dragged to the view",
         "Põe na cena um sprite da imagem, no meio da vista. Também dá para arrastar a linha até a \
          vista",
+    );
+    pub const CLIPS_NEED_FILE: Text = text(
+        "This scene has no file yet, and the path of an animation starts at the folder of the \
+         scene. Use Save as first",
+        "Esta cena ainda não tem arquivo, e o caminho de uma animação parte da pasta da cena. Use \
+         Salvar como antes",
+    );
+    pub const NO_CLIPS: Text = text(
+        "There are no .clip files in the folder of the project. The command `quilha import` makes \
+         them from FBX and GLB",
+        "Não há arquivos .clip na pasta do projeto. O comando `quilha import` os faz a partir de \
+         FBX e GLB",
     );
     pub const NO_IMAGES: Text = text(
         "There are no images in the folder of the project. Copy a .png into it",
@@ -1228,6 +1241,7 @@ pub fn asset(kind: AssetKind) -> Text {
         AssetKind::Model => text("Model", "Modelo"),
         AssetKind::Script => text("Script", "Roteiro"),
         AssetKind::Image => text("Image", "Imagem"),
+        AssetKind::Clips => text("Animation", "Animação"),
     }
 }
 
@@ -1344,6 +1358,15 @@ pub fn model_missing(language: Language, path: &str) -> String {
          in the inspector",
         "O arquivo {path} não existe. Copie-o para lá e use Tentar de novo, ou escolha outro \
          modelo no inspetor",
+    )
+}
+
+/// Of [`Preview::clip_errors`](quilha_engine::scene::Preview::clip_errors).
+pub fn clips_error(language: Language, file: &str, error: &str) -> String {
+    say!(
+        language,
+        "The animation {file:?} does not play. Correct the file and use Try again. Detail: {error}",
+        "A animação {file:?} não toca. Corrija o arquivo e use Tentar de novo. Detalhe: {error}",
     )
 }
 

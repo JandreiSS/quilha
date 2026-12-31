@@ -234,9 +234,9 @@ impl Server {
     }
 
     #[tool(
-        description = "Lists the scenes (.ron), 3D models (.gltf and .glb), images (.png) and input \
+        description = "Lists the scenes (.ron), 3D models (.gltf and .glb), images (.png), animations (.clip) and input \
                        scripts of the project. With a scene open, each model also has its model_path \
-                       and each image its image_path: what to write in Model.path or Sprite.image of \
+                       each image its image_path and each animation its clips_path: what to write in Model.path, Sprite.image or Animation.file of \
                        that scene.",
         annotations(title = "List files", read_only_hint = true, open_world_hint = false)
     )]
@@ -362,7 +362,7 @@ impl Server {
 
     #[tool(
         description = "Looks for problems in the open scene that `apply` does not see: model files \
-                       that are missing or broken, animation clips that do not exist, images that are \
+                       that are missing or broken, animations that are missing, broken or do not fit the model, images that are \
                        missing or do not fit their grid, boxes of light that cannot be baked, and baked light that is out of date. Returns ok and the \
                        problems, each with how to fix it.",
         annotations(title = "Check scene", read_only_hint = true, open_world_hint = false)

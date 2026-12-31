@@ -994,10 +994,13 @@ impl Section<'_> {
         let is_model = kind == ComponentKind::Model && field.name == "path";
         let is_clip = kind == ComponentKind::Animation && field.name == "clip";
         let is_image = kind == ComponentKind::Sprite && field.name == "image";
-        let listed = is_model || is_clip || is_image;
+        let is_moves = kind == ComponentKind::Animation && field.name == "file";
+        let listed = is_model || is_clip || is_image || is_moves;
         let list = if listed { 34.0 } else { 0.0 };
         let hint = if is_clip {
             label::FIRST_CLIP.get(language)
+        } else if is_moves {
+            label::CLIPS_OF_MODEL.get(language)
         } else {
             ""
         };
@@ -1025,6 +1028,9 @@ impl Section<'_> {
                 } else if is_image {
                     ui.set_width(380.0);
                     choose_image(ui, pass, assets, &list)
+                } else if is_moves {
+                    ui.set_width(380.0);
+                    choose_moves(ui, pass, assets, &list, value)
                 } else {
                     self.choose_clip(ui, pass, &list, value)
                 };
@@ -1131,6 +1137,50 @@ fn choose_image(ui: &mut Ui, pass: &mut Pass<'_>, assets: &Assets, mark: &str) -
                 ..Item::new(icon, &image.path)
             };
             let mut response = item.show(ui, pass, &format!("{mark}/{}", image.path));
+            if let Err(error) = &path {
+                response = response.on_disabled_hover_text(texts::project_error(language, error));
+            }
+            if response.clicked() {
+                chosen = path.ok();
+            }
+        }
+    });
+    chosen
+}
+
+/// The clips of the project. Returns the path that one has in the scene, or none
+/// for those of the model.
+fn choose_moves(
+    ui: &mut Ui,
+    pass: &mut Pass<'_>,
+    assets: &Assets,
+    mark: &str,
+    value: &str,
+) -> Option<String> {
+    let language = pass.language;
+    let mut chosen = None;
+    let own = Item::choice(label::CLIPS_OF_MODEL.get(language), value.is_empty());
+    if own.show(ui, pass, &format!("{mark}/")).clicked() {
+        chosen = Some(String::new());
+    }
+    let Some(scene) = pass.editor.document().path().map(std::path::Path::to_owned) else {
+        ui.label(note::CLIPS_NEED_FILE.get(language));
+        return chosen;
+    };
+    let files = assets.of(AssetKind::Clips);
+    if files.is_empty() {
+        ui.label(note::NO_CLIPS.get(language));
+    }
+    ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        for file in files {
+            let path = pass.editor.project().clips_path(&scene, &file.path);
+            let is_chosen = path.as_ref().is_ok_and(|path| path == value);
+            let item = Item {
+                enabled: path.is_ok(),
+                ..Item::choice(&file.path, is_chosen)
+            };
+            let mut response = item.show(ui, pass, &format!("{mark}/{}", file.path));
             if let Err(error) = &path {
                 response = response.on_disabled_hover_text(texts::project_error(language, error));
             }

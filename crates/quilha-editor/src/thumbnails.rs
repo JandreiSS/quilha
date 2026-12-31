@@ -403,9 +403,14 @@ fn needs(project: &Project, job: &Job) -> Vec<Need> {
                         models.push(file);
                     }
                 }
+                if let ComponentData::Animation(animation) = data
+                    && !animation.file.is_empty()
+                {
+                    needs.push(folder.join(&animation.file));
+                }
             }
         }
-        AssetKind::Script | AssetKind::Image => {}
+        AssetKind::Script | AssetKind::Image | AssetKind::Clips => {}
     }
     let stamped = |file: PathBuf| {
         let stamp = stamp_of(&file);
@@ -452,7 +457,7 @@ impl Studio {
             AssetKind::Model => (self.model(&job.file)?, true),
             AssetKind::Scene => self.scene(project, &job.file)?,
             AssetKind::Image => self.image(&job.file)?,
-            AssetKind::Script => return None,
+            AssetKind::Script | AssetKind::Clips => return None,
         };
         let view = View::Scene(&scene);
         let drawn = self.target.capture(&self.gpu, &mut self.renderer, view);
@@ -539,7 +544,9 @@ impl Studio {
         if let Err(error) = light {
             tracing::debug!("{}: {error}", file.display());
         }
-        let whole = preview.model_errors().is_empty() && preview.image_errors().is_empty();
+        let whole = preview.model_errors().is_empty()
+            && preview.clip_errors().is_empty()
+            && preview.image_errors().is_empty();
         Some((preview.scene(None), whole))
     }
 }

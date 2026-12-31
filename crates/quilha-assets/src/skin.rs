@@ -10,14 +10,15 @@ use gltf::json::{Root, scene, skin};
 
 use crate::accessor::Buffers;
 use crate::error::{Fail, malformed, unsupported};
+use crate::gltf_import::MAX_NAME;
 use crate::mesh::F32_ONLY;
 use crate::scene::{Placed, affine, components};
 use crate::{Bounds, Primitive};
 
-const MAX_JOINTS: usize = 1024;
+pub(crate) const MAX_JOINTS: usize = 1024;
 /// Joints of all skinned instances together: a tiny file can place a large
 /// skeleton many times.
-const MAX_TOTAL_JOINTS: usize = 1 << 20;
+pub(crate) const MAX_TOTAL_JOINTS: usize = 1 << 20;
 
 /// The joints that move a vertex, as indices to [`Skin::joints`]. The weights
 /// add up to 1; a joint without weight is 0.
@@ -28,8 +29,10 @@ pub struct Influence {
 }
 
 /// A joint, or what a joint is attached to.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Node {
+    /// As in the file. It may be empty or repeated.
+    pub name: String,
     /// Always comes before this node in [`Model::nodes`](crate::Model::nodes).
     pub parent: Option<usize>,
     /// Relative to the parent, when no clip moves the node.
@@ -210,9 +213,7 @@ impl Skeleton {
             let parent = place
                 .parent
                 .and_then(|parent| skeleton.node_of.get(&placed[parent].index).copied());
-            let rest = Placement::of(place.node)?;
-            skeleton.node_of.insert(place.index, skeleton.nodes.len());
-            skeleton.nodes.push(Node { parent, rest });
+            skeleton.push(place, parent)?;
         }
 
         for source in used {
@@ -228,6 +229,28 @@ impl Skeleton {
             });
         }
         Ok(skeleton)
+    }
+}
+
+impl Skeleton {
+    /// Every node of the scene.
+    pub(crate) fn take_all(&mut self, placed: &[Placed]) -> Result<(), Fail> {
+        for place in placed {
+            let parent = place
+                .parent
+                .map(|parent| self.node_of[&placed[parent].index]);
+            self.push(place, parent)?;
+        }
+        Ok(())
+    }
+
+    fn push(&mut self, place: &Placed, parent: Option<usize>) -> Result<(), Fail> {
+        let rest = Placement::of(place.node)?;
+        let name = place.node.name.iter().flat_map(|name| name.chars());
+        let name = name.take(MAX_NAME).collect();
+        self.node_of.insert(place.index, self.nodes.len());
+        self.nodes.push(Node { name, parent, rest });
+        Ok(())
     }
 }
 

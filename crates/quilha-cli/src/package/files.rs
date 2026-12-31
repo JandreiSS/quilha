@@ -32,8 +32,8 @@ pub(super) fn inside(path: &Path, root: &Path) -> Result<PathBuf, CliError> {
     })
 }
 
-/// The scene, its baked light, its images, its models and what those open, as
-/// paths from `root`.
+/// The scene, its baked light, its images, its models, its clips and what those
+/// open, as paths from `root`.
 pub(super) fn files_of(document: &Document, root: &Path) -> Result<BTreeSet<PathBuf>, CliError> {
     let Some(scene) = document.path() else {
         return Err(fail("there is no scene file to package"));
@@ -60,6 +60,13 @@ pub(super) fn files_of(document: &Document, root: &Path) -> Result<BTreeSet<Path
                     files.insert(inside(&other, root)?);
                 }
             }
+            ComponentData::Animation(animation) if !animation.file.is_empty() => {
+                let clips = folder.join(&animation.file);
+                files.insert(inside(&clips, root)?);
+                for other in referenced_files(&clips).map_err(quilha_engine::EngineError::from)? {
+                    files.insert(inside(&other, root)?);
+                }
+            }
             _ => {}
         }
     }
@@ -75,6 +82,9 @@ mod tests {
         "buffers": [{"uri": "../shared/mesh.bin", "byteLength": 1}],
         "images": [{"uri": "my%20paint.png"}]}"#;
 
+    /// Nothing here reads what a file is by its extension.
+    const EMPTY: &str = r#"{"asset": {"version": "2.0"}}"#;
+
     #[test]
     fn images_models_and_what_they_open_are_listed() {
         let folder = TestFolder::new("files");
@@ -85,9 +95,17 @@ mod tests {
                 (id: "boat", components: [Model(path: "../models/boat.gltf")]),
                 (id: "twin", components: [Model(path: "../models/boat.gltf")]),
                 (id: "ball", components: [Sprite(image: "../images/ball.png")]),
+                (id: "hero", components: [
+                    Model(path: "../models/hero.glb"),
+                    Animation(file: "../moves/walk.clip"),
+                ]),
             ])"#,
         );
         folder.file("repository/a/models/boat.gltf", MODEL);
+        folder.file("repository/a/models/hero.glb", EMPTY);
+        folder.file("repository/a/models/hero.glb.bones", "x");
+        folder.file("repository/a/moves/walk.clip", EMPTY);
+        folder.file("repository/a/moves/run.clip", EMPTY);
         folder.file("repository/a/shared/mesh.bin", "x");
         folder.file("repository/a/models/my paint.png", "x");
         folder.file("repository/a/images/ball.png", "x");
@@ -105,7 +123,10 @@ mod tests {
             [
                 "a/images/ball.png",
                 "a/models/boat.gltf",
+                "a/models/hero.glb",
+                "a/models/hero.glb.bones",
                 "a/models/my paint.png",
+                "a/moves/walk.clip",
                 "a/scenes/s.ron",
                 "a/shared/mesh.bin",
             ]
