@@ -1,7 +1,8 @@
 //! The editor without a window: a test or a command does what a person would,
 //! by the names of the controls, and looks at the result.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
@@ -30,6 +31,22 @@ pub struct Harness {
     look: bool,
     rest: Duration,
     modifiers: Modifiers,
+    /// On the window, until the next frame.
+    dropped: Vec<egui::DroppedFileHandle>,
+}
+
+/// A file from outside of the window.
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|error| error.to_string())
+    }
 }
 
 impl Harness {
@@ -58,6 +75,7 @@ impl Harness {
             look: false,
             rest: Duration::ZERO,
             modifiers: Modifiers::NONE,
+            dropped: Vec::new(),
         };
         // The panels find their places in the first ones.
         for _ in 0..3 {
@@ -119,6 +137,7 @@ impl Harness {
             predicted_dt: self.step as f32,
             events,
             focused: true,
+            dropped_files: std::mem::take(&mut self.dropped),
             ..RawInput::default()
         };
         self.time += self.step;
@@ -236,6 +255,13 @@ impl Harness {
         Ok(())
     }
 
+    /// Drops a file of the computer on the window.
+    pub fn drop_file(&mut self, path: &Path) -> Result<(), EditorError> {
+        self.dropped.push(Arc::new(Dropped(path.to_owned())));
+        self.frame(Vec::new())?;
+        self.frame(Vec::new())
+    }
+
     /// From the middle of a control to the middle of another.
     pub fn drag_to(&mut self, from: &str, to: &str) -> Result<(), EditorError> {
         let from = self.find(from)?.center();
@@ -296,14 +322,15 @@ impl Harness {
         let start = Instant::now();
         loop {
             self.frame(Vec::new())?;
-            if !self.bench.is_busy() && !self.bench.is_drawing_thumbnails() {
+            let reading = self.bench.is_reading();
+            if !self.bench.is_busy() && !self.bench.is_drawing_thumbnails() && !reading {
                 // What was just drawn is shown in the next frame.
                 return self.frame(Vec::new());
             }
             if start.elapsed() > Duration::from_secs(LONGEST) {
                 return Err(EditorError::Restless(LONGEST));
             }
-            if self.bench.editor.is_loading() || self.bench.is_drawing_thumbnails() {
+            if self.bench.editor.is_loading() || self.bench.is_drawing_thumbnails() || reading {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }

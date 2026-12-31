@@ -7,3 +7,4 @@
 *.rgba binary
 # Signed byte by byte.
 crates/quilha-editor/tests/data/update/** -text
+crates/quilha-editor/tests/data/packs/** -text

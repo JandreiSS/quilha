@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use bevy_ecs::entity::Entity;
+use bevy_ecs::hierarchy::ChildOf;
 use bevy_ecs::query::With;
 use bevy_ecs::world::World;
 use glam::Vec3;
@@ -12,7 +13,8 @@ use quilha_render::{self as render, Gpu, Renderer, SpriteSheet, View};
 
 use super::light_file::{bake_command, find_light};
 use super::models::{
-    ClipFiles, Fingerprints, ModelFiles, missing_clip, read_models, read_moves, upload_models,
+    ClipFiles, Fingerprints, ModelFiles, missing_bone, missing_clip, missing_moves, read_models,
+    read_moves, upload_models,
 };
 use super::sprites::{
     IMAGE_BUDGET, SpriteImages, advance_sprites, extract_or_tell, load_sprite_images, sheet_of,
@@ -21,12 +23,13 @@ use super::sprites::{
 use super::surfaces::{
     MATERIAL_BUDGET, load_materials, wanted_materials, warn_about_missing_parts,
 };
-use super::world::{FallbackCamera, active_camera, extract_placed, walk};
+use super::world::{FallbackCamera, active_camera, extract_placed, walk_held};
 use super::{
-    Animation, Camera, Camera2d, Document, EntityRecord, GpuModel, Materials, Model, Models,
-    Sprite, Surface, Transform, extract, spawn,
+    Animation, Attach, Camera, Camera2d, Document, EntityRecord, GpuModel, Locomotion, Materials,
+    Model, Models, Sprite, Surface, Transform, extract, spawn,
 };
 use crate::animation::{advance, find_clip};
+use crate::locomotion::{self, Moving};
 use crate::{App, EngineError, FlyCamera, Input};
 use quilha_core::FIXED_DT;
 
@@ -45,6 +48,8 @@ pub struct SceneApp {
     moves: ClipFiles,
     /// Already in the log, by model, file and name.
     missing_clips: HashSet<(String, String, String)>,
+    /// Already in the log, by what is wrong with them.
+    missing_moves: HashSet<String>,
     materials: Materials,
     /// Already in the log.
     missing_materials: HashSet<String>,
@@ -91,6 +96,7 @@ impl SceneApp {
             models,
             moves: ClipFiles::new(),
             missing_clips: HashSet::new(),
+            missing_moves: HashSet::new(),
             materials,
             missing_materials: HashSet::new(),
             missing_parts: HashSet::new(),
@@ -141,17 +147,35 @@ impl SceneApp {
     /// The clip that `animation`, of `entity`, names: an empty name is the first
     /// one of its file or, without a file, of its model.
     pub(crate) fn clip_name(&self, entity: Entity, animation: &Animation) -> String {
+        self.name_of(entity, &animation.file, &animation.clip)
+    }
+
+    /// The clip that shows the most in the [`Locomotion`] of `entity`.
+    pub(crate) fn move_name(&self, entity: Entity) -> Option<String> {
+        let shown = self.world.get::<Moving>(entity)?.most()?;
+        Some(self.name_of(entity, shown.file, shown.clip))
+    }
+
+    fn name_of(&self, entity: Entity, file: &str, clip: &str) -> String {
         let clips = self.world.get::<Model>(entity).and_then(|model| {
-            if animation.file.is_empty() {
+            if file.is_empty() {
                 let model = self.files.as_ref()?.get(&model.path)?;
                 return Some(&model.clips[..]);
             }
-            let key = (model.path.clone(), animation.file.clone());
+            let key = (model.path.clone(), file.to_owned());
             self.moves.get(&key).map(|clips| &**clips)
         });
-        match clips.and_then(|clips| find_clip(clips, &animation.clip)) {
+        match clips.and_then(|clips| find_clip(clips, clip)) {
             Some(clip) => clip.name.clone(),
-            None => animation.clip.clone(),
+            None => clip.to_owned(),
+        }
+    }
+
+    /// Advances every [`Locomotion`] by `dt` seconds, by how its walker goes.
+    pub(crate) fn advance_bodies(&mut self, dt: f32) {
+        // Before they are read, there is nothing to move.
+        if let Some(files) = &self.files {
+            locomotion::advance(&mut self.world, &self.folder, files, &self.moves, dt);
         }
     }
 
@@ -190,9 +214,10 @@ impl SceneApp {
     /// What to draw now. `alpha` as in [`extract`].
     pub(crate) fn refresh(&mut self, alpha: f32) {
         self.warn_about_missing_clips();
+        self.warn_about_missing_moves();
         self.warn_about_missing_materials();
         // One walk for both: it is most of the cost of many entities.
-        let placed = walk(&mut self.world, alpha);
+        let placed = walk_held(&mut self.world, &self.models, alpha);
         self.scene = extract_placed(
             &mut self.world,
             &self.models,
@@ -236,6 +261,47 @@ impl SceneApp {
                 if self.missing_clips.insert(key) {
                     tracing::warn!("{problem}");
                 }
+            }
+        }
+    }
+
+    /// The same for the clips of a [`Locomotion`] and the bone of an [`Attach`].
+    fn warn_about_missing_moves(&mut self) {
+        let mut problems = Vec::new();
+        let mut query = self.world.query::<(&Model, &Locomotion)>();
+        for (Model { path }, locomotion) in query.iter(&self.world) {
+            let rig = self.models.get(path).and_then(|model| model.rig.as_ref());
+            let Some(rig) = rig else { continue };
+            let missing = missing_moves(rig, locomotion, path);
+            problems.extend(missing.iter().map(ToString::to_string));
+            for (field, text) in locomotion.clips() {
+                if !rig.has(Locomotion::named(text).0) {
+                    problems.push(format!(
+                        "Locomotion.{field} of {path:?} does nothing: {text:?} was not loaded with \
+                         it. An entity of the scene has to use both from the start"
+                    ));
+                }
+            }
+        }
+        let mut query = self.world.query::<(&Attach, &ChildOf)>();
+        for (attach, parent) in query.iter(&self.world) {
+            let Some(Model { path }) = self.world.get(parent.parent()) else {
+                continue;
+            };
+            // One that is not loaded is told by itself.
+            if let Some(model) = self
+                .models
+                .get(path)
+                .filter(|model| !model.parts.is_empty())
+            {
+                let missing = missing_bone(model.rig.as_ref(), &attach.bone, path);
+                problems.extend(missing.map(|problem| problem.to_string()));
+            }
+        }
+        for problem in problems {
+            if !self.missing_moves.contains(&problem) {
+                tracing::warn!("{problem}");
+                self.missing_moves.insert(problem);
             }
         }
     }
@@ -403,6 +469,7 @@ impl App for SceneApp {
         self.fly_camera(input, dt);
         self.warn_about_missing_models();
         advance(&mut self.world, dt);
+        self.advance_bodies(dt);
         self.animate_sprites(dt);
         self.refresh(1.0);
         self.world.clear_trackers();

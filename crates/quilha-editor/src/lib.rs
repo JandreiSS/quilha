@@ -6,11 +6,13 @@
 //! both on any target, [`Jobs`] does what takes long, and [`open_window`] puts it all
 //! in a window. [`Harness`] uses it without one.
 
+mod film;
 mod flat;
 mod gizmo;
 mod headless;
 mod home;
 mod jobs;
+mod packs;
 mod paint;
 mod play;
 mod prefs;
@@ -29,6 +31,7 @@ pub use gizmo::{
 pub use headless::Harness;
 pub use home::{default_home, prepare_home};
 pub use jobs::Jobs;
+pub use packs::{PACKS, Pack};
 pub use paint::{EditorError, Update, Workbench};
 pub use play::{Playing, last_words, play};
 pub use prefs::{PanelSizes, Preferences, Store};

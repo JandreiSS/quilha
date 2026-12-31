@@ -686,19 +686,25 @@ pub fn round(value: f64, step: f64) -> f32 {
 }
 
 /// A line of text of the scene. What is typed is kept in the editor, and decided
-/// with Enter, Tab or a click elsewhere.
+/// with Enter, Tab or a click elsewhere. `short` takes the place of the value while nobody is in the field.
 pub fn text(
     ui: &mut Ui,
     pass: &mut Pass<'_>,
     id: Id,
     (entity, place): (&str, TextPlace),
-    value: &str,
+    (value, short): (&str, Option<&str>),
     hint: &str,
     width: f32,
 ) -> Response {
     let (_, rect) = ui.allocate_space(theme::field(width));
     let (mut text, wrong) = typed(pass, entity, place, value);
     let editing = has_focus(ui, id);
+    if let Some(short) = short.filter(|_| !editing && text == value) {
+        // Only to be looked at, so nothing of it may be taken as typed.
+        let mut short = short.to_owned();
+        let edit = field(&mut short, id).desired_width(width).hint_text(hint);
+        return ui.put(rect, edit);
+    }
     let started = ui.memory(|memory| !memory.had_focus_last_frame(id));
     let seen: Option<String> = ui.data_mut(|data| data.remove_temp(id));
     // To type over it, also when someone else changed it.

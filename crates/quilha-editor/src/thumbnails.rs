@@ -98,14 +98,43 @@ pub struct Live {
     pub solid: Solid,
 }
 
+/// A character that a clip moves.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Actor {
+    /// Both from the folder of the project.
+    pub model: String,
+    pub clips: String,
+    pub clip: String,
+    /// Seconds.
+    pub duration: f32,
+    /// Another one when the files may have changed.
+    pub changes: u64,
+}
+
+/// Pictures per second of an [`Actor`], unless they would be too many.
+const RATE: f32 = 12.0;
+const MOST_FRAMES: f32 = 36.0;
+
+impl Actor {
+    /// Seconds of each picture.
+    fn times(&self) -> Vec<f32> {
+        let count = (self.duration * RATE).ceil().clamp(1.0, MOST_FRAMES);
+        let step = self.duration / count;
+        (0..count as usize).map(|at| at as f32 * step).collect()
+    }
+}
+
 /// What the thread is asked for.
 enum Ask {
     File(Job),
     Live(Live),
+    Actor(Actor),
 }
 
 struct Done {
     image: Option<RgbaImage>,
+    /// Of an [`Actor`], one after the other. Empty if it cannot be shown.
+    frames: Vec<RgbaImage>,
     needs: Vec<Need>,
 }
 
@@ -145,6 +174,10 @@ pub struct Thumbnails {
     live: Option<(Live, Option<TextureHandle>)>,
     /// The thread ended with it in its hands.
     live_broke: bool,
+    /// The character that moves, as the open material. Drawn once, then repeated.
+    wanted_actor: Option<Actor>,
+    drawing_actor: Option<Actor>,
+    actor: Option<(Actor, Vec<TextureHandle>)>,
     /// The first one in sight without a picture.
     next: Option<Job>,
     /// The folder of the project of this frame.
@@ -180,6 +213,7 @@ impl Thumbnails {
         self.busy = busy;
         self.next = None;
         self.wanted = None;
+        self.wanted_actor = None;
         self.due = None;
         self.fresh = 0;
         self.time = ctx.input(|input| input.time);
@@ -193,9 +227,10 @@ impl Thumbnails {
     fn receive(&mut self, ctx: &Context) {
         let Some(worker) = &self.worker else {
             self.drawing = None;
+            self.drawing_actor = None;
             return;
         };
-        if self.current.is_none() && self.drawing.is_none() {
+        if self.is_free() {
             return;
         }
         let done = match worker.done.try_recv() {
@@ -206,6 +241,13 @@ impl Thumbnails {
                 None
             }
         };
+        if let Some(actor) = self.drawing_actor.take() {
+            // One that breaks the thread is not asked for again.
+            let frames = done.map_or(Vec::new(), |done| done.frames);
+            let frames = frames.iter().map(|image| texture(ctx, "actor", image));
+            self.actor = Some((actor, frames.collect()));
+            return;
+        }
         if let Some(live) = self.drawing.take() {
             // As below: it is asked for again, once.
             self.live_broke = done.is_none() && !self.live_broke;
@@ -222,7 +264,7 @@ impl Thumbnails {
         if let Some((path, stamp)) = self.current.take()
             && let Some(known) = self.known.get_mut(&path)
         {
-            let Some(Done { image, needs }) = done else {
+            let Some(Done { image, needs, .. }) = done else {
                 // It may have ended for having nothing to do just as it was asked.
                 // Twice in a row, it is the file that breaks it.
                 if known.broke {
@@ -302,6 +344,27 @@ impl Thumbnails {
         texture.map(TextureHandle::id)
     }
 
+    fn is_free(&self) -> bool {
+        self.current.is_none() && self.drawing.is_none() && self.drawing_actor.is_none()
+    }
+
+    /// The picture of a character at a time of its clip. `None` until all of them are
+    /// drawn, and if they cannot be. Asked for in each frame that shows it.
+    pub fn actor(&mut self, actor: Actor, time: f32) -> Option<TextureId> {
+        if !self.on {
+            return None;
+        }
+        let Some((_, frames)) = self.actor.as_ref().filter(|(shown, _)| *shown == actor) else {
+            self.wanted_actor = Some(actor);
+            return None;
+        };
+        let part = time / actor.duration.max(f32::MIN_POSITIVE);
+        let at = (part * frames.len() as f32) as usize;
+        frames
+            .get(at.min(frames.len().checked_sub(1)?))
+            .map(TextureHandle::id)
+    }
+
     /// Looks at one file of the one that waits for longer: its own or, when that
     /// is as it was, the next one that it needs.
     fn look(&mut self) {
@@ -350,11 +413,15 @@ impl Thumbnails {
             self.swept = self.time;
             self.sweep();
         }
-        let free = self.current.is_none() && self.drawing.is_none();
+        let free = self.is_free();
         // It is what one is looking at, also while a control is dragged.
         if free && let Some(live) = self.wanted.clone() {
             if self.send(Ask::Live(live.clone())) {
                 self.drawing = Some(live);
+            }
+        } else if free && let Some(actor) = self.wanted_actor.clone() {
+            if self.send(Ask::Actor(actor.clone())) {
+                self.drawing_actor = Some(actor);
             }
         } else if free
             && !self.busy
@@ -366,7 +433,7 @@ impl Thumbnails {
             }
         }
         // To look again is not worth waking the window for.
-        if (self.current.is_some() || self.drawing.is_some() || self.more)
+        if (!self.is_free() || self.more)
             && let Some(ctx) = &self.ctx
         {
             ctx.request_repaint_after(WAIT);
@@ -412,10 +479,10 @@ impl Thumbnails {
 
     /// Whether a picture is on its way.
     pub fn is_waiting(&self) -> bool {
-        self.current.is_some()
+        !self.is_free()
             || self.next.is_some()
-            || self.drawing.is_some()
             || self.wanted.is_some()
+            || self.wanted_actor.is_some()
             || self.more
     }
 }
@@ -444,8 +511,28 @@ fn start(project: Option<Project>, cache: Option<PathBuf>) -> Option<Worker> {
                         studio = Studio::new();
                     }
                     let image = studio.as_mut().and_then(|it| it.live(&live));
-                    let needs = Vec::new();
-                    if told.send(Done { image, needs }).is_err() {
+                    let (needs, frames) = (Vec::new(), Vec::new());
+                    let done = Done {
+                        image,
+                        frames,
+                        needs,
+                    };
+                    if told.send(done).is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                Ask::Actor(actor) => {
+                    if studio.as_ref().is_none_or(|it| it.drawn >= MOST_DRAWN) {
+                        studio = Studio::new();
+                    }
+                    let frames = studio.as_mut().and_then(|it| it.actor(&project, &actor));
+                    let done = Done {
+                        image: None,
+                        frames: frames.unwrap_or_default(),
+                        needs: Vec::new(),
+                    };
+                    if told.send(done).is_err() {
                         return;
                     }
                     continue;
@@ -468,7 +555,13 @@ fn start(project: Option<Project>, cache: Option<PathBuf>) -> Option<Worker> {
                     tracing::debug!("could not keep {}: {error}", path.display());
                 }
             }
-            if told.send(Done { image, needs }).is_err() {
+            let frames = Vec::new();
+            let done = Done {
+                image,
+                frames,
+                needs,
+            };
+            if told.send(done).is_err() {
                 return;
             }
         }
@@ -528,10 +621,8 @@ fn needs(project: &Project, job: &Job) -> Vec<Need> {
                         models.push(file);
                     }
                 }
-                if let ComponentData::Animation(animation) = data
-                    && !animation.file.is_empty()
-                {
-                    needs.push(folder.join(&animation.file));
+                for (_, file) in data.clip_files() {
+                    needs.push(folder.join(file));
                 }
             }
         }
@@ -566,6 +657,8 @@ struct Studio {
     stand: Option<(PathBuf, Solid, Preview)>,
     /// As they are in the stand.
     images: Watched,
+    /// The last character shown, to play other clips without being sent again.
+    actor: Option<(PathBuf, (Stamp, u64), Preview)>,
 }
 
 impl Studio {
@@ -581,6 +674,7 @@ impl Studio {
                 drawn: 0,
                 stand: None,
                 images: Vec::new(),
+                actor: None,
             })
         };
         let made: Result<Self, quilha_engine::render::RenderError> = made();
@@ -680,6 +774,58 @@ impl Studio {
         scene.meshes = things.meshes;
         self.stand = Some((file.to_owned(), solid, preview));
         Some((scene, whole))
+    }
+
+    /// All of the pictures of a character. `None` if anything is wrong with it.
+    fn actor(&mut self, project: &Project, actor: &Actor) -> Option<Vec<RgbaImage>> {
+        let file = project.existing(&actor.model).ok()?;
+        // In memory only, beside the model for its path to hold.
+        let beside = file.with_file_name("actor.ron");
+        let clips = project.clips_path(&beside, &actor.clips).ok()?;
+        let (name, clip) = (file.file_name()?.to_str()?, &actor.clip);
+        let text = format!(
+            "(version: 1, entities: [(id: \"actor\", components: [Transform(), \
+             Model(path: {name:?}), Animation(file: {clips:?}, clip: {clip:?})])])"
+        );
+        let document = Document::from_text(&text, &beside).ok()?;
+        project.check_references(&document).ok()?;
+        let stamp = (stamp_of(&file)?, actor.changes);
+        let mut preview = match self.actor.take() {
+            Some((known, then, mut preview)) if known == file && then == stamp => {
+                preview.sync(&document);
+                preview
+            }
+            _ => {
+                // The last one stays in the renderer.
+                self.drawn += 1;
+                Preview::new(&document)
+            }
+        };
+        while preview.load(&self.gpu, &mut self.renderer).ok()? {
+            thread::sleep(Duration::from_millis(1));
+        }
+        let whole = preview.model_errors().is_empty() && preview.clip_errors().is_empty();
+        let bounds = preview.bounds("actor");
+        let mut frames = Vec::new();
+        if let Some((low, high)) = bounds.filter(|_| whole) {
+            // For the arms and the steps.
+            let air = Vec3::new(0.0, (high.y - low.y) * 0.06, 0.0);
+            for time in actor.times() {
+                preview.hold_clip("actor", time);
+                let things = preview.scene(None);
+                let scene = Scene {
+                    meshes: things.meshes,
+                    poses: things.poses,
+                    ..on_the_floor(low, high + air)
+                };
+                frames.push(self.capture(&scene, &actor.clip)?);
+            }
+        }
+        // One that is wrong is read again.
+        if whole {
+            self.actor = Some((file, stamp, preview));
+        }
+        Some(frames)
     }
 
     /// At rest.

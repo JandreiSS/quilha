@@ -14,11 +14,12 @@ use glam::{Mat4, Vec3};
 use quilha_render as render;
 
 use crate::animation::{Playing, Poser};
+use crate::locomotion::Moving;
 
 use super::{
-    Camera, Camera2d, Document, EntityRecord, Fog, LightVolume, Material, Materials, Model, Models,
-    PointLight, Problem, ReflectionProbe, SceneError, SceneErrors, Shape, Sky, SpotLight, Sun,
-    Surface, Transform, Walker,
+    Attach, Camera, Camera2d, Document, EntityRecord, Fog, LightVolume, Material, Materials, Model,
+    Models, PointLight, Problem, ReflectionProbe, SceneError, SceneErrors, Shape, Sky, SpotLight,
+    Sun, Surface, Transform, Walker,
 };
 
 /// The id the entity has in its scene.
@@ -75,6 +76,10 @@ pub(crate) fn remember_places(world: &mut World) {
     for mut playing in playing.iter_mut(world) {
         playing.hold();
     }
+    let mut going = world.query::<&mut Moving>();
+    for mut going in going.iter_mut(world) {
+        going.hold();
+    }
 }
 
 /// Visits every entity reachable from a root, parents before children and
@@ -105,15 +110,55 @@ pub(crate) fn descend<S: Clone>(
 
 /// Every entity reachable from a root with its local-to-world matrix, in the
 /// order of [`descend`]. `alpha` as in [`extract`].
+///
+/// Bones are not known, so what an [`Attach`] holds is as if it were not held:
+/// for what is seen, use [`walk_held`].
 pub(super) fn walk(world: &mut World, alpha: f32) -> Vec<(Entity, Mat4)> {
+    walk_held(world, &Models::new(), alpha)
+}
+
+/// [`walk`], with what an [`Attach`] holds where the bones of `models` are.
+pub(super) fn walk_held(world: &mut World, models: &Models, alpha: f32) -> Vec<(Entity, Mat4)> {
     let mut placed = Vec::new();
+    let mut poser = Poser::default();
+    // Asking each of thousands of entities would cost more than all the rest.
+    let holds = !models.is_empty() && any::<Attach>(world);
     descend(world, Mat4::IDENTITY, |world, entity, above| {
+        let above = if holds {
+            held(world, models, &mut poser, entity, *above, alpha)
+        } else {
+            *above
+        };
         let local = local_matrix(world, entity, alpha);
-        let matrix = local.map_or(*above, |local| *above * local);
+        let matrix = local.map_or(above, |local| above * local);
         placed.push((entity, matrix));
         matrix
     });
     placed
+}
+
+/// What the [`Transform`] of an entity starts from: `above`, the matrix of its
+/// parent, or the bone that an [`Attach`] holds it to. The scale of the bone does
+/// not count, as many skeletons are in centimeters.
+pub(super) fn held(
+    world: &World,
+    models: &Models,
+    poser: &mut Poser,
+    entity: Entity,
+    above: Mat4,
+    alpha: f32,
+) -> Mat4 {
+    let mut bone = || {
+        let attach = world.get::<Attach>(entity)?;
+        let parent = world.get::<ChildOf>(entity)?.parent();
+        let model = models.get(&world.get::<Model>(parent)?.path)?;
+        let rig = model.rig.as_ref()?;
+        let node = rig.bone(&attach.bone)?;
+        poser.pose(rig, world, parent, above, alpha);
+        let (_, rotation, translation) = poser.node(node).to_scale_rotation_translation();
+        Some(Mat4::from_rotation_translation(rotation, translation))
+    };
+    bone().map_or(above, |bone| above * bone)
 }
 
 /// Local to parent, `alpha` of the way from the previous step to the last one.
@@ -176,7 +221,7 @@ pub fn extract(
     materials: &Materials,
     alpha: f32,
 ) -> render::Scene {
-    let placed = walk(world, alpha);
+    let placed = walk_held(world, models, alpha);
     extract_placed(world, models, materials, &placed, alpha)
 }
 
@@ -185,7 +230,7 @@ fn any<C: Component>(world: &mut World) -> bool {
     world.query::<&C>().iter(world).next().is_some()
 }
 
-/// [`extract`] with the walk of `world` at `alpha` already made.
+/// [`extract`] with [`walk_held`] already made.
 pub(super) fn extract_placed(
     world: &mut World,
     models: &Models,
@@ -215,7 +260,7 @@ pub(super) fn extract_placed(
         if let Some(model) = model.and_then(|model| models.get(&model.path)) {
             let first_pose = scene.poses.len();
             if let Some(rig) = &model.rig {
-                poser.pose(rig, world, entity, alpha);
+                poser.pose(rig, world, entity, matrix, alpha);
                 let skins = (0..).zip(&rig.skins);
                 scene.poses.extend(skins.map(|(number, skin)| render::Pose {
                     key: key(entity, number),
@@ -461,6 +506,7 @@ pub(super) mod tests {
     use quilha_render::{Gpu, OffscreenTarget, RenderError, Renderer};
 
     use super::*;
+    use crate::animation::Rig;
     use crate::scene::{ComponentData, GpuModel};
     use crate::upload_model;
 
@@ -780,6 +826,71 @@ pub(super) mod tests {
         world.get_mut::<Transform>(ids["cube"]).unwrap().position = [1.0; 3];
         world.entity_mut(ids["both"]).insert(Material::default());
         assert_eq!(keys(&mut world), first);
+    }
+
+    #[test]
+    fn what_is_attached_follows_the_bone_with_all_below_it() {
+        let path = "body.glb".to_owned();
+        let mut body = crate::locomotion::tests::body();
+        // As a skeleton in centimeters.
+        body.nodes[0].rest.scale = Vec3::splat(0.01);
+        for node in &mut body.nodes[1..] {
+            node.rest.translation *= 100.0;
+        }
+        let model = GpuModel {
+            parts: Vec::new(),
+            rig: Rig::of(&body),
+            materials: Vec::new(),
+        };
+        let models = Models::from([(path.clone(), model)]);
+        let attach = |bone: &str| {
+            ComponentData::Attach(Attach {
+                bone: bone.to_owned(),
+            })
+        };
+        let mut world = World::new();
+        let ids = spawn(
+            &mut world,
+            &[
+                record(
+                    "body",
+                    None,
+                    vec![
+                        placed([5.0, 0.0, 0.0], [0.0; 3]),
+                        ComponentData::Model(Model { path }),
+                    ],
+                ),
+                record(
+                    "sword",
+                    Some("body"),
+                    vec![placed([0.0, 0.0, 0.1], [0.0; 3]), attach("RightHand")],
+                ),
+                record(
+                    "tip",
+                    Some("sword"),
+                    vec![placed([0.0, 0.0, 1.0], [0.0; 3])],
+                ),
+                record("lost", Some("body"), vec![attach("Tail")]),
+            ],
+        );
+        let places = |world: &mut World, models: &Models| -> HashMap<Entity, Mat4> {
+            walk_held(world, models, 1.0).into_iter().collect()
+        };
+        let at = |places: &HashMap<Entity, Mat4>, id: &str| places[&ids[id]].w_axis.truncate();
+        let found = places(&mut world, &models);
+        // The hand is at (-0.4, 1.2, 0) of the body.
+        assert!(at(&found, "sword").abs_diff_eq(Vec3::new(4.6, 1.2, 0.1), 1e-4));
+        assert!(at(&found, "tip").abs_diff_eq(Vec3::new(4.6, 1.2, 1.1), 1e-4));
+        assert_eq!(at(&found, "lost"), Vec3::X * 5.0);
+        // Before the model is there, it stands at its parent.
+        let found = places(&mut world, &Models::new());
+        assert_eq!(at(&found, "sword"), Vec3::new(5.0, 0.0, 0.1));
+        // By the name in the file as well.
+        world.entity_mut(ids["sword"]).insert(Attach {
+            bone: "mixamorig:RightHand".to_owned(),
+        });
+        let found = places(&mut world, &models);
+        assert!(at(&found, "sword").abs_diff_eq(Vec3::new(4.6, 1.2, 0.1), 1e-4));
     }
 
     #[test]

@@ -12,6 +12,7 @@ use std::process::{Command, Stdio};
 use minisign_verify::{PublicKey, Signature};
 use serde::Deserialize;
 
+use crate::packs::{self, Pack};
 use crate::texts::{self, Message, note};
 
 /// Where the releases are.
@@ -178,18 +179,67 @@ impl Source {
                 PathBuf::from(name)
             }
         };
-        // Here, for `curl` does not tell this from being without a network.
-        fs::File::create(&file).map_err(|error| cannot_write(&file, &error))?;
-        let fetched = self
-            .curl(&from, MOST_BYTES, Some(&file))
-            .and_then(|_| fs::read(&file).map_err(|error| cannot_write(&file, &error)))
-            .and_then(|bytes| self.check(&bytes, &signature, &format!("quilha {number} {asset}")));
-        if let Err(error) = fetched {
-            // It may not even be there.
-            let _ = fs::remove_file(&file);
-            return Err(error);
-        }
+        let about = format!("quilha {number} {asset}");
+        self.bring(&from, &signature, &about, &file)?;
         Ok(Fetched { file })
+    }
+
+    /// Whether there is somewhere to bring packs of animations from.
+    fn has_packs(&self) -> bool {
+        packs::PUBLISHED || self.protocol == "=file"
+    }
+
+    /// Brings a pack of animations to a file, which is only there once it is whole
+    /// and has the right signature.
+    pub(crate) fn fetch_pack(&self, pack: &Pack, to: &Path) -> Result<(), Message> {
+        if !self.has_packs() {
+            return Err(note::PACKS_NOT_YET.into());
+        }
+        let (release, name) = (packs::RELEASE, pack.file());
+        let from = format!("{}/download/{release}/{name}", self.base);
+        let fetched = || -> Result<(), Message> {
+            let signature = self.read(&format!("{from}.minisig"))?;
+            let folder = to.parent().unwrap_or(Path::new(""));
+            fs::create_dir_all(folder).map_err(|error| cannot_write(folder, &error))?;
+            let part = to.with_extension("part");
+            self.bring(
+                &from,
+                &signature,
+                &format!("quilha {release} {name}"),
+                &part,
+            )?;
+            fs::rename(&part, to).map_err(|error| {
+                // Tried again from the start.
+                let _ = fs::remove_file(&part);
+                cannot_write(to, &error)
+            })
+        };
+        fetched().map_err(|error: Message| {
+            // Those of the updates speak of versions.
+            if error == note::UPDATE_NO_NETWORK.into() {
+                note::PACK_NO_NETWORK.into()
+            } else if error == note::UPDATE_NOT_OURS.into() {
+                note::PACK_NOT_OURS.into()
+            } else {
+                error
+            }
+        })
+    }
+
+    /// Brings `from` to `file`, which does not stay if the signature is of
+    /// something else than `about`.
+    fn bring(&self, from: &str, signature: &[u8], about: &str, file: &Path) -> Result<(), Message> {
+        // Here, for `curl` does not tell this from being without a network.
+        fs::File::create(file).map_err(|error| cannot_write(file, &error))?;
+        let fetched = self
+            .curl(from, MOST_BYTES, Some(file))
+            .and_then(|_| fs::read(file).map_err(|error| cannot_write(file, &error)))
+            .and_then(|bytes| self.check(&bytes, signature, about));
+        if fetched.is_err() {
+            // It may not even be there.
+            let _ = fs::remove_file(file);
+        }
+        fetched
     }
 
     /// `about` is what the signature has to say that `bytes` are. Else an old
@@ -300,7 +350,7 @@ fn curl_program() -> PathBuf {
 }
 
 /// Else a black window would blink.
-fn without_console(command: &mut Command) {
+pub(crate) fn without_console(command: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -437,6 +487,59 @@ mod tests {
         assert!(source.fetch(number("9.9.0"), &installed).is_err());
         assert!(!new.exists(), "what was refused is not left behind");
         assert_eq!(fs::read_to_string(&place).unwrap(), "the old one");
+    }
+
+    #[test]
+    fn a_pack_is_fetched_only_if_it_is_the_one_that_was_signed() {
+        let releases = Releases::new("packs");
+        let from = data().with_file_name("packs");
+        let there = releases.0.join("download").join(packs::RELEASE);
+        fs::create_dir_all(&there).unwrap();
+        for name in ["quaternius-1.clip", "quaternius-1.clip.minisig"] {
+            fs::copy(from.join(name), there.join(name)).unwrap();
+        }
+        let key = fs::read_to_string(from.join("key.pub")).unwrap();
+        let source = Source {
+            key: key.lines().last().unwrap().to_owned(),
+            ..releases.source()
+        };
+        let folder = releases.0.join("project/characters");
+        let [first, second] = &packs::PACKS;
+        let place = folder.join(first.file());
+        source.fetch_pack(first, &place).unwrap();
+        assert_eq!(
+            fs::read(&place).unwrap(),
+            fs::read(from.join("quaternius-1.clip")).unwrap()
+        );
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+
+        // It is not there, which is the same as being without a network.
+        let other = folder.join(second.file());
+        let error = source.fetch_pack(second, &other).unwrap_err();
+        assert_eq!(error, note::PACK_NO_NETWORK.into());
+        // One pack in the place of another.
+        for end in ["clip", "clip.minisig"] {
+            let name = |pack: &Pack| there.join(format!("{}.{end}", pack.id));
+            fs::copy(name(first), name(second)).unwrap();
+        }
+        let error = source.fetch_pack(second, &other).unwrap_err();
+        assert_eq!(error, note::PACK_NOT_OURS.into());
+        fs::remove_file(&place).unwrap();
+        fs::write(there.join(first.file()), "something else").unwrap();
+        let error = source.fetch_pack(first, &place).unwrap_err();
+        assert_eq!(error, note::PACK_NOT_OURS.into());
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0, "nothing is left");
+    }
+
+    /// Without touching the network.
+    #[test]
+    fn packs_that_were_not_published_are_told_so() {
+        let place = std::env::temp_dir().join("quilha-no-pack.clip");
+        let error = Source::default().fetch_pack(&packs::PACKS[0], &place);
+        if !packs::PUBLISHED {
+            assert_eq!(error, Err(note::PACKS_NOT_YET.into()));
+        }
+        assert!(!place.exists());
     }
 
     #[test]

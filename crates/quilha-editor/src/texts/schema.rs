@@ -261,6 +261,18 @@ fn known_component(name: &str) -> Option<Words> {
             "Animação",
             "Toca um clipe no Modelo da mesma entidade.",
         ),
+        "Locomotion" => words(
+            "Movement clips",
+            "Movimento",
+            "Escolhe a animação do Modelo pelo que o Personagem faz: parado, andando, correndo, \
+             pulando ou caindo. Os passos acompanham a velocidade.",
+        ),
+        "Attach" => words(
+            "Held by a bone",
+            "Preso a um osso",
+            "Prende a entidade a um osso do Modelo do pai, como um capacete ou uma espada. É só \
+             visual: a física não sabe onde o osso está.",
+        ),
         "Camera2d" => words(
             "2D camera",
             "Câmera 2D",
@@ -729,6 +741,52 @@ fn known_field(component: &str, field: &str) -> Option<Words> {
             "Arquivo",
             "Onde está o clipe: um arquivo .clip feito pelo comando de importar da Quilha, a \
              partir da pasta da cena, que toca em qualquer esqueleto humano; vazio usa os clipes do modelo.",
+        ),
+
+        ("Locomotion", "idle") => words(
+            "Standing",
+            "Parado",
+            "Clipe de quando está parado: o nome de um clipe do modelo, um arquivo .clip a partir \
+             da pasta da cena, ou um clipe dele, como em moves/pack.clip#Walk.",
+        ),
+        ("Locomotion", "walk") => words(
+            "Walking",
+            "Andando",
+            "Clipe de andar, escrito como o de parado.",
+        ),
+        ("Locomotion", "run") => words(
+            "Running",
+            "Correndo",
+            "Clipe de correr, escrito como o de parado. Entre andar e correr, os dois se misturam.",
+        ),
+        ("Locomotion", "jump") => words(
+            "Jumping",
+            "Pulando",
+            "Clipe da subida do pulo, escrito como o de parado.",
+        ),
+        ("Locomotion", "fall") => words(
+            "Falling",
+            "Caindo",
+            "Clipe de cair, escrito como o de parado; vazio usa o do pulo.",
+        ),
+        ("Locomotion", "turn") => words(
+            "Turn the body",
+            "Virar o corpo",
+            "O corpo olha para onde vai. Desligado, olha para onde o Personagem olha e anda de \
+             costas.",
+        ),
+        ("Locomotion", "fade") => measure(
+            "Transition",
+            "Transição",
+            " s",
+            "Segundos para passar do chão ao ar, voltar e mudar de passo.",
+        ),
+
+        ("Attach", "bone") => words(
+            "Bone",
+            "Osso",
+            "Head, RightHand, LeftHand ou outro osso humano, com o mesmo nome em todo esqueleto, \
+             ou o nome de uma junta do arquivo do modelo.",
         ),
 
         ("Camera2d", "height") => measure(

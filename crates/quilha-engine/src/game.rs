@@ -253,6 +253,7 @@ impl<G: Game> GameApp<G> {
         self.physics2d.step(world);
         advance(world, FIXED_DT);
         advance_sprites(world);
+        self.scene.advance_bodies(FIXED_DT);
     }
 
     /// Prepares what to draw and to hear now.
@@ -479,6 +480,9 @@ impl<G: Game> GameApp<G> {
                     id: id.clone(),
                     clip: self.scene.clip_name(entity, animation),
                 });
+            } else if let Some(clip) = self.scene.move_name(entity) {
+                let id = id.clone();
+                report.animations.push(AnimationReport { id, clip });
             }
         }
         for item in self.game.overlay().items {

@@ -235,6 +235,11 @@ impl Workbench {
         self.interface.reveal(name);
     }
 
+    /// Whether a file of animations is being read.
+    pub fn is_reading(&self) -> bool {
+        self.interface.is_reading()
+    }
+
     /// Whether the picture or the list of files is still changing by itself.
     pub fn is_busy(&self) -> bool {
         let size = self.canvas.as_ref().map(|canvas| canvas.size);

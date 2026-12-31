@@ -12,6 +12,7 @@ mod error;
 #[cfg(feature = "fbx")]
 mod fbx_import;
 mod fingerprint;
+mod gait;
 mod glb_write;
 mod gltf_import;
 mod image;
@@ -34,6 +35,7 @@ pub use animation::{Channel, Clip, Values};
 pub use bones::{Bones, HumanBone, bones_path, load_bones};
 pub use error::AssetError;
 pub use fingerprint::Fingerprint;
+pub use gait::{Gait, drift, front, gait};
 pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 pub use glb_write::{write_clips, write_model};
 #[cfg(feature = "fbx")]

@@ -112,6 +112,64 @@ fn materials(language: Language) {
 }
 
 #[test]
+#[ignore = "only a person can judge the pictures"]
+fn the_library() {
+    let folder = common::Folder::new("pictures-library", "models");
+    for name in ["characters", "materials", "scenes"] {
+        fs::create_dir_all(folder.0.join(name)).unwrap();
+    }
+    let write = |name: &str, bytes: &[u8]| fs::write(folder.0.join(name), bytes).unwrap();
+    let pack = include_bytes!("data/packs/quaternius-1.clip");
+    write("characters/quaternius-1.clip", pack);
+    write(
+        "characters/person.glb",
+        include_bytes!("data/packs/person.glb"),
+    );
+    let stone = MaterialFile::from_recipe(RecipeKind::Stone);
+    let place = folder.0.join("materials/stone.material.ron");
+    stone.save(&place, None).unwrap();
+    let scene = r#"(version: 1, entities: [
+        (id: "camera", name: "Camera", components: [
+            Transform(position: (2, 1.6, 4), rotation: (-6, 26, 0)), Camera()]),
+        (id: "sun", name: "Sun", components: [Transform(rotation: (-40, 30, 0)), Sun()]),
+        (id: "floor", name: "Floor", components: [Transform(scale: (12, 1, 12)), Shape(Plane),
+            Surface(path: "../materials/stone.material.ron")]),
+        (id: "hero", name: "Hero", components: [Transform(), Walker()]),
+        (id: "body", name: "Body", parent: "hero", components: [
+            Transform(), Model(path: "../characters/person.glb"),
+            Locomotion(idle: "../characters/quaternius-1.clip#Nod",
+                walk: "../characters/quaternius-1.clip#Walk_Loop")]),
+    ])"#;
+    write("scenes/a.ron", scene.as_bytes());
+    for language in Language::ALL {
+        library(
+            language,
+            &folder.0,
+            "scenes/a.ron",
+            "materials/stone.material.ron",
+        );
+    }
+}
+
+/// The animations beside a material that is open.
+fn library(language: Language, folder: &Path, scene: &str, material: &str) {
+    let mut editor = Harness::open(folder, Some(scene), (1600, 900)).unwrap();
+    editor.editor_mut().language = language;
+    editor.dress().unwrap();
+    editor.settle().unwrap();
+    editor.click("bottom/library").unwrap();
+    save(&mut editor, "library");
+    editor.click("hierarchy/body").unwrap();
+    editor.click("library/clip/Walk_Loop").unwrap();
+    save(&mut editor, "library-actor");
+    let open = Edit::OpenMaterial(material.to_owned());
+    editor.editor_mut().perform(open);
+    save(&mut editor, "library-material");
+    editor.click("bottom/files").unwrap();
+    save(&mut editor, "library-files");
+}
+
+#[test]
 #[ignore = "takes a while, and only a person can judge the pictures"]
 fn every_part_of_the_interface() {
     for language in Language::ALL {

@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
 
 use bevy_ecs::entity::Entity;
+use bevy_ecs::hierarchy::ChildOf;
 use bevy_ecs::name::Name;
 use bevy_ecs::world::World;
 use glam::{Mat4, Vec3};
@@ -14,7 +15,7 @@ use quilha_assets::{Clip, Node, RgbaImage, Skin, load_clips, load_gltf, load_ima
 use quilha_render::{self as render, Gpu, RenderError, Renderer, SpriteImageId};
 
 use super::light_file::{compare_light, read_light, static_entities, uses_light};
-use super::models::{Fingerprints, ModelFiles, fit, send};
+use super::models::{Fingerprints, ModelFiles, fit, played_files, send};
 use super::pick::{Hull, Ray, hit_model, hit_shape, shape_bounds};
 use super::sprites::{
     IMAGE_BUDGET, ImageKey, Mask, Masks, SpriteImages, budget_problem, extract_sprites, gpu_bytes,
@@ -23,11 +24,14 @@ use super::sprites::{
 use super::surfaces::{
     MATERIAL_BUDGET, ReadMaterial, SendError, make_material, read_material, wanted_materials,
 };
+use super::world::held;
 use super::{
-    Animation, ComponentData, Document, EntityRecord, LightStatus, MaterialFile, Materials, Model,
-    Models, SceneId, Shape, Sprite, Transform, extract, light_path, spawn,
+    Animation, Attach, ComponentData, Document, EntityRecord, LightStatus, Locomotion,
+    MaterialFile, Materials, Model, Models, SceneId, Shape, Sprite, Transform, extract, light_path,
+    spawn,
 };
 use crate::EngineError;
+use crate::animation::{Playing, Poser};
 use crate::physics::{matrix_above, outline};
 
 /// Follows a [`Document`] without playing it: nothing falls or walks, and clips
@@ -94,7 +98,7 @@ struct Reading {
     result: Receiver<Result<Read, String>>,
 }
 
-/// [`Model::path`] and [`Animation::file`].
+/// [`Model::path`], and [`Animation::file`] or a clip of a [`Locomotion`].
 type ClipKey = (String, String);
 
 /// Clips on their way, as a [`Reading`].
@@ -548,11 +552,15 @@ impl Preview {
             }
         }
 
-        let mut query = self.world.query::<(&Model, &Animation)>();
+        let mut query = self
+            .world
+            .query::<(&Model, Option<&Animation>, Option<&Locomotion>)>();
         let wanted: BTreeSet<(&str, &str)> = query
             .iter(&self.world)
-            .filter(|(_, animation)| !animation.file.is_empty())
-            .map(|(model, animation)| (model.path.as_str(), animation.file.as_str()))
+            .flat_map(|(model, animation, locomotion)| {
+                let files = played_files(animation, locomotion).into_iter();
+                files.map(move |file| (model.path.as_str(), file))
+            })
             .collect();
         // What nothing uses anymore is not wrong.
         self.clip_errors
@@ -812,6 +820,34 @@ impl Preview {
         rig.map_or_else(Vec::new, |rig| rig.names(file))
     }
 
+    /// Whether the model of an entity has a skeleton, for clips to move. `None`
+    /// without a model, or while it is not loaded.
+    pub fn has_skeleton(&self, entity: &str) -> Option<bool> {
+        let model = self.models.get(&self.get::<Model>(entity)?.path)?;
+        // One that could not be read has no parts.
+        (!model.parts.is_empty()).then_some(model.rig.is_some())
+    }
+
+    /// Shows the clip of the `Animation` of an entity at a time, in seconds, until
+    /// the entity changes.
+    pub fn hold_clip(&mut self, entity: &str, time: f32) {
+        if let Some(&entity) = self.ids.get(entity)
+            && let Some(animation) = self.world.get::<Animation>(entity)
+        {
+            let playing = Playing::at(animation, time);
+            self.world.entity_mut(entity).insert(playing);
+        }
+    }
+
+    /// The bones that something held to the model of an entity can name, the human
+    /// ones first. Empty until it is loaded, or if it has no skeleton.
+    pub fn bone_names(&self, entity: &str) -> Vec<String> {
+        let model = self.get::<Model>(entity);
+        let model = model.and_then(|model| self.models.get(&model.path));
+        let rig = model.and_then(|model| model.rig.as_ref());
+        rig.map_or_else(Vec::new, |rig| rig.bone_names())
+    }
+
     /// What to draw now, through the camera of the scene or through `camera`,
     /// which takes the exposure and the bloom of the one of the scene.
     pub fn scene(&mut self, camera: Option<render::Camera>) -> render::Scene {
@@ -835,8 +871,29 @@ impl Preview {
         self.ids.get(entity).map(|&entity| self.place(entity))
     }
 
+    /// What the `Transform` of an entity starts from: its parent, or the bone of
+    /// it that an `Attach` holds the entity to.
+    pub fn above(&self, entity: &str) -> Option<Mat4> {
+        self.ids.get(entity).map(|&entity| self.base(entity))
+    }
+
+    fn base(&self, entity: Entity) -> Mat4 {
+        let parent = |entity| self.world.get::<ChildOf>(entity).map(ChildOf::parent);
+        let mut next = Some(entity);
+        // Working out a pose takes longer than all the rest, so only if needed.
+        while let Some(at) = next {
+            if self.world.get::<Attach>(at).is_some() {
+                let above = parent(entity).map_or(Mat4::IDENTITY, |above| self.place(above));
+                let mut poser = Poser::default();
+                return held(&self.world, &self.models, &mut poser, entity, above, 1.0);
+            }
+            next = parent(at);
+        }
+        matrix_above(&self.world, entity)
+    }
+
     fn place(&self, entity: Entity) -> Mat4 {
-        let above = matrix_above(&self.world, entity);
+        let above = self.base(entity);
         let local = self.world.get::<Transform>(entity);
         local.map_or(above, |local| above * local.matrix())
     }

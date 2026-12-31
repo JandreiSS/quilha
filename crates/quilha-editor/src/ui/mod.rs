@@ -11,6 +11,7 @@ mod handles;
 mod hierarchy;
 mod icons;
 mod inspector;
+mod library;
 mod material;
 mod notices;
 mod nudge;
@@ -143,6 +144,7 @@ fn most_scale(ctx: &Context) -> u32 {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tab {
     Files,
+    Library,
     Notices,
 }
 
@@ -151,6 +153,7 @@ struct Panels {
     hierarchy: hierarchy::Hierarchy,
     inspector: inspector::Inspector,
     assets: assets::Assets,
+    library: library::Library,
     viewport: viewport::Viewport,
     dialog: Option<dialogs::Dialog>,
 }
@@ -482,6 +485,11 @@ impl Interface {
         self.panels.assets.is_looking()
     }
 
+    /// Whether a file of animations is being read.
+    pub fn is_reading(&self) -> bool {
+        self.panels.library.is_reading()
+    }
+
     /// Scrolls to a control in the next frame.
     pub fn reveal(&mut self, name: &str) {
         self.marks.reveal = Some(name.to_owned());
@@ -540,6 +548,18 @@ impl Interface {
                 }));
         }
 
+        // From outside of the window. They wait for the answer to a question.
+        let dropped = ui.input(|input| input.raw.dropped_files.clone());
+        let dropped = dropped.iter().map(|file| file.path().to_owned());
+        panels.library.dropped.extend(dropped);
+        if !asking {
+            for file in std::mem::take(&mut panels.library.dropped) {
+                pass.edits.push(Edit::Import { file });
+                pass.shown.bottom = true;
+                pass.shown.tab = Tab::Library;
+            }
+        }
+        panels.library.follow(ui, &pass, &mut panels.assets);
         let time = ui.input(|input| input.time);
         panels.assets.look(pass.editor.project(), time);
         let busy = dragging || panels.viewport.is_flying();
@@ -684,7 +704,9 @@ fn around(ui: &mut Ui, pass: &mut Pass<'_>, panels: &mut Panels, sizes: &mut Siz
             .size_range(range)
             .show_separator_line(false)
             .frame(theme::panel())
-            .show(ui, |ui| below(ui, pass, &mut panels.assets));
+            .show(ui, |ui| {
+                below(ui, pass, &mut panels.assets, &mut panels.library)
+            });
         sizes
             .bottom
             .follow(ui, "bottom", bottom.response.rect.height());
@@ -721,14 +743,20 @@ fn around(ui: &mut Ui, pass: &mut Pass<'_>, panels: &mut Panels, sizes: &mut Siz
     }
 }
 
-/// The files, or the notices.
-fn below(ui: &mut Ui, pass: &mut Pass<'_>, assets: &mut assets::Assets) {
+/// The files, the animations or the notices.
+fn below(
+    ui: &mut Ui,
+    pass: &mut Pass<'_>,
+    assets: &mut assets::Assets,
+    library: &mut library::Library,
+) {
     let language = pass.language;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = theme::S1;
         let (count, worst) = notices::worst(pass.editor);
         for (name, tab, label) in [
             ("files", Tab::Files, texts::label::ASSETS),
+            ("library", Tab::Library, texts::label::LIBRARY),
             ("notices", Tab::Notices, texts::label::NOTICES),
         ] {
             let on = pass.shown.tab == tab;
@@ -747,12 +775,14 @@ fn below(ui: &mut Ui, pass: &mut Pass<'_>, assets: &mut assets::Assets) {
             egui::Layout::right_to_left(Align::Center),
             |ui| match pass.shown.tab {
                 Tab::Files => assets.bar(ui, pass),
+                Tab::Library => library.bar(ui, pass),
                 Tab::Notices => notices::bar(ui, pass),
             },
         );
     });
     match pass.shown.tab {
         Tab::Files => assets.show(ui, pass),
+        Tab::Library => library.show(ui, pass, assets),
         Tab::Notices => notices::show(ui, pass),
     }
 }
@@ -779,6 +809,9 @@ pub(crate) fn way_to(mark: &str) -> Option<String> {
     }
     if mark.starts_with("assets/") {
         return Some("bottom/files".to_owned());
+    }
+    if mark.starts_with("library/") {
+        return Some("bottom/library".to_owned());
     }
     if mark.starts_with("notices/") {
         return Some("bottom/notices".to_owned());

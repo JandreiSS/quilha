@@ -11,6 +11,7 @@ use quilha_engine::{Action, Input};
 use super::assets::{DraggedAsset, is_image};
 use super::handles::{Handles, tag};
 use super::icons::{self, Icon};
+use super::library::DraggedClip;
 use super::material::is_material;
 use super::nudge::Nudge;
 use super::widgets::{self, Item};
@@ -316,7 +317,19 @@ impl Viewport {
         let mut put = pass.place.take().map(|file| (file, None));
         let now = ui.input(|input| input.pointer.interact_pos());
         let now = self.cursor(response, now);
-        if let Some(file) = response.dnd_release_payload::<DraggedAsset>() {
+        // To take a payload of another kind would lose it.
+        let is_clip = egui::DragAndDrop::has_payload_of_type::<DraggedClip>(ui.ctx());
+        if is_clip {
+            if let Some(clip) = response.dnd_release_payload::<DraggedClip>() {
+                let entity = now.and_then(|now| pass.editor.pick(now, self.size));
+                pass.edits.push(Edit::PlayClip {
+                    // Without one, the editor tells what to do.
+                    entity: entity.unwrap_or_default(),
+                    file: clip.file.clone(),
+                    clip: clip.clip.clone(),
+                });
+            }
+        } else if let Some(file) = response.dnd_release_payload::<DraggedAsset>() {
             put = Some((file.0.clone(), now));
         }
         if let Some((file, at)) = put {

@@ -39,6 +39,12 @@ Sprite.image, Animation.file and Surface.path. `list_files` gives them.
 - Animation plays a clip on the Model of its entity, which needs a skeleton. An empty `file` uses the \
 clips of the model. A .clip file plays on any human skeleton: the person makes it from FBX or GLB \
 with `quilha import`, which also turns an FBX character into the .glb that Model takes.
+- For a character that is seen walking, put Model and Locomotion on the entity of the Walker or on a \
+child of it. Locomotion chooses between idle, walk, run, jump and fall by the speed and the ground, \
+and the steps follow the speed. Each is a clip of the model by its name, a .clip file from the folder \
+of the scene, or one clip of a file, as in \"moves/pack.clip#Walk\". It takes the place of Animation.
+- Attach holds an entity, such as a sword, to a bone of the Model of its parent: Head, RightHand, \
+LeftHand and other human bones have the same names in every skeleton. Its Transform starts there.
 - Material is a plain look for one Shape. Surface uses a material file (.material.ron) instead, on a \
 Shape or a Model: `path` covers all of it, and `parts` gives other files to parts of a Model, by the \
 names of its materials (a wrong name is answered by `check` with the ones there are). Make the files \
@@ -227,7 +233,8 @@ pub fn commands() -> Vec<CommandGuide> {
             "Reparent",
             "Moves an entity, with everything below it, under another parent, or to the top level \
              without `parent`. With keep_place it stays where it is in the world, and its Transform \
-             changes; without it, the Transform stays and is now relative to the new parent.",
+             changes; without it, the Transform stays and is now relative to the new parent. Bones are \
+             not counted: what has Attach keeps its Transform, and what is below it may move.",
             json!({"Reparent": {"entity": "lamp-left", "parent": "lamp", "keep_place": true}}),
         ),
         command(

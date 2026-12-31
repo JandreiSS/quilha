@@ -581,6 +581,88 @@ impl Default for Animation {
     }
 }
 
+/// Moves the body of a character: chooses among five clips by how fast the Walker of this entity or of one above it goes, and by the ground under it. The steps follow the speed, so that the feet do not slide.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[require(Transform)]
+#[serde(default, deny_unknown_fields)]
+pub struct Locomotion {
+    /// Standing still: the name of a clip of the model, or a .clip file from the folder of the scene, which plays its first clip, or another as in moves/pack.clip#Walk. Empty leaves the body at rest.
+    pub idle: String,
+    /// Walking, written as idle; empty uses the one of running.
+    pub walk: String,
+    /// Running, written as idle; empty uses the one of walking.
+    pub run: String,
+    /// Going up in the air, played once, written as idle; empty uses the one of falling.
+    pub jump: String,
+    /// Falling, written as idle; empty uses the one of jumping.
+    pub fall: String,
+    /// The body faces where it goes, and keeps looking there when it stops. Otherwise it faces where the Walker looks, and goes backwards with its steps reversed.
+    pub turn: bool,
+    /// Seconds to pass from the ground to the air and back, and to change its pace.
+    #[reflect(@0.0..=5.0_f32)]
+    pub fade: f32,
+}
+
+impl Default for Locomotion {
+    fn default() -> Self {
+        Self {
+            idle: String::new(),
+            walk: String::new(),
+            run: String::new(),
+            jump: String::new(),
+            fall: String::new(),
+            turn: true,
+            fade: 0.2,
+        }
+    }
+}
+
+impl Locomotion {
+    /// The clips by the names of their fields.
+    pub fn clips(&self) -> [(&'static str, &str); 5] {
+        [
+            ("idle", self.idle.as_str()),
+            ("walk", self.walk.as_str()),
+            ("run", self.run.as_str()),
+            ("jump", self.jump.as_str()),
+            ("fall", self.fall.as_str()),
+        ]
+    }
+
+    /// The file and the name of a clip of [`Self::clips`], as in [`Animation`]:
+    /// `walk.clip` is the first one of a file, `pack.clip#Walk` one of its clips by
+    /// name, and all else a clip of the model.
+    pub fn named(text: &str) -> (&str, &str) {
+        const END: &str = ".clip";
+        let small = text.to_ascii_lowercase();
+        if small.ends_with(END) {
+            (text, "")
+        } else if let Some(at) = small.find(".clip#") {
+            let end = at + END.len();
+            (&text[..end], &text[end + 1..])
+        } else {
+            ("", text)
+        }
+    }
+}
+
+/// Holds the entity to a bone of the Model of its parent, as a helmet or a sword: its Transform starts at the bone, in meters, and follows it. It is only seen: physics does not know where the bone is.
+#[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[require(Transform)]
+#[serde(default, deny_unknown_fields)]
+pub struct Attach {
+    /// The bone: Head, RightHand, LeftHand or another human bone, which has the same name in every skeleton, or the name of a joint as in the file of the model.
+    pub bone: String,
+}
+
+impl Default for Attach {
+    fn default() -> Self {
+        Self {
+            bone: "RightHand".to_owned(),
+        }
+    }
+}
+
 /// The point of view of a 2D scene: it looks straight at the XY plane, with
 /// nothing smaller for being far. Only sprites are drawn, over one color.
 #[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -925,6 +1007,21 @@ macro_rules! components {
                 }
             }
 
+            /// The files of clips that it plays, with the names of the fields.
+            pub fn clip_files(&self) -> Vec<(&'static str, &str)> {
+                match self {
+                    Self::Animation(animation) if !animation.file.is_empty() => {
+                        vec![("file", animation.file.as_str())]
+                    }
+                    Self::Locomotion(locomotion) => {
+                        let clips = locomotion.clips().into_iter();
+                        let files = clips.map(|(name, text)| (name, Locomotion::named(text).0));
+                        files.filter(|(_, file)| !file.is_empty()).collect()
+                    }
+                    _ => Vec::new(),
+                }
+            }
+
             pub(crate) fn as_reflect(&self) -> &dyn PartialReflect {
                 match self {
                     $(Self::$name(component) => component,)+
@@ -982,6 +1079,8 @@ components!(
     Hinge2d,
     Walker2d,
     Surface,
+    Locomotion,
+    Attach,
 );
 
 impl fmt::Display for ComponentKind {
@@ -1060,6 +1159,19 @@ mod tests {
             let back: ComponentData = options.from_str(&text).unwrap();
             assert_eq!(options.to_string(&back).unwrap(), text);
             assert_eq!(back, data);
+        }
+    }
+
+    #[test]
+    fn a_clip_of_a_locomotion_is_in_the_model_or_in_a_file() {
+        for (text, expected) in [
+            ("", ("", "")),
+            ("Walk", ("", "Walk")),
+            ("moves/walk.clip", ("moves/walk.clip", "")),
+            ("Pack.CLIP#Walk.001", ("Pack.CLIP", "Walk.001")),
+            ("á.clip#Ação#2", ("á.clip", "Ação#2")),
+        ] {
+            assert_eq!(Locomotion::named(text), expected, "{text}");
         }
     }
 

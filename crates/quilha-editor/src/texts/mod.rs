@@ -21,6 +21,7 @@ use quilha_engine::scene::{LightStatus, RecipeKind, Texture};
 use serde::{Deserialize, Serialize};
 
 use crate::gizmo::{Axes, Handle, Snap};
+use crate::packs::Pack;
 use crate::state::{Colliders, Question, Template};
 use crate::ui::{Act, Icon};
 
@@ -202,6 +203,14 @@ pub mod label {
     pub const INSPECTOR: Text = text("Inspector", "Inspetor");
     pub const ASSETS: Text = text("Files", "Arquivos");
     pub const NOTICES: Text = text("Messages", "Avisos");
+    pub const LIBRARY: Text = text("Animations", "Animações");
+    pub const PACKS: Text = text("Free packs", "Pacotes livres");
+    pub const PACK_FETCH: Text = text("Download", "Baixar");
+    pub const PACK_FETCHING: Text = text("Downloading", "Baixando");
+    pub const PACK_READY: Text = text("In project", "No projeto");
+    pub const CLIPS_IN_PROJECT: Text = text("In the project", "No projeto");
+    pub const IMPORT: Text = text("Import", "Importar");
+    pub const IMPORT_PATH: Text = text("Path of an FBX or GLB", "Caminho de um FBX ou GLB");
 
     pub const CREATE: Text = text("Create", "Criar");
     pub const DUPLICATE: Text = text("Duplicate", "Duplicar");
@@ -232,6 +241,7 @@ pub mod label {
     pub const PATH: Text = text("Path", "Caminho");
     pub const TRY_AGAIN: Text = text("Try again", "Tentar de novo");
     pub const CLIPS_OF_MODEL: Text = text("(those of the model)", "(os do modelo)");
+    pub const NO_CLIP: Text = text("(none)", "(nenhum)");
     pub const FIRST_CLIP: Text = text("(the first one)", "(o primeiro)");
     pub const NO_SELECTION: Text = text("Nothing selected", "Nada selecionado");
     pub const UNSAVED: Text = text("not saved", "não salva");
@@ -585,10 +595,76 @@ pub mod note {
          Salvar como antes",
     );
     pub const NO_CLIPS: Text = text(
-        "There are no .clip files in the folder of the project. The command `quilha import` makes \
-         them from FBX and GLB",
-        "Não há arquivos .clip na pasta do projeto. O comando `quilha import` os faz a partir de \
-         FBX e GLB",
+        "There are no animations in the folder of the project. In Animations, download a pack or \
+         import an FBX or GLB",
+        "Não há animações na pasta do projeto. Em Animações, baixe um pacote ou importe um FBX ou \
+         GLB",
+    );
+    pub const NO_MOVES: Text = text("No animations to show", "Nenhuma animação para mostrar");
+    pub const LIBRARY_HELP: Text = text(
+        "Download a pack, or drop an FBX or GLB file on this window. The files of Mixamo work too",
+        "Baixe um pacote, ou solte um arquivo FBX ou GLB nesta janela. Os arquivos do Mixamo também \
+         servem",
+    );
+    pub const CLIP_HELP: Text = text(
+        "Drag it to a character, or double-click to give it to the selected one",
+        "Arraste até um personagem, ou dê dois cliques para dar ao que está selecionado",
+    );
+    pub const CLIP_NEEDS_MODEL: Text = text(
+        "An animation needs a character. Drag it to a model with a skeleton, in the view or in the \
+         hierarchy, or select one first",
+        "Uma animação precisa de um personagem. Arraste até um modelo com esqueleto, na vista ou na \
+         hierarquia, ou selecione um antes",
+    );
+    pub const CLIP_OF_NO_MOVE: Text = text(
+        "The name of this animation does not tell if it is for standing, walking, running, jumping \
+         or falling. Choose it in one of the fields of Movement clips, in the inspector",
+        "O nome desta animação não diz se é de parado, andar, correr, pular ou cair. Escolha-a em um \
+         dos campos de Movimento, no inspetor",
+    );
+    pub const IMPORT_HELP: Text = text(
+        "Copies the character and its animations into the folder characters of the project. A file \
+         can also be dropped on the window",
+        "Copia o personagem e as animações dele para a pasta characters do projeto. Também dá para \
+         soltar o arquivo na janela",
+    );
+    pub const NOT_IMPORTED: Text = text(
+        "Only FBX, GLB and glTF files are imported. Copy the others into the folder of the project",
+        "Só arquivos FBX, GLB e glTF são importados. Copie os outros para a pasta do projeto",
+    );
+    pub const IMPORT_EXISTS: Text = text(
+        "The folder characters already has another file with this name. Rename the one to import, or \
+         delete the old one",
+        "A pasta characters já tem outro arquivo com esse nome. Renomeie o que vai importar, ou \
+         apague o antigo",
+    );
+    pub const NO_IMPORTER: Text = text(
+        "The program that imports was not found beside the editor. Install Quilha again; in a copy \
+         compiled from the source code, compile the whole project",
+        "O programa que importa não foi encontrado ao lado do editor. Instale a Quilha de novo; em \
+         uma cópia compilada do código-fonte, compile o projeto inteiro",
+    );
+    pub const PACK_FETCHED: Text = text(
+        "The pack is in the folder characters of the project",
+        "O pacote está na pasta characters do projeto",
+    );
+    pub const PACKS_NOT_YET: Text = text(
+        "The packs cannot be downloaded yet. Import an FBX or GLB file instead",
+        "Ainda não dá para baixar os pacotes. Por enquanto, importe um arquivo FBX ou GLB",
+    );
+    pub const PACK_NO_NETWORK: Text = text(
+        "The pack could not be downloaded. Check the internet connection and try again",
+        "Não deu para baixar o pacote. Confira a conexão com a internet e tente de novo",
+    );
+    pub const PACK_NOT_OURS: Text = text(
+        "What was downloaded does not have the signature of Quilha, so it was dropped. Try again \
+         later",
+        "O que foi baixado não tem a assinatura da Quilha, então foi descartado. Tente de novo mais \
+         tarde",
+    );
+    pub const NO_BONES: Text = text(
+        "The model of the parent has no skeleton, or is still loading",
+        "O modelo do pai não tem esqueleto, ou ainda está carregando",
     );
     pub const NO_IMAGES: Text = text(
         "There are no images in the folder of the project. Copy a .png into it",
@@ -1138,9 +1214,9 @@ pub fn update_not_written(language: Language, path: &Path, error: &io::Error) ->
     let path = path.display();
     say!(
         language,
-        "The new version could not be written in {path}: {error}. Check the space on the disk \
+        "What was downloaded could not be written in {path}: {error}. Check the space on the disk \
          and the permissions of the folder.",
-        "Não deu para gravar a versão nova em {path}: {error}. Confira o espaço em disco e as \
+        "Não deu para gravar o que foi baixado em {path}: {error}. Confira o espaço em disco e as \
          permissões da pasta."
     )
 }
@@ -1511,6 +1587,48 @@ pub fn clips_error(language: Language, file: &str, error: &str) -> String {
         "The animation {file:?} does not play. Correct the file and use Try again. Detail: {error}",
         "A animação {file:?} não toca. Corrija o arquivo e use Tentar de novo. Detalhe: {error}",
     )
+}
+
+pub fn importing(language: Language, file: &str) -> String {
+    say!(language, "Importing {file}...", "Importando {file}...")
+}
+
+pub fn imported(language: Language, file: &str) -> String {
+    say!(
+        language,
+        "{file} was imported to the folder characters of the project",
+        "{file} foi importado para a pasta characters do projeto",
+    )
+}
+
+/// `error` is what the program that imports tells, in English.
+pub fn import_failed(language: Language, error: &str) -> String {
+    say!(
+        language,
+        "The file was not imported. Export it again as FBX or GLB, with its skeleton. Detail: \
+         {error}",
+        "O arquivo não foi importado. Exporte-o de novo como FBX ou GLB, com o esqueleto. Detalhe: \
+         {error}",
+    )
+}
+
+pub fn pack(language: Language, pack: &Pack) -> String {
+    let Pack {
+        author,
+        license,
+        clips,
+        ..
+    } = pack;
+    say!(
+        language,
+        "{author}, {license}, {clips} animations",
+        "{author}, {license}, {clips} animações",
+    )
+}
+
+pub fn clip_length(language: Language, clip: &str, seconds: f32) -> String {
+    let seconds = decimal(language, format!("{seconds:.1} s"));
+    format!("{clip}, {seconds}")
 }
 
 /// Of [`Preview::image_errors`](quilha_engine::scene::Preview::image_errors).

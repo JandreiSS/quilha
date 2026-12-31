@@ -144,6 +144,14 @@ pub(crate) fn validate_edit(entities: &[EntityRecord], edited: &[usize]) -> Vec<
                 let path = animation.file.clone();
                 issue(Place::Field(kind, "file"), Problem::BadClipPath { path });
             }
+            if let ComponentData::Locomotion(_) = data {
+                for (field, path) in data.clip_files() {
+                    if !is_portable(path, &["clip"]) {
+                        let path = path.to_owned();
+                        issue(Place::Field(kind, field), Problem::BadMove { field, path });
+                    }
+                }
+            }
             if let ComponentData::Surface(surface) = data {
                 surface_paths(entity, surface, &mut issue);
             }
@@ -215,6 +223,7 @@ pub(crate) fn validate_edit(entities: &[EntityRecord], edited: &[usize]) -> Vec<
     }
     cycles(entities, &parents, &mut issues);
     physics(entities, &parents, &mut issues);
+    bodies(entities, &parents, &mut issues);
     if let Some(camera) = singletons.get(&ComponentKind::Camera2d) {
         flat_scene(entities, camera, &mut issues);
     }
@@ -423,6 +432,52 @@ fn physics(entities: &[EntityRecord], parents: &[Option<usize>], issues: &mut Ve
     }
 }
 
+/// The rules of what moves and holds the bodies of characters.
+fn bodies(entities: &[EntityRecord], parents: &[Option<usize>], issues: &mut Vec<Issue>) {
+    let moved = |entity: &EntityRecord| {
+        let kinds = [ComponentKind::Locomotion, ComponentKind::Attach];
+        kinds.iter().any(|&kind| entity.component(kind).is_some())
+    };
+    if !entities.iter().any(moved) {
+        return;
+    }
+    let has = |index: usize, kind| entities[index].component(kind).is_some();
+    let walks = descend(parents, |above: bool, index| {
+        above || has(index, ComponentKind::Walker)
+    });
+    for (index, entity) in entities.iter().enumerate() {
+        for (position, data) in entity.components.iter().enumerate() {
+            let mut issue = |problem| {
+                issues.push(Issue {
+                    entity: index,
+                    place: Place::Component(position),
+                    problem,
+                });
+            };
+            match data {
+                ComponentData::Locomotion(_) => {
+                    if !has(index, ComponentKind::Model) {
+                        issue(Problem::LocomotionWithoutModel);
+                    }
+                    if !walks[index] {
+                        issue(Problem::LocomotionWithoutWalker);
+                    }
+                    if has(index, ComponentKind::Animation) {
+                        issue(Problem::LocomotionWithAnimation);
+                    }
+                }
+                ComponentData::Attach(_) => {
+                    let held = parents[index].is_some_and(|above| has(above, ComponentKind::Model));
+                    if !held {
+                        issue(Problem::AttachWithoutModel);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 fn rotation(entity: &EntityRecord) -> Option<[f32; 3]> {
     match entity.component(ComponentKind::Transform)? {
         ComponentData::Transform(transform) => Some(transform.rotation),
@@ -572,6 +627,8 @@ fn flat_scene(entities: &[EntityRecord], camera: &str, issues: &mut Vec<Issue>) 
                 | ComponentKind::Walker
                 | ComponentKind::Animation
                 | ComponentKind::CylinderCollider
+                | ComponentKind::Locomotion
+                | ComponentKind::Attach
                 | ComponentKind::Surface => false,
             };
             if !works {
@@ -919,6 +976,8 @@ mod tests {
                                 | Problem::BadImagePath { .. }
                                 | Problem::AnimationWithoutSprite
                                 | Problem::HingeWithoutBody
+                                | Problem::LocomotionWithoutModel
+                                | Problem::LocomotionWithoutWalker
                         )
                     });
                     assert_eq!(found.is_empty(), valid, "{text}");
@@ -1251,6 +1310,51 @@ mod tests {
         }
         let text = animation("walk.fbx")[0].to_string();
         assert!(text.contains("quilha import"), "{text}");
+    }
+
+    #[test]
+    fn a_locomotion_needs_a_model_a_walker_and_no_animation() {
+        let body = |parts: &[&str]| {
+            let found = told(&[("hero", "", &["Walker()"]), ("body", "hero", parts)]);
+            found.into_iter().map(|(_, problem)| problem).collect()
+        };
+        let model = "Model(path: \"a.glb\")";
+        let found: Vec<Problem> = body(&[model, "Locomotion(walk: \"moves/walk.clip\")"]);
+        assert_eq!(found, []);
+        // Both in one entity.
+        assert_eq!(
+            told(&[("hero", "", &["Walker()", model, "Locomotion()"])]),
+            []
+        );
+        let found: Vec<Problem> = body(&["Locomotion()"]);
+        assert_eq!(found, [Problem::LocomotionWithoutModel]);
+        let found: Vec<Problem> = body(&[model, "Animation()", "Locomotion()"]);
+        assert_eq!(found, [Problem::LocomotionWithAnimation]);
+        let alone = told(&[("hero", "", &[model, "Locomotion()"])]);
+        assert_eq!(alone[0].1, Problem::LocomotionWithoutWalker);
+        // A name of a clip may be anything, but a file has rules.
+        let found: Vec<Problem> = body(&[model, "Locomotion(idle: \"Idle C:/\")"]);
+        assert_eq!(found, []);
+        let found: Vec<Problem> = body(&[model, "Locomotion(run: \"C:/run.clip\")"]);
+        let path = "C:/run.clip".to_owned();
+        assert_eq!(found, [Problem::BadMove { field: "run", path }]);
+    }
+
+    #[test]
+    fn only_what_is_right_below_a_model_is_held_by_its_bones() {
+        let model = "Model(path: \"a.glb\")";
+        let scene = |parent: &str| {
+            told(&[
+                ("body", "", &[model]),
+                ("hand", "body", &[]),
+                ("sword", parent, &["Attach()", "Shape(Cube)"]),
+            ])
+        };
+        assert_eq!(scene("body"), []);
+        for parent in ["", "hand"] {
+            let expected = ("sword".to_owned(), Problem::AttachWithoutModel);
+            assert_eq!(scene(parent), [expected]);
+        }
     }
 
     #[test]

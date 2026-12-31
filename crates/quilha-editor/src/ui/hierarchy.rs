@@ -10,6 +10,7 @@ use quilha_engine::scene::{Command, ComponentData, ComponentKind, EntityRecord};
 
 use super::dialogs::Dialog;
 use super::icons::{self, Icon};
+use super::library::DraggedClip;
 use super::widgets::{self, Item};
 use super::{Act, Pass, salted, theme, toolbar};
 use crate::state::{Edit, Editor, TextPlace};
@@ -332,6 +333,22 @@ impl Hierarchy {
         if response.drag_started_by(egui::PointerButton::Primary) {
             egui::DragAndDrop::set_payload(ui.ctx(), Dragged(record.id.clone()));
         }
+        if egui::DragAndDrop::has_payload_of_type::<DraggedClip>(ui.ctx()) {
+            // To take a payload of another kind would lose it.
+            if response.contains_pointer() {
+                let stroke = Stroke::new(1.5, theme::ACCENT);
+                ui.painter()
+                    .rect_stroke(response.rect, theme::RADIUS, stroke, StrokeKind::Inside);
+            }
+            if let Some(clip) = response.dnd_release_payload::<DraggedClip>() {
+                pass.edits.push(Edit::PlayClip {
+                    entity: record.id.clone(),
+                    file: clip.file.clone(),
+                    clip: clip.clip.clone(),
+                });
+            }
+            return;
+        }
         let fits = |dragged: &Dragged| !is_below(pass.editor, &record.id, &dragged.0);
         if response
             .dnd_hover_payload::<Dragged>()
@@ -370,6 +387,9 @@ impl Hierarchy {
         pass.mark(ui, "hierarchy/root", &response);
         if response.clicked() {
             pass.edits.push(Edit::Select(None));
+        }
+        if egui::DragAndDrop::has_payload_of_type::<DraggedClip>(ui.ctx()) {
+            return;
         }
         if response.dnd_hover_payload::<Dragged>().is_some() {
             let stroke = Stroke::new(1.5, theme::ACCENT);
